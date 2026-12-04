@@ -1,0 +1,100 @@
+# GrowingHome Hub 配置示例。复制为 config.yaml 后修改。
+# 密钥建议用环境变量传入：GH_ADMIN_TOKEN、GH_VIEWER_TOKEN、ANTHROPIC_API_KEY、OPENAI_COMPAT_API_KEY、GH_MQTT_PASSWORD
+
+home_id: home1
+timezone: America/Chicago      # 例如 Asia/Shanghai；留空则用系统时区
+
+# true = 没有硬件，用内置虚拟龟缸跑通全部流程
+simulation: true
+sim_speed: 60                  # 模拟时间倍速：60 表示 1 分钟走 1 小时（只在模拟模式生效）
+
+data_dir: ./data
+species: generic               # red_eared_slider | reeves_turtle | musk_mud_turtle | generic
+
+tank: {length_cm: 40, width_cm: 40, height_cm: 30, water_depth_cm: 12}
+
+turtles:
+  - {name: 小绿, shell_mm: 48, weight_g: 62}
+
+http: {host: 0.0.0.0, port: 8080}
+
+auth:
+  admin_token: ""              # 设置后，控制设备、批准计划都需要这个令牌
+  viewer_token: ""             # 设置后，只读访问也需要令牌（可分享给朋友「云围观」）
+
+mqtt:
+  enabled: true
+  host: localhost
+  port: 1883
+  username: ""
+  password: ""
+  node_id: core1
+
+# 真实硬件（simulation: false）时的设备表。
+# 美国推荐 Shelly Plug US Gen4（driver: shelly, gen: 2）；国内可用涂鸦插座（driver: tuya）。
+devices:
+  heater:       {driver: shelly, host: 192.168.1.51}
+  basking_lamp: {driver: shelly, host: 192.168.1.52}
+  uvb_lamp:     {driver: shelly, host: 192.168.1.53}
+  filter:       {driver: shelly, host: 192.168.1.54}
+  # fan:        {driver: mqtt_relay, channel: fan, max_on_s: 3600}
+  # pump_drain: {driver: shelly, host: 192.168.1.55}
+  # pump_fill:  {driver: shelly, host: 192.168.1.56}
+  feeder:
+    driver: tuya_feeder
+    device_id: "xxxxxxxxxxxxxxxxxxxx"
+    ip: 192.168.1.60
+    local_key: "xxxxxxxxxxxxxxxx"
+    version: 3.3
+    dp: 3                      # 手动喂食数据点，各厂家不同，见 docs/hardware.md
+    value_mode: units          # units = 写入份数；trigger = 每份写一次 True
+
+feeder:
+  grams_per_unit: 0.4          # 联调时称出来：手动喂 1 份，称重后填这里
+
+control:
+  interval_s: 5
+  heater_on_below: 0.3
+  heater_off_above: 0.2
+  min_switch_interval_s: 120
+  node_offline_s: 120
+  probe_max_diff_c: 1.5
+  telemetry_store_interval_s: 60
+  night_setback_c: 1.0
+
+ai:
+  provider: mock               # claude | openai_compat | mock（离线规则，不调用外部服务）
+  approval: confirm_big        # auto | confirm_big | manual
+  plan_time: "05:30"
+  health_check_times: ["10:30", "16:00"]
+  location_check_min: 15       # 0 = 关闭视觉位置识别
+  feeding_review_delay_min: 20
+  providers:
+    claude:
+      api_key: ""              # 或环境变量 ANTHROPIC_API_KEY
+      base_url: https://api.anthropic.com
+      models: {smart: claude-sonnet-5-5, vision: claude-sonnet-5-5, fast: claude-haiku-5-5}
+    openai_compat:
+      api_key: ""              # 或环境变量 OPENAI_COMPAT_API_KEY
+      # 通义千问（北京）：https://dashscope.aliyuncs.com/compatible-mode/v1
+      # DeepSeek：https://api.deepseek.com
+      base_url: https://dashscope.aliyuncs.com/compatible-mode/v1
+      models: {smart: qwen-plus, vision: qwen3-vl-plus, fast: qwen-flash}
+
+camera:
+  enabled: true
+  # 推荐让 go2rtc 独占摄像头，Hub 从 go2rtc 取帧：
+  source: "http://127.0.0.1:1984/api/frame.jpeg?src=tank"
+  snapshot_interval_min: 5
+  keep_days: 7
+  live_url: ""                 # 例如 http://hub.local:1984/stream.html?src=tank
+
+notify:
+  min_level: warning
+  repeat_min: 30
+  channels: []
+  # - {type: ntfy, url: https://ntfy.sh, topic: growinghome-换成你自己的随机字符串}
+  # - {type: bark, url: https://api.day.app/YOUR_KEY}
+  # - {type: telegram, bot_token: "123:abc", chat_id: "456"}
+
+retention_days: 180

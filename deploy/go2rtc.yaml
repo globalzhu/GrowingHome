@@ -1,0 +1,12 @@
+# go2rtc：把摄像头转成浏览器能直接播放的 WebRTC。
+# 播放页：http://<hub-ip>:1984/stream.html?src=tank   取一帧：http://<hub-ip>:1984/api/frame.jpeg?src=tank
+streams:
+  # Tapo C110：在 Tapo App →摄像头设置→高级设置→摄像头账号 里设置用户名密码
+  tank: rtsp://USER:PASSWORD@192.168.1.70:554/stream1
+  # USB 摄像头（Linux）：
+  # tank: ffmpeg:device?video=/dev/video0&input_format=mjpeg&video_size=1280x720#video=h264
+
+api:
+  listen: ":1984"
+webrtc:
+  listen: ":8555"

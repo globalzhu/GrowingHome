@@ -1,0 +1,27 @@
+# 草龟（中华草龟）Mauremys reevesii
+# 参考：Reptile Supply（晒点气温 95°F≈35 ℃，水温 70–80°F≈21–27 ℃，夏 13 h / 冬 11 h 光照，
+#       UVB 每 12 个月更换）、Reptiles Magazine（水深不低于背甲长 1.5 倍）。
+id: reeves_turtle
+name: 草龟（中华草龟）
+juvenile_max_shell_mm: 80
+upgrade_tank_shell_mm: 60
+water_temp:
+  juvenile: {min: 24.0, target: 25.0, max: 26.0}
+  adult: {min: 22.0, target: 24.0, max: 26.0}
+  night_min: 20.0
+  hard_min: 19.0
+  hard_max: 29.0
+bask_temp: {min: 30.0, target: 32.5, max: 35.0}
+air_temp: {max: 30.0}
+photoperiod_h: {min: 11, max: 13, default: 12}
+uvb_hours_max: 12
+feeding:
+  juvenile: {every_n_days: 1, feeds_per_day: 1, max_units: 3}
+  adult: {every_n_days: 2, feeds_per_day: 1, max_units: 4}
+  max_feeds_per_day: 2
+  min_interval_h: 3
+  foods: [pellet, protein, greens]
+water_change: {weekly_percent: 30, tds_rise_alert: 150}
+notes: >-
+  不擅长深水，水深约背甲长 1.5–3 倍，要有容易爬上去的坡道。
+  6 月龄内每天喂蛋白质或龟粮，6–12 月龄隔天，1 岁以上每周 2–3 次，蔬菜可每天提供。

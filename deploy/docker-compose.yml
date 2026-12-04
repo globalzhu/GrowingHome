@@ -1,0 +1,39 @@
+# 在树莓派上：cd deploy && docker compose up -d
+# 首次运行前：cp ../hub/config.example.yaml ./config/config.yaml，并把 simulation 改成 false、填好设备 IP。
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./mosquitto/data:/mosquitto/data
+
+  go2rtc:
+    image: alexxit/go2rtc:latest
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./go2rtc.yaml:/config/go2rtc.yaml:ro
+    # 用 USB 摄像头时取消下面两行注释：
+    # devices:
+    #   - /dev/video0:/dev/video0
+
+  hub:
+    build:
+      context: ..
+      dockerfile: hub/Dockerfile
+    restart: unless-stopped
+    network_mode: host          # 需要直连局域网里的插座、喂食器和 MQTT
+    environment:
+      - TZ=America/Chicago
+      - GH_ADMIN_TOKEN=${GH_ADMIN_TOKEN:-}
+      - GH_VIEWER_TOKEN=${GH_VIEWER_TOKEN:-}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - OPENAI_COMPAT_API_KEY=${OPENAI_COMPAT_API_KEY:-}
+    volumes:
+      - ./config:/config
+      - ./data:/app/hub/data
+    depends_on:
+      - mosquitto
+      - go2rtc

@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#3F6B4F">
+  <title>GrowingHome</title>
+  <link rel="manifest" href="/static/manifest.webmanifest">
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><img src="/static/icon.svg" alt="" width="28" height="28"><span>GrowingHome</span></div>
+    <div class="top-right">
+      <span id="modeChip" class="chip">—</span>
+      <button id="settingsBtn" class="icon-btn" aria-label="设置">⚙︎</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- 总览 -->
+    <section id="tab-home" class="tab active">
+      <div class="hero card">
+        <div>
+          <div class="muted" id="speciesLine">—</div>
+          <div class="hero-title" id="whereLine">龟龟在哪？</div>
+          <div class="muted" id="baskLine">今日晒背 — 分钟</div>
+        </div>
+        <img id="heroThumb" class="hero-thumb" alt="缸内画面">
+      </div>
+      <div id="alerts"></div>
+      <div class="tiles">
+        <div class="tile water"><div class="label">水温</div><div class="value" id="tWater">—</div><div class="sub" id="tWaterSub"></div></div>
+        <div class="tile warm"><div class="label">晒点</div><div class="value" id="tBask">—</div><div class="sub" id="tBaskSub"></div></div>
+        <div class="tile water"><div class="label">水质 TDS</div><div class="value" id="tTds">—</div><div class="sub" id="tTdsSub"></div></div>
+        <div class="tile"><div class="label">水位</div><div class="value" id="tLevel">—</div><div class="sub" id="tAir"></div></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>水温 · 晒点（24 小时）</h3><span class="muted" id="chartNote"></span></div>
+        <svg id="chart" viewBox="0 0 340 140" preserveAspectRatio="none" class="chart"></svg>
+        <div class="legend"><span class="dot water"></span>水温 <span class="dot warm"></span>晒点</div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>今日计划</h3><span id="planChip" class="chip"></span></div>
+        <ol id="timeline" class="timeline"></ol>
+        <div id="todo"></div>
+      </div>
+    </section>
+
+    <!-- 直播 -->
+    <section id="tab-live" class="tab">
+      <div class="card live">
+        <iframe id="liveFrame" title="直播" hidden allow="autoplay"></iframe>
+        <img id="liveImg" alt="缸内画面">
+        <div class="live-bar"><span id="liveTime" class="muted"></span>
+          <button class="btn ghost" id="refreshImg">刷新画面</button></div>
+      </div>
+      <div class="card">
+        <h3>手动喂食</h3>
+        <p class="muted">仍受每日次数、份量和间隔的安全上限约束。</p>
+        <div class="row"><button class="btn" data-feed="1">喂 1 份</button><button class="btn ghost" data-feed="2">喂 2 份</button></div>
+        <div id="feedMsg" class="muted"></div>
+      </div>
+    </section>
+
+    <!-- 管家 -->
+    <section id="tab-keeper" class="tab">
+      <div class="card">
+        <div class="card-head"><h3>龟管家 · 今日计划</h3><span id="planStatus" class="chip"></span></div>
+        <p id="planSummary"></p>
+        <div id="planAdj"></div>
+        <div class="row">
+          <button class="btn" id="approveBtn" hidden>批准这份计划</button>
+          <button class="btn ghost" id="regenBtn">重新生成</button>
+        </div>
+      </div>
+      <div class="card chat">
+        <h3>问问龟管家</h3>
+        <div id="chatLog" class="chat-log"></div>
+        <form id="chatForm" class="chat-form">
+          <input id="chatInput" placeholder="例如：今天为什么减了一份饲料？" autocomplete="off">
+          <button class="btn">发送</button>
+        </form>
+      </div>
+      <div class="card"><h3>最近计划</h3><ul id="planHistory" class="list"></ul></div>
+    </section>
+
+    <!-- 龟龟 -->
+    <section id="tab-turtle" class="tab">
+      <div id="turtleCards"></div>
+      <div class="card">
+        <h3>记录体重 / 背甲</h3>
+        <form id="measureForm" class="form-grid">
+          <select id="mTurtle"></select>
+          <input id="mWeight" type="number" step="0.1" placeholder="体重 g">
+          <input id="mShell" type="number" step="0.5" placeholder="背甲 mm">
+          <button class="btn">保存</button>
+        </form>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>健康巡检</h3><button class="btn ghost small" id="healthBtn">立即巡检</button></div>
+        <ul id="healthList" class="list"></ul>
+      </div>
+      <div class="card"><h3>喂食记录（14 天）</h3><ul id="feedList" class="list"></ul></div>
+    </section>
+
+    <!-- 设备 -->
+    <section id="tab-devices" class="tab">
+      <div class="card"><h3>设备</h3><ul id="deviceList" class="list devices"></ul></div>
+      <div class="card">
+        <h3>换水</h3>
+        <p class="muted">换完水点一下，系统记下 TDS 基线，用来判断下次什么时候该换。</p>
+        <button class="btn ghost" id="waterChanged">我刚换完水</button>
+      </div>
+      <div class="card" id="simCard" hidden>
+        <h3>模拟故障演练</h3>
+        <p class="muted">只在模拟模式可用，用来检查安全规则和推送。</p>
+        <div class="row wrap">
+          <label><input type="checkbox" data-fault="leak"> 漏水</label>
+          <label><input type="checkbox" data-fault="level_low"> 低水位</label>
+          <label><input type="checkbox" data-fault="probe_fault"> 探头故障</label>
+        </div>
+      </div>
+      <div class="card"><h3>事件与告警</h3><ul id="eventList" class="list"></ul></div>
+    </section>
+  </main>
+
+  <nav class="tabs">
+    <button data-tab="home" class="active"><span>◉</span>总览</button>
+    <button data-tab="live"><span>▶</span>直播</button>
+    <button data-tab="keeper"><span>✦</span>管家</button>
+    <button data-tab="turtle"><span>⬢</span>龟龟</button>
+    <button data-tab="devices"><span>⏻</span>设备</button>
+  </nav>
+
+  <dialog id="settings">
+    <form method="dialog" class="settings">
+      <h3>设置</h3>
+      <label>访问令牌<input id="sToken" type="password" placeholder="admin 或 viewer 令牌"></label>
+      <label>物种<select id="sSpecies"></select></label>
+      <label>计划审批
+        <select id="sApproval">
+          <option value="auto">全部自动执行</option>
+          <option value="confirm_big">变化大时等我确认（推荐）</option>
+          <option value="manual">每份都要我确认</option>
+        </select>
+      </label>
+      <label>给龟管家的备注<textarea id="sNotes" rows="3" placeholder="例如：这只龟有点怕人，喂食别太频繁"></textarea></label>
+      <div class="row"><button class="btn" id="sSave" value="save">保存</button><button class="btn ghost" value="cancel">取消</button></div>
+    </form>
+  </dialog>
+  <div id="toast" class="toast" hidden></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

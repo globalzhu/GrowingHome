@@ -1,0 +1,27 @@
+# 巴西龟（红耳龟）Trachemys scripta elegans
+# 参考：PetSmart 饲养指南（晒点 32–35 ℃，水温 24–30 ℃）、RVC 护理单（水温 24–26 ℃，夜间不低于 20 ℃）、
+#       VCA（水温 24–29 ℃，每英寸背甲 10 加仑水）。安装后以实测为准。
+id: red_eared_slider
+name: 巴西龟（红耳龟）
+juvenile_max_shell_mm: 100      # 背甲小于该值按幼体处理
+upgrade_tank_shell_mm: 50       # 背甲超过该值时提醒换更大的缸（40×40 缸）
+water_temp:
+  juvenile: {min: 26.0, target: 26.5, max: 27.0}
+  adult: {min: 24.0, target: 25.5, max: 27.0}
+  night_min: 20.0
+  hard_min: 20.0
+  hard_max: 30.0
+bask_temp: {min: 32.0, target: 33.5, max: 35.0}
+air_temp: {max: 30.0}
+photoperiod_h: {min: 10, max: 14, default: 12}
+uvb_hours_max: 12
+feeding:
+  juvenile: {every_n_days: 1, feeds_per_day: 1, max_units: 3}
+  adult: {every_n_days: 2, feeds_per_day: 1, max_units: 5}
+  max_feeds_per_day: 2
+  min_interval_h: 3
+  foods: [pellet, protein, greens]
+water_change: {weekly_percent: 30, tds_rise_alert: 150}
+notes: >-
+  幼体以优质龟粮为主，成体逐步增加深色叶菜比例；喂后 15 分钟捞出剩余食物。
+  成体体型大（20–30 cm），40×40 缸只适合幼体过渡。

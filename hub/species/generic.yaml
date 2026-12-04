@@ -1,0 +1,23 @@
+# 通用默认值（物种未定时使用，取各常见水龟参数的保守中间值）
+id: generic
+name: 通用（未定物种）
+juvenile_max_shell_mm: 80
+upgrade_tank_shell_mm: 50
+water_temp:
+  juvenile: {min: 24.5, target: 25.5, max: 26.5}
+  adult: {min: 24.0, target: 25.0, max: 26.0}
+  night_min: 20.0
+  hard_min: 19.0
+  hard_max: 29.0
+bask_temp: {min: 30.0, target: 32.0, max: 33.0}
+air_temp: {max: 30.0}
+photoperiod_h: {min: 11, max: 13, default: 12}
+uvb_hours_max: 12
+feeding:
+  juvenile: {every_n_days: 1, feeds_per_day: 1, max_units: 2}
+  adult: {every_n_days: 2, feeds_per_day: 1, max_units: 3}
+  max_feeds_per_day: 2
+  min_interval_h: 3
+  foods: [pellet, protein, greens]
+water_change: {weekly_percent: 30, tds_rise_alert: 150}
+notes: 物种确定后请在设置里切换到对应模板。
