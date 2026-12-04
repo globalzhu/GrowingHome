@@ -1,7 +1,7 @@
 # GrowingHome 智能养龟系统 · 详细设计方案
 
 > 版本 2026-12-03 · 采购地区：美国（110 V） · 代码仓库：[globalzhu/GrowingHome](https://github.com/globalzhu/GrowingHome)
-> 在线版（可评论）：[设计方案](https://claude.ai/artifact/Xv9NSgps4pv4w84eboE1DD) · [采购清单](https://claude.ai/artifact/KXeheBVTbwCtxNj7JhMD3f)
+> 在线版（可评论）：[设计方案](https://claude.ai/artifact/Xv9NSgps4pv4w84eboE1DD) · [采购清单](https://claude.ai/artifact/KXeheBVTbwCtxNj7JhMD3f) · [产品与 App 原型](https://claude.ai/artifact/7vK8NbhZmDkLq2GLjwQKBt)
 
 ## 目录
 
@@ -34,7 +34,7 @@ GrowingHome 把现有的 40×40×30 cm 玻璃缸升级成一套可以远程托�
 | --- | --- | --- |
 | 本设计文档 | 架构、硬件、软件、安全、路线图 | 本文件 |
 | 采购清单（BOM） | 分阶段物料、型号、亚马逊搜索关键词、美元参考价 | `GrowingHome-采购清单-美国.md` |
-| 产品与 App 原型图 | 缸体布局、产品概念、App 主要页面 | 设计画布（制作中） |
+| 产品与 App 原型图 | 缸体布局、产品概念、5 个可点击的 App 页面 | [GrowingHome 产品与 App 原型](https://claude.ai/artifact/7vK8NbhZmDkLq2GLjwQKBt) |
 | 代码仓库 | ESP32 固件、Hub 服务、AI 管家、Web App、模拟器、部署脚本 | GitHub globalzhu/GrowingHome |
 
 ---
@@ -357,7 +357,7 @@ Hub 的 API 用两个令牌区分权限：`admin` 令牌可以控制设备和批
 
 ## 6. 产品样式
 
-**GrowingHome 的气质是「安静的自然感」：苔绿和湖水青做底色，琥珀色只留给晒背、加热这类「温暖」信息，红色只在真正需要你处理时出现。**
+**GrowingHome 的气质是「安静的自然感」：苔绿和湖水青做底色，琥珀色只留给晒背、加热这类「温暖」信息，红色只在真正需要你处理时出现。** 可点击原型见 [GrowingHome 产品与 App 原型](https://claude.ai/artifact/7vK8NbhZmDkLq2GLjwQKBt)。
 
 ### 6.1 品牌视觉
 
