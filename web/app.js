@@ -86,7 +86,8 @@
   }
   async function drawChart() {
     let d; try { d = await api("/api/telemetry?keys=water_temp_1,bask_temp&hours=24"); } catch { return; }
-    const svg = $("#chart"), W = 340, H = 140, P = 6;
+    const svg = $("#chart"), W = Math.max(200, Math.round(svg.clientWidth || 340)), H = 140, P = 6;
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
     const all = [...d.series.water_temp_1, ...d.series.bask_temp];
     if (!all.length) { svg.innerHTML = `<text x="10" y="70" fill="currentColor" font-size="12">还没有数据</text>`; return; }
     const t0 = Math.min(...all.map((p) => p.t)), t1 = Math.max(...all.map((p) => p.t)) || t0 + 1;
@@ -102,7 +103,7 @@
   }
 
   // ---------------- 直播
-  const snapUrl = () => "/api/snapshot.jpg?t=" + Date.now() + (token ? "&token=" + encodeURIComponent(token) : "");
+  const snapUrl = () => (window.GH_DEMO ? window.GH_DEMO.snapshotUrl() : "/api/snapshot.jpg?t=" + Date.now() + (token ? "&token=" + encodeURIComponent(token) : ""));
   function refreshLive() {
     const live = status && status.camera.live_url;
     $("#liveFrame").hidden = !live; $("#liveImg").hidden = !!live;
@@ -141,7 +142,8 @@
     div.className = "msg " + who; div.textContent = text;
     actions.forEach((a) => {
       const box = document.createElement("div"); box.className = "action";
-      const label = a.type === "set_device" ? `${a.state ? "打开" : "关闭"} ${a.device} ${a.minutes} 分钟` : a.type === "feed" ? `喂 ${a.units} 份` : "重新生成今日计划";
+      const devName = (status && status.devices[a.device] && status.devices[a.device].label) || a.device;
+      const label = a.type === "set_device" ? `${a.state ? "打开" : "关闭"}${devName} ${a.minutes} 分钟` : a.type === "feed" ? `喂 ${a.units} 份` : "重新生成今日计划";
       box.innerHTML = `建议：${esc(label)}<br><span class="muted">${esc(a.reason)}</span><br>`;
       const btn = document.createElement("button"); btn.className = "btn small"; btn.textContent = "确认执行";
       btn.onclick = async () => { btn.disabled = true; const r = await api("/api/actions/execute", { method: "POST", body: { action: a } }); toast(r.ok ? "已执行" : "没有执行：" + (r.message || "")); };
@@ -167,7 +169,8 @@
     $("#mTurtle").innerHTML = t.turtles.map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join("");
     $("#healthList").innerHTML = h.checks.map((c) => {
       const [label, cls] = RISK[c.risk] || [c.risk, ""];
-      const img = c.image ? `<img class="thumb" src="/api/snapshots/${encodeURIComponent(c.image)}${token ? "?token=" + encodeURIComponent(token) : ""}" alt="">` : "";
+      const src = c.image_url || (c.image ? `/api/snapshots/${encodeURIComponent(c.image)}${token ? "?token=" + encodeURIComponent(token) : ""}` : "");
+      const img = src ? `<img class="thumb" src="${src}" alt="巡检抓拍">` : "";
       return `<li>${img}<span style="flex:1">${esc(c.summary)}<br><span class="muted">${hm(c.ts)}</span></span><span class="chip ${cls}">${label}</span></li>`;
     }).join("") || `<li class="muted">还没有巡检记录</li>`;
     $("#feedList").innerHTML = t.feedings.map((f) => `<li><span>${hm(f.ts)} · ${f.units} 份 · ${f.source === "manual" ? "手动" : "计划"}</span><span class="muted">${f.eaten_ratio != null ? "吃掉约 " + Math.round(f.eaten_ratio * 100) + "%" : "待复核"}</span></li>`).join("") || `<li class="muted">还没有喂食记录</li>`;
@@ -231,6 +234,6 @@
   // ---------------- 启动
   refreshStatus().then(() => { drawChart(); renderDevices(); });
   setInterval(() => { refreshStatus().then(() => { if ($("#tab-devices").classList.contains("active")) renderDevices(); }); }, 5000);
-  setInterval(drawChart, 60000);
+  setInterval(drawChart, window.GH_DEMO ? 5000 : 60000);
   setInterval(() => { if ($("#tab-live").classList.contains("active")) refreshLive(); }, 5000);
 })();

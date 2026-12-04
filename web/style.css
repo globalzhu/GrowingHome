@@ -6,15 +6,16 @@
   font-family: "PingFang SC", "Source Han Sans SC", "Noto Sans SC", system-ui, sans-serif;
 }
 @media (prefers-color-scheme: dark) {
-  :root { --sand: #1E2A2B; --card: #26363a; --ink: #eef1ec; --muted: #a7b2ad; --line: #34474b; }
+  :root:not([data-theme=light]) { --sand: #1E2A2B; --card: #26363a; --ink: #eef1ec; --muted: #a7b2ad; --line: #34474b; }
 }
+:root[data-theme=dark] { --sand: #1E2A2B; --card: #26363a; --ink: #eef1ec; --muted: #a7b2ad; --line: #34474b; }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--sand); color: var(--ink); padding-bottom: 76px; }
 h3 { margin: 0 0 8px; font-size: 15px; }
 p { margin: 6px 0; line-height: 1.55; }
 .muted { color: var(--muted); font-size: 13px; }
 .top { position: sticky; top: 0; z-index: 5; display: flex; justify-content: space-between; align-items: center;
-  padding: 12px 16px; background: var(--sand); border-bottom: 1px solid var(--line); }
+  padding: calc(12px + env(safe-area-inset-top)) 16px 12px; background: var(--sand); border-bottom: 1px solid var(--line); }
 .brand { display: flex; gap: 8px; align-items: center; font-weight: 700; color: var(--moss); }
 .top-right { display: flex; gap: 8px; align-items: center; }
 .icon-btn { border: 0; background: transparent; font-size: 20px; color: var(--ink); cursor: pointer; }

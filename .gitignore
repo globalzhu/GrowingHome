@@ -11,3 +11,4 @@ firmware/esp32-core/include/secrets.h
 firmware/esp32-core/.pio/
 .vscode/
 .DS_Store
+dist/

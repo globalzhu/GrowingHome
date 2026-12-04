@@ -100,7 +100,9 @@ def generate_plan(hub, date_str: str, reason: str = "scheduled") -> dict:
     store, profile, stage = hub.store, hub.profile, hub.stage()
     ctx = build_context(hub, date_str)
     ctx["default_plan"] = default_plan(profile, stage, date_str, hub.cfg)
-    prev_row = store.get_plan((ddate.fromisoformat(date_str) - timedelta(days=1)).isoformat()) \
+    existing = store.get_plan(date_str)
+    prev_row = (existing if existing and existing["status"] == "active" else None) \
+        or store.get_plan((ddate.fromisoformat(date_str) - timedelta(days=1)).isoformat()) \
         or store.latest_active_plan(date_str)
     prev = prev_row["plan"] if prev_row else None
 

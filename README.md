@@ -6,6 +6,10 @@
 - 采购清单（美国）：[docs/GrowingHome-采购清单-美国.md](docs/GrowingHome-采购清单-美国.md)
 - 接线与联调：[docs/hardware.md](docs/hardware.md)
 
+## 浏览器演示版（不用安装）
+
+`python tools/build_demo.py` 会生成 `dist/demo.html`：同一套 Web App，`/api` 由 `web/demo/mock.js` 在页面里模拟（虚拟龟缸、安全规则、计划校验、喂食闸门都按 Hub 的逻辑移植），直接用浏览器打开即可。数据只在页面里，刷新就重来；对话和巡检是按规则生成的演示回答，不调用大模型。
+
 ## 没有硬件也能先跑起来
 
 ```bash
@@ -48,6 +52,17 @@ deploy/              docker-compose、Mosquitto、go2rtc
 tools/               虚拟 MQTT 节点等调试工具
 docs/                设计方案、采购清单、硬件指南
 ```
+
+## 开发状态（v0.1）
+
+| 部分 | 状态 |
+| --- | --- |
+| 安全规则、计划校验与审批、控制循环、喂食闸门 | 已实现，有单元测试和端到端测试 |
+| 虚拟龟缸与故障注入、Web App 五个页面、告警推送、Docker 部署 | 已实现 |
+| Shelly / Tasmota / 涂鸦 / ESP32 继电器驱动、MQTT 桥 | 已实现，待真机联调 |
+| AI 管家：每日计划、健康巡检、喂食复核、位置识别、对话、告警解释 | 已实现；Claude / OpenAI 兼容接口还没用真实 API Key 联调 |
+| ESP32 固件 | 已写完，还没在 PlatformIO 上编译验证 |
+| 周报、本地 YOLO 识别、自动换水流程、App 内新增龟档案、只读分享链接界面、Hub 状态发布到 MQTT | 未实现 |
 
 ## 测试
 
