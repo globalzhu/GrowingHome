@@ -214,8 +214,9 @@ def chat(hub, message: str) -> dict:
     for a in res.get("actions") or []:
         if not isinstance(a, dict):
             continue
-        if a.get("type") == "set_device" and a.get("device") in ALLOWED_ACTION_DEVICES:
-            actions.append({"type": "set_device", "device": a["device"], "state": bool(a.get("state")),
+        if (a.get("type") == "set_device" and a.get("device") in ALLOWED_ACTION_DEVICES
+                and isinstance(a.get("state"), bool)):
+            actions.append({"type": "set_device", "device": a["device"], "state": a["state"],
                             "minutes": int(min(240, max(5, int(a.get("minutes") or 30)))),
                             "reason": str(a.get("reason", ""))[:120]})
         elif a.get("type") == "feed":

@@ -2,7 +2,7 @@
 # 密钥建议用环境变量传入：GH_ADMIN_TOKEN、GH_VIEWER_TOKEN、ANTHROPIC_API_KEY、OPENAI_COMPAT_API_KEY、GH_MQTT_PASSWORD
 
 home_id: home1
-timezone: America/Chicago      # 例如 Asia/Shanghai；留空则用系统时区
+timezone: Asia/Shanghai        # 按所在地设置
 
 # true = 没有硬件，用内置虚拟龟缸跑通全部流程
 simulation: true
@@ -30,24 +30,14 @@ mqtt:
   password: ""
   node_id: core1
 
-# 真实硬件（simulation: false）时的设备表。
-# 美国推荐 Shelly Plug US Gen4（driver: shelly, gen: 2）；国内可用涂鸦插座（driver: tuya）。
-devices:
-  heater:       {driver: shelly, host: 192.168.1.51}
-  basking_lamp: {driver: shelly, host: 192.168.1.52}
-  uvb_lamp:     {driver: shelly, host: 192.168.1.53}
-  filter:       {driver: shelly, host: 192.168.1.54}
-  # fan:        {driver: mqtt_relay, channel: fan, max_on_s: 3600}
-  # pump_drain: {driver: shelly, host: 192.168.1.55}
-  # pump_fill:  {driver: shelly, host: 192.168.1.56}
-  feeder:
-    driver: tuya_feeder
-    device_id: "xxxxxxxxxxxxxxxxxxxx"
-    ip: 192.168.1.60
-    local_key: "xxxxxxxxxxxxxxxx"
-    version: 3.3
-    dp: 3                      # 手动喂食数据点，各厂家不同，见 docs/hardware.md
-    value_mode: units          # units = 写入份数；trigger = 每份写一次 True
+# 真机初次启动保留空表，在 GrowingHome「设备 → 涂鸦接入」绑定，不会向示例地址发送指令。
+# 旧版配置仍可使用。若手动配置，将 {} 换成下方缩进的映射，数据点按实测填写。
+devices: {}
+#  heater: {driver: tuya, ip: 192.0.2.10, device_id: "替换", local_key: "替换", version: 3.3, dp: 1}
+#  basking_lamp: {driver: shelly, host: 192.0.2.11}
+#  uvb_lamp: {driver: tasmota, host: 192.0.2.12, index: 1}
+#  fan: {driver: mqtt_relay, channel: fan, max_on_s: 3600}
+#  feeder: {driver: tuya_feeder, ip: 192.0.2.13, device_id: "替换", local_key: "替换", version: 3.3, dp: 101, value_mode: trigger}
 
 feeder:
   grams_per_unit: 0.4          # 联调时称出来：手动喂 1 份，称重后填这里

@@ -4,7 +4,7 @@ from __future__ import annotations
 from .base import DeviceError, Feeder, Switch
 from .http_plugs import ShellySwitch, TasmotaSwitch
 from .mqtt_relay import MqttRelay
-from .tuya import TuyaFeeder, TuyaSwitch
+from .tuya import TuyaFeeder, TuyaSwitch, poll_switches, probe
 
 STANDARD_SWITCHES = ("heater", "basking_lamp", "uvb_lamp", "filter", "fan", "pump_drain", "pump_fill")
 LABELS = {
@@ -75,4 +75,5 @@ def build_devices(cfg: dict, sim=None, bridge=None, state=None) -> tuple[dict[st
     return switches, feeder
 
 
-__all__ = ["build_devices", "DeviceError", "Switch", "Feeder", "LABELS", "STANDARD_SWITCHES"]
+__all__ = ["build_devices", "DeviceError", "Switch", "Feeder", "LABELS", "STANDARD_SWITCHES",
+           "poll_switches", "probe"]

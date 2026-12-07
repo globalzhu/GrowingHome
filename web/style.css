@@ -82,3 +82,22 @@ dialog { border: 0; border-radius: var(--radius); padding: 0; width: min(92vw, 4
 .toast { position: fixed; bottom: 84px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--sand);
   padding: 10px 16px; border-radius: 999px; font-size: 14px; z-index: 9; }
 .thumb { width: 64px; height: 48px; object-fit: cover; border-radius: 8px; }
+.devices .ctrl { flex-shrink: 0; }
+.devices .ctrl[hidden] { display: none; }
+.devices .why { overflow-wrap: anywhere; }
+.state.unknown { background: var(--warn); }
+#tuyaDialog { width: min(94vw, 510px); max-height: 90dvh; }
+#tuyaDialog::backdrop { background: #142b2b70; }
+#tuyaFields { display: grid; gap: 12px; padding: 0; border: none; min-width: 0; margin: 0; }
+#tuyaDialog .row { margin: 0; }
+#tuyaScan { flex-shrink: 0; }
+#tuyaDialog input, #tuyaDialog select { min-width: 0; font-size: 16px; }
+.tuya-pair { display: grid; gap: 10px; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+.tuya-channel { border-top: 1px solid var(--line); padding: 8px 0; }
+.tuya-channel > label { flex-direction: row; align-items: center; justify-content: space-between; color: var(--ink); }
+.tuya-channel > label select { width: 55%; }
+.tuya-channel summary { color: var(--lake); font-size: 13px; cursor: pointer; padding: 6px 0; }
+.tuya-channel details label { margin-bottom: 6px; }
+#tuyaMessage { font-size: 14px; overflow-wrap: anywhere; }
+#tuyaMessage.error { color: var(--crit); }
+#tuyaPoints { max-height: 112px; overflow-y: auto; line-height: 1.65; }

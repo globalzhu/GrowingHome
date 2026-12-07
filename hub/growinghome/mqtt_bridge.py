@@ -51,6 +51,10 @@ class MqttBridge:
         if len(parts) < 5:
             return
         node, kind = parts[3], parts[4]
+        if kind != "ack" and node != self.default_node:
+            return
+        if kind == "telemetry" and msg.retain:
+            return  # 重连时的历史快照不能解除用水设备保护
         try:
             payload = json.loads(msg.payload.decode("utf-8") or "{}")
         except Exception:  # noqa: BLE001

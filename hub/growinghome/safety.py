@@ -56,13 +56,25 @@ class SafetyEngine:
         res = SafetyResult()
         add = res.alerts.append
 
+        # S4、S5 由 LiveState 保留，离线时仍须覆盖恒温器模式和手动开关。
+        if r.get("level_low") is True:
+            res.force_off.update({"heater", "filter", "pump_drain"})
+            add(Alert("S4_level_low", "critical", "水位过低，已要求关闭加热和过滤。请确认实际断电并检查水位"))
+        if r.get("level_high") is True:
+            res.force_off.add("pump_fill")
+            add(Alert("S4_level_high", "warning", "水位过高：已停止补水"))
+        if r.get("leak") is True:
+            res.force_off.update({"filter", "pump_drain", "pump_fill"})
+            res.feeding_blocked = True
+            add(Alert("S5_leak", "critical", "检测到漏水，已要求关闭过滤器和所有水泵。请立刻检查供电、缸体和管路"))
+
         # S9 节点离线 → 安全模式
         if not snap.node_online:
             res.safe_mode = True
             res.heater_mode = "thermostat"
             res.feeding_blocked = True
-            add(Alert("S9_node_offline", "warning",
-                      "传感器节点离线，已进入安全模式：加热交给加热棒自带温控，暂停自动喂食"))
+            heat = "低水位保护仍生效，加热保持关闭" if "heater" in res.force_off else "加热交给加热棒自带温控"
+            add(Alert("S9_node_offline", "warning", f"传感器节点离线，已进入安全模式，{heat}，暂停自动喂食"))
             return self._finish(res)
 
         # S3 水温探头校验
@@ -96,21 +108,6 @@ class SafetyEngine:
                 res.force_on.add("heater")
                 add(Alert("S2_water_too_cold", "critical",
                           f"水温 {min(temps):.1f} ℃ 低于下限 {wt['hard_min']} ℃，加热棒可能故障，请检查"))
-
-        # S4 低水位
-        if r.get("level_low") is True:
-            res.force_off.update({"heater", "filter", "pump_drain"})
-            add(Alert("S4_level_low", "critical", "水位过低：已关闭加热和过滤，防止干烧和空转。请补水"))
-
-        # 高水位：停补水
-        if r.get("level_high") is True:
-            res.force_off.add("pump_fill")
-            add(Alert("S4_level_high", "warning", "水位过高：已停止补水"))
-
-        # S5 漏水
-        if r.get("leak") is True:
-            res.force_off.update({"filter", "pump_drain", "pump_fill"})
-            add(Alert("S5_leak", "critical", "检测到漏水：已关闭过滤器和所有水泵，请立刻检查缸体和管路"))
 
         # S6 晒点过热（冷却 20 分钟）
         bask = r.get("bask_temp")

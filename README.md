@@ -3,6 +3,7 @@
 把一只普通的玻璃龟缸变成可以远程托管的智能龟缸：ESP32 采集水温、晒点温度、水位、漏水和水质，摄像头观察乌龟，**大模型每天生成饲养计划，确定性的规则引擎执行，硬件做兜底**。手机上可以看直播、看数据、批准 AI 的调整。
 
 - 设计方案：[docs/GrowingHome-设计方案.md](docs/GrowingHome-设计方案.md)
+- 中国大陆 220 V：[淘宝设备清单与验收](docs/GrowingHome-采购清单-中国.md) · [首次配网和 GrowingHome 接管](docs/tuya.md)
 - 采购清单（美国）：[docs/GrowingHome-采购清单-美国.md](docs/GrowingHome-采购清单-美国.md)
 - 接线与联调：[docs/hardware.md](docs/hardware.md)
 
@@ -25,6 +26,14 @@ python -m growinghome --config config.yaml
 接入真实大模型：在 `config.yaml` 里把 `ai.provider` 改成 `claude` 或 `openai_compat`（通义千问、DeepSeek 等），并设置环境变量 `ANTHROPIC_API_KEY` 或 `OPENAI_COMPAT_API_KEY`。
 
 ## 上真实硬件
+
+### MacBook 与涂鸦 Wi-Fi 排插（中国大陆）
+
+保留 ESP32 的 MQTT 传感器和 Tapo C110 的 RTSP 画面。用涂鸦智能或 Smart Life 首次配网并取得本地密钥后，进入 GrowingHome **设备 → 涂鸦接入**，搜索和测试排插，按实测开关编号分配用途，再单独接入喂食器。Hub 通过局域网工作。重新配网后可能需要更新密钥。
+
+按 [接入指南](docs/tuya.md) 设置管理员令牌、切换真机模式并核实水位。原有配置仍支持 Shelly、Tasmota 和手填涂鸦设备。旧版的示例设备不会自动迁移，请先清理未使用的示例地址。
+
+### 树莓派与 Docker
 
 1. 按 [docs/hardware.md](docs/hardware.md) 接线并烧录 `firmware/esp32-core`。
 2. 树莓派装好 Docker，`cp hub/config.example.yaml deploy/config/config.yaml`，把 `simulation` 改成 `false`，填好插座、喂食器 IP。
@@ -59,7 +68,8 @@ docs/                设计方案、采购清单、硬件指南
 | --- | --- |
 | 安全规则、计划校验与审批、控制循环、喂食闸门 | 已实现，有单元测试和端到端测试 |
 | 虚拟龟缸与故障注入、Web App 五个页面、告警推送、Docker 部署 | 已实现 |
-| Shelly / Tasmota / 涂鸦 / ESP32 继电器驱动、MQTT 桥 | 已实现，待真机联调 |
+| 涂鸦排插与喂食器 | 管理员可搜索、绑定、修改和移除设备，支持分路回读及可选功率、电量显示，待具体硬件联调 |
+| Shelly / Tasmota / ESP32 继电器驱动、MQTT 桥 | 已实现，待真机联调 |
 | AI 管家：每日计划、健康巡检、喂食复核、位置识别、对话、告警解释 | 已实现；Claude / OpenAI 兼容接口还没用真实 API Key 联调 |
 | ESP32 固件 | 已写完，还没在 PlatformIO 上编译验证 |
 | 周报、本地 YOLO 识别、自动换水流程、App 内新增龟档案、只读分享链接界面、Hub 状态发布到 MQTT | 未实现 |

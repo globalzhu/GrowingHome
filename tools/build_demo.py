@@ -28,6 +28,8 @@ def main() -> None:
     icon = "data:image/svg+xml;base64," + base64.b64encode((WEB / "icon.svg").read_bytes()).decode()
     mock = (WEB / "demo" / "mock.js").read_text(encoding="utf-8")
     app = (WEB / "app.js").read_text(encoding="utf-8")
+    tuya = (WEB / "tuya.js").read_text(encoding="utf-8")
+    html = html.replace('<script src="/static/tuya.js"></script>', f"<script>\n{tuya}\n</script>")
 
     html = html.replace('<link rel="manifest" href="/static/manifest.webmanifest">\n', "")
     html = html.replace('<link rel="stylesheet" href="/static/style.css">', f"<style>\n{css}\n</style>")

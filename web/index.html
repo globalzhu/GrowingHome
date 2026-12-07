@@ -107,7 +107,12 @@
 
     <!-- 设备 -->
     <section id="tab-devices" class="tab">
-      <div class="card"><h3>设备</h3><ul id="deviceList" class="list devices"></ul></div>
+      <div class="card">
+        <div class="card-head"><h3>设备</h3><button class="btn small ghost" id="tuyaOpen" hidden>涂鸦接入</button></div>
+        <p class="muted" id="tuyaHint" hidden></p>
+        <ul id="deviceList" class="list devices"></ul>
+        <p class="muted" id="feederStatus"></p>
+      </div>
       <div class="card">
         <h3>换水</h3>
         <p class="muted">换完水点一下，系统记下 TDS 基线，用来判断下次什么时候该换。</p>
@@ -150,7 +155,38 @@
       <div class="row"><button class="btn" id="sSave" value="save">保存</button><button class="btn ghost" value="cancel">取消</button></div>
     </form>
   </dialog>
+  <dialog id="tuyaDialog" aria-labelledby="tuyaTitle">
+    <form id="tuyaForm" class="settings" autocomplete="off">
+      <div class="card-head"><h3 id="tuyaTitle">涂鸦局域网接入</h3><button class="btn ghost small" type="button" id="tuyaClose">关闭</button></div>
+      <p class="muted">首次配网并取得本地密钥后，在这里分配用途。接入时先拔下负载、清空料仓，关闭重复定时。</p>
+      <fieldset id="tuyaFields">
+        <label>已接入设备<select id="tuyaSaved"><option value="">添加新设备</option></select></label>
+        <div class="row"><button id="tuyaScan" type="button" class="btn ghost small">搜索局域网</button>
+          <select id="tuyaResults" aria-label="搜索结果" hidden></select></div>
+        <label>设备 ID<input id="tuyaId" spellcheck="false" required placeholder="Device ID"></label>
+        <div class="tuya-pair">
+          <label>局域网 IP<input id="tuyaIp" required placeholder="192.168.1.60"></label>
+          <label>协议版本<select id="tuyaVersion"><option>3.3</option><option>3.4</option><option>3.5</option><option>3.2</option><option>3.1</option></select></label>
+        </div>
+        <label>本地密钥<input type="password" id="tuyaKey" autocomplete="new-password" placeholder="16 字节 Local Key"></label>
+        <button type="button" id="tuyaProbe" class="btn ghost">读取数据点</button>
+        <div id="tuyaPoints" class="muted"></div>
+        <label>设备类型<select id="tuyaKind"><option value="strip">插排或单口插座</option><option value="feeder">喂食器</option></select></label>
+        <div id="tuyaMap"></div>
+        <div id="tuyaFeed" hidden>
+          <div class="tuya-pair">
+            <label>投喂 DP<input id="tuyaFeedDp" type="number" min="1" max="255"></label>
+            <label>指令类型<select id="tuyaMode"><option value="trigger">布尔触发</option><option value="units">整数份数</option></select></label>
+          </div>
+          <p class="muted">有些投喂指令只写不读。请按产品定义填写，保存后先空仓验证。</p>
+        </div>
+        <div class="row"><button class="btn" id="tuyaSave" disabled>保存并接管</button><button class="btn ghost" id="tuyaRemove" type="button" hidden>解除绑定</button></div>
+      </fieldset>
+      <div id="tuyaMessage" role="status" aria-live="polite"></div>
+    </form>
+  </dialog>
   <div id="toast" class="toast" hidden></div>
+  <script src="/static/tuya.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

@@ -2,6 +2,8 @@ from datetime import datetime, timezone
 
 from growinghome.safety import SafetyEngine, Snapshot, check_feeding, valid_temp
 from growinghome.species import load_all
+from growinghome.state import LiveState
+from growinghome.store import Store
 
 P = load_all()["red_eared_slider"]
 CFG = {"probe_max_diff_c": 1.5}
@@ -68,6 +70,52 @@ def test_bask_overheat_cooldown_persists():
 def test_offline_safe_mode():
     r = ev({}, online=False)
     assert r.safe_mode and r.heater_mode == "thermostat" and r.feeding_blocked
+    assert not r.force_off
+
+
+def test_water_interlocks_survive_offline_and_missing_readings():
+    state = LiveState(node_offline_s=120)
+    state.update_readings({"level_low": True, "level_high": True, "leak": True}, ts=1000)
+    state.set_node_status(False)
+    for now in (1001, 1150):
+        r = ev(state.fresh_readings(120, now), online=state.node_online(now))
+        assert r.heater_mode == "off"
+        assert r.force_off == {"heater", "filter", "pump_drain", "pump_fill"}
+        assert codes(r) == {"S9_node_offline", "S4_level_low", "S4_level_high", "S5_leak"}
+
+    state.set_node_status(True)
+    state.update_readings({"water_temp_1": 19, "level_low": None, "level_high": 0, "leak": "false"}, ts=1160)
+    r = ev(state.fresh_readings(120, 1160))
+    assert r.heater_mode == "off" and "heater" not in r.force_on and r.feeding_blocked
+    assert {"S4_level_low", "S4_level_high", "S5_leak"} <= codes(r)
+
+    state.update_readings({"level_low": False}, ts=1170)
+    r = ev(state.fresh_readings(120, 1170))
+    assert "heater" in r.force_on and r.force_off == {"filter", "pump_drain", "pump_fill"}
+    state.update_readings({"leak": False}, ts=1180)
+    assert ev(state.fresh_readings(120, 1180)).force_off == {"pump_fill"}
+    state.update_readings({"level_high": False}, ts=1190)
+    assert not ev(state.fresh_readings(120, 1190)).force_off
+
+
+def test_water_alarms_persist_between_telemetry_samples_and_restarts(tmp_path):
+    db = tmp_path / "hub.db"
+    state = LiveState(store=Store(db))
+    state.update_readings({"level_low": True, "leak": False})
+    state.set_node_status(False)
+    state.latch_water_alarm("leak")
+    state.latch_water_alarm("level_high")
+    state.latch_water_alarm("unknown")
+    assert not state.node_online()
+
+    restarted = LiveState(store=Store(db))
+    assert not restarted.node_online()
+    assert restarted.fresh_readings(120) == {"level_low": True, "level_high": True, "leak": True}
+    restarted.update_readings({"level_low": False, "leak": None})
+    again = LiveState(store=Store(db))
+    assert again.fresh_readings(120) == {"level_high": True, "leak": True}
+    again.update_readings({"leak": False, "level_high": False})
+    assert LiveState(store=Store(db)).fresh_readings(120) == {}
 
 
 def test_feeding_gate():

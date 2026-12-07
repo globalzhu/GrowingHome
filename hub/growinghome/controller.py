@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import logging
 import threading
+from contextlib import contextmanager
 
-from .safety import SafetyEngine, Snapshot, check_feeding
+from .devices import poll_switches
+from .safety import Alert, SafetyEngine, Snapshot, check_feeding
 from .scheduler import due_feedings, heater_decision, plan_targets, slot_key
 
 log = logging.getLogger("gh.control")
@@ -30,6 +32,15 @@ class Controller:
     def reload_profile(self) -> None:
         self.safety = SafetyEngine(self.hub.profile, self.c)
 
+    @contextmanager
+    def reconfigure(self, affected):
+        with self._lock:
+            yield
+            self.hub.state.forget_devices(affected)
+            for name in affected:
+                for cache in (self.manual, self.last_sent, self.last_switch, self.failures):
+                    cache.pop(name, None)
+
     # ---------------------------------------------------------------- tick
     def tick(self) -> dict:
         with self._lock:
@@ -45,9 +56,22 @@ class Controller:
         if hub.sim is not None:
             hub.on_telemetry("sim", hub.sim.telemetry())
 
+        observed = poll_switches(hub.switches)
+        for name, reading in observed.items():
+            hub.state.observe_device(name, reading, now)
+        if observed:
+            now, now_dt = hub.clock.ts(), hub.clock.now()
         readings = hub.state.fresh_readings(self.c["node_offline_s"], now)
         snap = Snapshot(readings=readings, node_online=hub.state.node_online(now), now=now_dt)
         res = self.safety.evaluate(snap)
+        if "level_low" not in hub.state.readings:
+            waiting = {"heater", "filter"}.intersection(hub.tuya.saved)
+            if waiting:
+                res.force_off.update(waiting)
+                res.force_on.difference_update(waiting)
+                if "heater" in waiting:
+                    res.heater_mode = "off"
+                res.alerts.append(Alert("S4_wait_level", "warning", "等待首次有效水位读数，已绑定的加热或过滤插孔暂停供电"))
         self.last_result = res
         self._sync_alerts(res.alerts)
 
@@ -86,8 +110,12 @@ class Controller:
         for name in res.force_off:
             desired[name], reasons[name] = False, "安全规则"
 
-        for name, want in desired.items():
+        for name in sorted(desired, key=lambda n: n not in res.force_off):
+            want = desired[name]
             if name in hub.switches:
+                if name in observed and observed[name]["error"] and name not in res.force_off:
+                    self._failure(name, reasons[name], observed[name]["error"], now)
+                    continue
                 self._apply(name, want, reasons.get(name, ""), now)
 
         self._feeding(plan, now_dt, now, res)
@@ -98,22 +126,27 @@ class Controller:
         return {"desired": desired, "heater_mode": res.heater_mode, "water_temp": res.water_temp}
 
     # ---------------------------------------------------------------- devices
+    def _failure(self, name, reason, error, now):
+        hub = self.hub
+        n = self.failures.get(name, 0) + 1
+        self.failures[name] = n
+        hub.state.set_device(name, None, reason, error=error[:200])
+        if n == 3:
+            msg = f"{hub.switches[name].cfg.get('label', name)} 连续 3 次通信失败：{error[:120]}"
+            hub.store.add_event("warning", "S11_device_fail", msg, {"device": name}, ts=now)
+            hub.notify("warning", f"S11_{name}", msg)
+
     def _apply(self, name: str, want: bool, reason: str, now: float) -> None:
         hub = self.hub
         cur = hub.state.devices.get(name, {}).get("state")
-        if cur == want and now - self.last_sent.get(name, 0) < REFRESH_S:
+        if cur == want and (hub.switches[name].driver == "tuya" or now - self.last_sent.get(name, 0) < REFRESH_S):
+            self.failures[name] = 0
             hub.state.devices[name]["reason"] = reason
             return
         try:
             hub.switches[name].set(want)
         except Exception as e:  # noqa: BLE001
-            n = self.failures.get(name, 0) + 1
-            self.failures[name] = n
-            hub.state.set_device(name, None, reason, error=str(e)[:200])
-            if n == 3:
-                msg = f"{hub.switches[name].cfg.get('label', name)} 连续 3 次控制失败：{str(e)[:120]}"
-                hub.store.add_event("warning", "S11_device_fail", msg, {"device": name}, ts=now)
-                hub.notify("warning", f"S11_{name}", msg)
+            self._failure(name, reason, str(e), now)
             return
         self.failures[name] = 0
         self.last_sent[name] = now
@@ -126,6 +159,25 @@ class Controller:
         with self._lock:
             self.manual[name] = (state, self.hub.clock.ts() + minutes * 60)
             self.last_sent.pop(name, None)
+
+    def manual_switch(self, name, state, minutes):
+        """把控制、回读与失败后的撤销放在同一轮，避免与热更新交错。"""
+        with self._lock:
+            if name not in self.hub.switches:
+                raise KeyError(name)
+            if state == "auto":
+                self.clear_manual(name)
+            else:
+                self.set_manual(name, state, minutes)
+            try:
+                self._tick()
+                device = dict(self.hub.state.devices.get(name, {}))
+                if device.get("error") or (state != "auto" and device.get("state") != state):
+                    self.clear_manual(name)
+                return device
+            except Exception:
+                self.clear_manual(name)
+                raise
 
     def clear_manual(self, name: str) -> None:
         with self._lock:
@@ -157,6 +209,8 @@ class Controller:
 
     def _mark_done(self, key: str) -> None:
         done = self.hub.store.setting_get("feeding_done", [])
+        if key in done:
+            return
         done = (done + [key])[-30:]
         self.hub.store.setting_set("feeding_done", done)
 
@@ -176,6 +230,8 @@ class Controller:
 
     def manual_feed(self, units: int, food: str = "pellet") -> tuple[bool, str]:
         with self._lock:
+            if self.hub.feeder is None:
+                return False, "没有配置喂食器"
             plan = self.hub.active_plan(self.hub.clock.today())
             return self.feed(units, food, "manual", pause_min=plan.get("filter_pause_min", 15))
 
@@ -190,6 +246,9 @@ class Controller:
             hub.store.add_event("warning", "S10_feeding_blocked", f"喂食被拒绝：{why}", ts=now)
             return False, why
         before = hub.camera.grab_jpeg() if hub.camera else None
+        if slot and hub.feeder.driver == "tuya_feeder":
+            # 发出后即使 Hub 异常退出，也不能在重启后补发同一顿。
+            self._mark_done(slot)
         try:
             hub.feeder.feed(int(units))
         except Exception as e:  # noqa: BLE001

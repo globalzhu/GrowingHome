@@ -1,5 +1,7 @@
 # GrowingHome 智能养龟系统 · 详细设计方案
 
+> **中国大陆 220 V 国标版**采用[中国采购清单](GrowingHome-采购清单-中国.md)中的一条涂鸦六位分控排插和一台涂鸦喂食器。首次配网和日常控制见[涂鸦接入指南](tuya.md)。下文保留美规方案，国内选购市电设备时以中国清单为准。
+
 > 版本 2026-12-03 · 采购地区：美国（110 V） · 代码仓库：[globalzhu/GrowingHome](https://github.com/globalzhu/GrowingHome)
 > 在线版（可评论）：[设计方案](https://claude.ai/artifact/Xv9NSgps4pv4w84eboE1DD) · [采购清单](https://claude.ai/artifact/KXeheBVTbwCtxNj7JhMD3f) · [产品与 App 原型](https://claude.ai/artifact/7vK8NbhZmDkLq2GLjwQKBt)
 

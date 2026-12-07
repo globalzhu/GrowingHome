@@ -23,7 +23,7 @@
     if (res.status === 401) { toast("需要访问令牌，请在设置里填写"); throw new Error("401"); }
     const ct = res.headers.get("content-type") || "";
     const data = ct.includes("json") ? await res.json() : null;
-    if (!res.ok && data && data.error) throw new Error(data.error);
+    if (!res.ok) throw new Error(data?.error || data?.message || "请求失败，请检查 Hub 连接");
     return data;
   }
   function toast(msg) {
@@ -60,10 +60,12 @@
     const day = nowT >= plan.lights.basking_on && nowT < plan.lights.basking_off;
     $("#tWaterSub").textContent = `目标 ${fmt(day ? plan.water_temp_day : plan.water_temp_night)}℃`;
     $("#tBask").textContent = fmt(r.bask_temp) + "℃";
-    $("#tBaskSub").textContent = s.devices.basking_lamp?.state ? "晒灯开" : "晒灯关";
+    const lamp = s.devices.basking_lamp?.state;
+    $("#tBaskSub").textContent = lamp == null ? "晒灯状态未知" : lamp ? "晒灯开" : "晒灯关";
     $("#tTds").textContent = r.tds != null ? Math.round(r.tds) : "—";
     $("#tTdsSub").textContent = "ppm";
-    $("#tLevel").textContent = r.level_low ? "偏低" : r.level_high ? "偏高" : "正常";
+    $("#tLevel").textContent = r.level_low ? "偏低" : r.level_high ? "偏高" :
+      r.level_low === false && s.node?.online !== false ? "正常" : "待确认";
     $("#tAir").textContent = `气温 ${fmt(r.air_temp)}℃ · 湿度 ${fmt(r.air_humidity, 0)}%`;
     $("#alerts").innerHTML = (s.alerts || []).map((a) => `<div class="alert ${a.level}">${esc(a.message)}</div>`).join("");
     renderTimeline(plan, s.plan, nowT);
@@ -116,7 +118,7 @@
     b.disabled = true;
     try {
       const r = await fetch("/api/feed", { method: "POST", headers: { "content-type": "application/json", ...(token ? { authorization: "Bearer " + token } : {}) }, body: JSON.stringify({ units: +b.dataset.feed }) }).then((x) => x.json());
-      $("#feedMsg").textContent = r.ok ? "已喂食，过滤器暂停中，20 分钟后自动复核残饵" : "没有喂：" + r.message;
+      $("#feedMsg").textContent = r.ok ? "投喂指令已确认，请观察实际出料" : (r.message || r.error || "未确认投喂结果");
     } finally { b.disabled = false; }
   }));
 
@@ -187,15 +189,32 @@
   });
 
   // ---------------- 设备
+  setupTuya({ api, toast, refresh: async () => { await refreshStatus(); renderDevices(); } });
+  function meterText(d) {
+    const parts = [];
+    if (d.power_w != null) parts.push(fmt(d.power_w) + " W");
+    if (d.energy_kwh != null) parts.push(fmt(d.energy_kwh, 3) + " kWh");
+    if (!parts.length) return "";
+    return "<br><span class='why'>" + (d.power_scope === "total" ? "整排合计" : "单孔") + " · " + parts.join(" / ") + "</span>";
+  }
   function renderDevices() {
     if (!status) return;
+    $("#tuyaOpen").hidden = !status.tuya_setup || status.simulation;
+    $("#tuyaHint").hidden = window.GH_DEMO || !$("#tuyaOpen").hidden;
+    $("#tuyaHint").textContent = status.simulation ? "模拟模式不会连接真实设备。关闭模拟后可接入涂鸦。" : "请设置 Hub 管理员令牌并登录，再接入涂鸦。";
+    $("#feederStatus").textContent = status.feeder?.driver === "tuya_feeder" ? "喂食器已绑定 · 前往直播页手动投喂" : "";
     $("#deviceList").innerHTML = Object.entries(status.devices).map(([name, d]) => `<li>
-      <span><span class="state ${d.state ? "on" : ""}"></span><span class="name">${esc(d.label)}</span><br><span class="why">${esc(d.reason || "")}${d.error ? " · 错误：" + esc(d.error) : ""}</span></span>
-      <span class="ctrl"><button class="btn small" data-dev="${name}" data-state="on">开</button><button class="btn small ghost" data-dev="${name}" data-state="off">关</button><button class="btn small ghost" data-dev="${name}" data-state="auto">自动</button></span></li>`).join("");
+      <span><span class="state ${d.state == null ? "unknown" : d.state ? "on" : ""}"></span><span class="name">${esc(d.label)} · ${d.state == null ? "待确认" : d.state ? "开" : "关"}</span>
+      <br><span class="why">${d.driver === "tuya" ? "DP " + esc(d.dp ?? 1) + " · " : ""}${esc(d.error || d.reason || "等待回读")}</span>${meterText(d)}</span>
+      <span class="ctrl" ${status.role === "viewer" ? "hidden" : ""}><button class="btn small" data-dev="${esc(name)}" data-state="on">开</button><button class="btn small ghost" data-dev="${esc(name)}" data-state="off">关</button><button class="btn small ghost" data-dev="${esc(name)}" data-state="auto">自动</button></span></li>`).join("") || '<li class="muted">暂无开关设备</li>';
     $$("[data-dev]").forEach((b) => b.addEventListener("click", async () => {
       const st = b.dataset.state;
-      await api(`/api/devices/${b.dataset.dev}`, { method: "POST", body: { state: st === "auto" ? "auto" : st === "on", minutes: 30 } });
-      toast(st === "auto" ? "已交回自动控制" : "手动控制 30 分钟（安全规则仍然优先）"); refreshStatus().then(renderDevices);
+      b.disabled = true;
+      try {
+        await api(`/api/devices/${b.dataset.dev}`, { method: "POST", body: { state: st === "auto" ? "auto" : st === "on", minutes: 30 } });
+        toast(st === "auto" ? "已交回自动控制" : "手动控制 30 分钟（安全规则仍然优先）");
+      } catch (e) { toast(e.message); }
+      await refreshStatus(); renderDevices();
     }));
     $("#simCard").hidden = !status.simulation;
     $$("[data-fault]").forEach((c) => { c.checked = (status.sim_faults || []).includes(c.dataset.fault); });
@@ -228,7 +247,7 @@
       await api("/api/settings", { method: "POST", body: { species: $("#sSpecies").value, approval: $("#sApproval").value, owner_notes: $("#sNotes").value } });
       toast("已保存");
     } catch (e) { toast("保存失败：" + e.message); }
-    refreshStatus();
+    refreshStatus().then(renderDevices);
   });
 
   // ---------------- 启动

@@ -12,3 +12,9 @@ firmware/esp32-core/.pio/
 .vscode/
 .DS_Store
 dist/
+.venv/
+**/tuya.local.json
+**/devices.json
+**/tinytuya.json
+**/tuya-raw.json
+**/snapshot.json

@@ -13,6 +13,7 @@ from .clock import Clock
 from .config import get_tz, load_config
 from .controller import Controller
 from .devices import build_devices
+from .tuya_setup import TuyaSetup
 from .notify import Notifier
 from .policy import default_plan
 from .scheduler import minutes
@@ -37,7 +38,7 @@ class Hub:
         self.clock = clock or Clock(tz, c.get("sim_speed", 1.0) if c["simulation"] else 1.0)
         self.store = Store(self.data_dir / "growinghome.db")
         self.species_all = load_all()
-        self.state = LiveState(c["control"]["node_offline_s"])
+        self.state = LiveState(c["control"]["node_offline_s"], store=self.store if not c["simulation"] else None)
         self.notifier = Notifier(c.get("notify", {}))
         self.provider = build_provider(c["ai"])
 
@@ -49,6 +50,7 @@ class Hub:
             from .mqtt_bridge import MqttBridge
 
             self.bridge = MqttBridge(c["mqtt"], c["home_id"], self.on_telemetry, self.on_status, self.on_event)
+        self.tuya = TuyaSetup(self)
         self.switches, self.feeder = build_devices(c, sim=self.sim, bridge=self.bridge, state=self.state)
 
         cam = c.get("camera", {})
@@ -109,8 +111,8 @@ class Hub:
             self._last_store_ts = now
             vals = {k: payload.get(k) for k in NUMERIC_KEYS}
             for k in ("level_low", "level_high", "leak"):
-                if k in payload:
-                    vals[k] = bool(payload[k])
+                if isinstance(payload.get(k), bool):
+                    vals[k] = payload[k]
             self.store.add_telemetry(now, vals)
 
     def on_status(self, node: str, payload: dict) -> None:
@@ -120,6 +122,8 @@ class Hub:
                              f"传感器节点 {node} {'上线' if online else '离线'}", payload, ts=self.clock.ts())
 
     def on_event(self, node: str, payload: dict) -> None:
+        if payload.get("value") is True:
+            self.state.latch_water_alarm(payload.get("type"))
         self.store.add_event("info", f"node_event_{payload.get('type', 'unknown')}",
                              f"节点事件：{payload}", payload, ts=self.clock.ts())
 
@@ -167,8 +171,10 @@ class Hub:
             "node": snap["node"],
             "readings": r,
             "water_temp": round(sum(temps) / len(temps), 2) if temps else None,
-            "devices": {name: dict(snap["devices"].get(name, {}), label=sw.cfg.get("label", name))
+            "devices": {name: dict(snap["devices"].get(name, {}), label=sw.cfg.get("label", name),
+                                   driver=sw.driver, dp=sw.cfg.get("dp"), power_scope=sw.cfg.get("power_scope"))
                         for name, sw in self.switches.items()},
+            "feeder": self.feeder.describe() if self.feeder else None,
             "alerts": snap["alerts"],
             "turtle_position": snap["turtle_position"],
             "activity": snap["activity"],
