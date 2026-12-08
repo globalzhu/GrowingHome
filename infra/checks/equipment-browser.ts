@@ -510,6 +510,42 @@ try {
     ...state.history[0].data,
     request_id: uuid(),
   });
+  await button(page, "饲养单元与硬件套装").click();
+  await button(page, "添加容器或硬件品类").click();
+  await input("name").fill("测试玻璃缸");
+  await act(page, "kitCatalog", button(dialog, "确认保存"));
+  await page
+    .locator(".kit-desk")
+    .getByText(/先为已有容器/)
+    .waitFor();
+  await button(page, "新建饲养单元").click();
+  for (const [field, value] of Object.entries({
+    name: "测试单元",
+    species: "东部锦龟",
+    age: "成年",
+    count: "3",
+    length: "40",
+    width: "30",
+    height: "30",
+  }))
+    await input(field).fill(value);
+  await input("container").selectOption({ index: 1 });
+  await input("purpose").selectOption("living");
+  await act(page, "kitChange", button(dialog, "生成硬件套装"));
+  await page
+    .locator(".kit-warn")
+    .getByText(/容器空间不足/)
+    .waitFor();
+  await capture(page, "kit-1280");
+  assert.ok(page.url().endsWith("#equipment/kits"));
+  await button(page, "调整套装与采购项").click();
+  await input("GH-012").fill("2");
+  await act(page, "kitChange", button(dialog, "确认保存"));
+  await page
+    .locator(".kit-card")
+    .getByText("去皮电子秤 × 2", { exact: true })
+    .waitFor();
+  await direct(finance, "kitList", "", 403);
   const keeper = await login("keeper", 1280);
   await workspaceOptions(keeper, ["设备台账"]);
   await direct(keeper, "equipmentDesk", "", 403);

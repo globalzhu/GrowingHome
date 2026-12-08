@@ -95,13 +95,14 @@ async function read(c: Context) {
     await sql("select revision,data from equipment_plans order by id")
   ).map(({ revision, data: p }) => {
     const a = assets.filter((x) => x.plan_id === p.id);
-    const in_transit = sum(
-      orders.filter((o) => o.plan_id === p.id).map((o) => o.in_transit),
-    );
+    const in_transit =
+      a.filter((x) => active(x) && x.inventory?.in_stock === false).length +
+      sum(orders.filter((o) => o.plan_id === p.id).map((o) => o.in_transit));
     return {
       ...p,
       revision,
-      registered: a.filter(active).length,
+      registered: a.filter((x) => active(x) && x.inventory?.in_stock !== false)
+        .length,
       in_transit,
       paid_minor: sum(a.map((x) => (x.paid_minor ?? 0) - x.refund_minor)),
       maintenance_due: a.filter((x) => x.maintenance_due_now).length,
@@ -200,7 +201,10 @@ async function change(c: Context, b: Change) {
       b.plan_id,
     ])
   ).map((r) => r.data);
-  const quantity = owned.filter(active).length;
+  const waiting = owned.filter(
+    (x) => active(x) && x.inventory?.in_stock === false,
+  ).length;
+  const quantity = owned.filter(active).length - waiting;
   const id = uuid(),
     asset_ids: string[] = [];
   const add = async (
@@ -254,10 +258,12 @@ async function change(c: Context, b: Change) {
     asset_ids.push(asset);
   };
   if (b.kind === "plan") {
-    check(!b.deferred || !inbound, "ORDER");
+    check(!b.deferred || (!inbound && !waiting), "ORDER");
     check(b.deferred ? b.planned === 0 : !p.deferred || b.planned > 0, "COUNT");
     check(
-      b.on_hand == null ? quantity === 0 && !inbound : b.on_hand >= quantity,
+      b.on_hand == null
+        ? quantity === 0 && !inbound && !waiting
+        : b.on_hand >= quantity,
       "COUNT",
     );
     Object.assign(p, {
@@ -270,7 +276,7 @@ async function change(c: Context, b: Change) {
   } else if (b.kind === "order") {
     check(!p.deferred, "DEFERRED");
     check(p.on_hand !== null, "UNKNOWN");
-    check(b.quantity <= p.planned - p.on_hand - inbound, "COUNT");
+    check(b.quantity <= p.planned - p.on_hand - inbound - waiting, "COUNT");
     check(b.ordered_day <= today, "DATE");
     check(
       !orders.some((o) => norm(o.reference) === norm(b.reference)),
@@ -343,7 +349,24 @@ async function change(c: Context, b: Change) {
     check(a && active(a), "STATE");
     asset_ids.push(a.id);
     const initial = { ...a };
+    const stocked = a.inventory?.in_stock !== false;
+    check(stocked || b.kind === "inventory", "STATE");
     if (b.kind === "inventory") {
+      const next = b.inventory.in_stock ?? stocked;
+      if (!next)
+        check(
+          a.state === "received" &&
+            !a.inventory?.start_day &&
+            !b.inventory.start_day &&
+            b.inventory.condition === "unchecked" &&
+            !p.deferred,
+          "STATE",
+        );
+      if (next !== stocked) {
+        check(p.on_hand != null && (next || p.on_hand > 0), "COUNT");
+        p.on_hand += next ? 1 : -1;
+        a.received_day = next ? today : null;
+      }
       const start = b.inventory.start_day;
       check(
         !start ||
@@ -361,7 +384,7 @@ async function change(c: Context, b: Change) {
         a.reference = null;
         a.calibration_due = null;
       }
-      a.inventory = b.inventory;
+      a.inventory = { ...b.inventory, in_stock: next };
     } else if (b.kind === "install") {
       check(a.inventory?.condition !== "fault", "STATE");
       const t = b.tank_id

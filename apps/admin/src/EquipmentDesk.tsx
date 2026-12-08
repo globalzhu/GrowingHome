@@ -1,3 +1,4 @@
+import { KitDesk } from "./KitDesk";
 import { Inventory, InventoryFields } from "./Inventory";
 import React, { useRef, useState } from "react";
 import type {
@@ -22,6 +23,8 @@ export type EquipmentFocus = {
 };
 type Props = FarmProps & {
   focus?: EquipmentFocus;
+  kits: boolean;
+  showKits: (open: boolean) => void;
   onLocate?: (habitatId: string, deviceId?: string) => void;
   onExitFocus?: () => void;
 };
@@ -161,6 +164,7 @@ function values(form: HTMLFormElement, edit: Edit) {
         inventory: {
           condition: v("condition"),
           treatment: v("treatment"),
+          in_stock: v("in_stock") !== "pending",
           start_day: v("start_day") || null,
         },
       };
@@ -868,7 +872,7 @@ function AssetCard({
           className="eq-status"
           data-tone={terminal ? "quiet" : a.maintenance_due_now ? "warn" : ""}
         >
-          {states[a.state]}
+          {a.inventory?.in_stock === false ? "待入库" : states[a.state]}
           {a.maintenance_due_now && " · 待维护"}
         </span>
       </div>
@@ -959,7 +963,10 @@ function AssetCard({
       )}
       {start && !terminal && (
         <div className="flow eq-buttons">
-          {actions(a).map((k) => (
+          {(a.inventory?.in_stock === false
+            ? ["inventory" as const]
+            : actions(a)
+          ).map((k) => (
             <button
               key={k}
               className={
@@ -1146,7 +1153,7 @@ function Status({ p, due }: { p: Plan; due: number }) {
       </span>
     );
   return (
-    <span className="eq-status">{p.in_transit ? "采购在途" : "数量已足"}</span>
+    <span className="eq-status">{p.in_transit ? "待入库" : "数量已足"}</span>
   );
 }
 export function EquipmentDesk(desk: Props) {
@@ -1253,6 +1260,7 @@ function Ledger(desk: Props) {
       key === "待维护" ? due.length > 0 : filters[key](p),
     );
   const rows = select(filter);
+  const { kits, showKits } = desk;
   const [simple, setSimple] = useState(!desk.focus);
   return (
     <div className="support equipment stack">
@@ -1265,13 +1273,41 @@ function Ledger(desk: Props) {
         {data && (
           <>
             {!focus && (
-              <div>
-                <button type="button" onClick={() => setSimple(!simple)}>
+              <div className="flow">
+                {desk.role === "admin" && (
+                  <button
+                    type="button"
+                    className="major"
+                    onClick={() => showKits(!kits)}
+                  >
+                    {kits ? "返回实物台账" : "饲养单元与硬件套装"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    showKits(false);
+                    setSimple(!simple);
+                  }}
+                >
                   {simple ? "盘点、入库与设备维护" : "返回硬件台账"}
                 </button>
               </div>
             )}
-            {simple && !focus ? (
+            {kits && !focus && desk.role === "admin" ? (
+              <KitDesk
+                desk={desk}
+                stock={data}
+                reload={source.again}
+                inspect={(asset) =>
+                  change({
+                    kind: "inventory",
+                    asset,
+                    plan: data.plans.find((p) => p.id === asset.plan_id)!,
+                  })
+                }
+              />
+            ) : simple && !focus ? (
               <Inventory
                 data={data}
                 edit={
@@ -1431,7 +1467,7 @@ function Ledger(desk: Props) {
                     <dl>
                       {[
                         ["待购数量", data.summary.gap],
-                        ["在途数量", data.summary.in_transit],
+                        ["待入库数量", data.summary.in_transit],
                         ["在手已编号", data.summary.registered],
                         ["待维护", data.summary.maintenance_due],
                       ].map(([label, value]) => (
@@ -1580,7 +1616,7 @@ function Ledger(desk: Props) {
                                   [
                                     ["计划", p.planned],
                                     ["在手", p.on_hand],
-                                    ["在途", p.in_transit],
+                                    ["待入库", p.in_transit],
                                     ["待购", p.gap],
                                   ] as const
                                 ).map(([label, n]) => (

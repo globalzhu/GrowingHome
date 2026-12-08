@@ -9,6 +9,18 @@ export function InventoryFields({ asset }: { asset: Asset }) {
   return (
     <>
       <label>
+        入库状态
+        <select
+          name="in_stock"
+          defaultValue={
+            asset.inventory?.in_stock === false ? "pending" : "stored"
+          }
+        >
+          <option value="stored">已入库</option>
+          <option value="pending">待入库</option>
+        </select>
+      </label>
+      <label>
         检测结果
         <select
           name="condition"
@@ -69,11 +81,13 @@ export function Inventory({
       a,
       ...inventoryValue(a, now),
       health:
-        a.state === "disabled"
-          ? "停用"
-          : a.state === "maintenance"
-            ? "检修中"
-            : condition[a.inventory?.condition ?? "unchecked"],
+        a.inventory?.in_stock === false
+          ? "待入库"
+          : a.state === "disabled"
+            ? "停用"
+            : a.state === "maintenance"
+              ? "检修中"
+              : condition[a.inventory?.condition ?? "unchecked"],
     }));
   const pending = data.orders.filter((o) => o.in_transit > 0);
   const matches = (s: string) =>
@@ -88,22 +102,35 @@ export function Inventory({
       (!status || status === "待入库") &&
       matches(o.reference + " " + o.plan_id),
   );
+  const stored = assets.filter((x) => x.a.inventory?.in_stock !== false);
+  const costPending = assets
+    .filter((x) => x.a.inventory?.in_stock === false)
+    .reduce((sum, x) => sum + (x.a.paid_minor ?? 0), 0);
+  const knownStored = stored.some((x) => x.a.paid_minor != null);
   const total = (key: "expense" | "net") =>
-    assets.reduce((v, x) => v + (x[key] ?? 0), 0);
+    stored.reduce((v, x) => v + (x[key] ?? 0), 0);
   return (
     <section className="stack gh-inventory" aria-label="入库与折旧">
       <div className="eq-bar">
         <div>
           <small>在库原值 · 已知金额</small>
-          <h2>{yuan(total("net") + total("expense"))}</h2>
+          <h2>
+            {knownStored ? yuan(total("net") + total("expense")) : "原值待补"}
+          </h2>
+          {costPending > 0 && <small>待入库已知实付 {yuan(costPending)}</small>}
         </div>
         <dl>
           {[
-            ["在库明细", assets.length],
-            ["待入库", pending.reduce((v, o) => v + o.in_transit, 0)],
+            ["在库明细", stored.length],
+            [
+              "待入库",
+              assets.length -
+                stored.length +
+                pending.reduce((v, o) => v + o.in_transit, 0),
+            ],
             ["待检测", assets.filter((x) => x.health === "待检测").length],
             ["累计折旧及领用", yuan(total("expense"))],
-            ["在库净值", yuan(total("net"))],
+            ["在库净值", knownStored ? yuan(total("net")) : "待补"],
           ].map(([k, v]) => (
             <div key={k}>
               <dt>{k}</dt>
@@ -159,8 +186,8 @@ export function Inventory({
                   <b>{a.model}</b>
                   <small>{a.id}</small>
                 </td>
-                <td>已入库</td>
-                <td>{health}</td>
+                <td>{a.inventory?.in_stock === false ? "待入库" : "已入库"}</td>
+                <td>{health === "待入库" ? "—" : health}</td>
                 <td>{yuan(a.paid_minor)}</td>
                 <td>
                   {!a.inventory
@@ -175,7 +202,7 @@ export function Inventory({
                   <small>{a.inventory?.start_day}</small>
                 </td>
                 <td>{yuan(expense)}</td>
-                <td>{yuan(net)}</td>
+                <td>{a.inventory?.in_stock === false ? "—" : yuan(net)}</td>
                 <td>
                   {edit && (
                     <button onClick={() => edit(a)} aria-label={"更新 " + a.id}>

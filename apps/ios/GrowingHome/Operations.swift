@@ -268,6 +268,9 @@ enum Operation {
     case redeemVisit
     case companionWeek
     case companionMetrics
+    case kitCatalog
+    case kitList
+    case kitChange
     case equipmentDesk
     case equipmentChange
     case aquaticDesk
@@ -635,6 +638,9 @@ enum Operation {
         case .redeemVisit: return ("POST", "/admin/v1/visits/slots/{id}/redeem")
         case .companionWeek: return ("GET", "/api/v1/pets/{id}/companion-week")
         case .companionMetrics: return ("GET", "/admin/v1/companion/metrics")
+        case .kitCatalog: return ("POST", "/admin/v1/kits/catalog")
+        case .kitList: return ("GET", "/admin/v1/kits")
+        case .kitChange: return ("POST", "/admin/v1/kits/events")
         case .equipmentDesk: return ("GET", "/admin/v1/equipment")
         case .equipmentChange: return ("POST", "/admin/v1/equipment/events")
         case .aquaticDesk: return ("GET", "/admin/v1/aquatic")

@@ -20,6 +20,7 @@ const fields = {
   notes,
 };
 const inventory = z.strictObject({
+  in_stock: z.boolean().optional(),
   condition: z.enum(["unchecked", "normal", "fault"]),
   treatment: z.enum(["linear36", "consume"]),
   start_day: day.nullable(),

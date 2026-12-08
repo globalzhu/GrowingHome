@@ -1,0 +1,102 @@
+.kit-desk {
+  color: var(--equip-ink);
+}
+.kit-desk button[aria-pressed="true"] {
+  background: #205549;
+  color: white;
+}
+.kit-banner,
+.kit-card {
+  padding: 18px 20px;
+  border-radius: 14px;
+  background: white;
+  border: 1px solid var(--equip-line);
+}
+.kit-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  flex-wrap: wrap;
+  background: #e3f0e9;
+}
+.kit-banner h2 {
+  margin: 7px 0;
+}
+.kit-banner b {
+  font-size: 1.35rem;
+}
+.kit-columns,
+.kit-size {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.kit-size {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.kit-desk p {
+  font-size: 14px;
+  line-height: 1.55;
+  margin: 6px 0;
+}
+.kit-card h3 {
+  margin: 0 0 10px;
+  font-size: 16px;
+}
+.kit-card > .flow,
+.kit-line {
+  padding: 10px 0;
+  border-top: 1px solid var(--equip-line);
+  font-size: 14px;
+}
+.kit-card small,
+.kit-banner small {
+  display: block;
+  color: #526b61;
+  line-height: 1.5;
+}
+.kit-warn {
+  background: #fff8eb;
+  border-color: #ead9ba;
+  color: #704a22;
+}
+.kit-line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 116px 90px 100px;
+  gap: 10px;
+  align-items: center;
+  overflow-wrap: anywhere;
+}
+.kit-form .flow :is(input, select) {
+  max-width: 125px;
+}
+.kit-form label {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 760px) {
+  .kit-columns {
+    grid-template-columns: 1fr;
+  }
+  .kit-line {
+    grid-template-columns: minmax(0, 1fr) 95px;
+  }
+}
+.kit-tally {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  align-items: center;
+  font-size: 14px;
+}
+.kit-tally span {
+  display: grid;
+  gap: 3px;
+  line-height: 1.35;
+  text-align: center;
+  min-width: 80px;
+}
+.kit-tally b {
+  font-size: 24px;
+  font-variant-numeric: tabular-nums;
+}

@@ -1,3 +1,4 @@
+import {unitKits} from "./unit-kits";
 import { equipment } from "./equipment";
 import { aquatic } from "./aquatic";
 import { aquaticCare } from "./aquatic-care";
@@ -244,6 +245,7 @@ export async function server(
                   deny(403, "COMMUNITY_MUTED", { until_ms: mute.until_ms });
               }
               const data =
+                (await unitKits(op, c)) ??
                 (await equipment(op, c)) ??
                 (await aquatic(op, c)) ??
                 (await aquaticCare(op, c)) ??

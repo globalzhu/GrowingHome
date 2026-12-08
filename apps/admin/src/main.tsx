@@ -652,7 +652,11 @@ function Desk() {
                   />
                 ) : tab === "设备台账" ? (
                   <EquipmentDesk
-                    focus={focus}
+                    kits={selectedId === "kits" && active === "admin"}
+                    showKits={(open) =>
+                      setTab("设备台账", open ? "kits" : undefined)
+                    }
+                    focus={selectedId === "kits" ? undefined : focus}
                     onLocate={
                       active === "admin"
                         ? (habitat, device) =>

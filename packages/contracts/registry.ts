@@ -1,3 +1,4 @@
+import {kitRoutes} from "./kits";
 import {equipmentRoutes} from "./equipment";
 import {aquaticRoutes} from "./aquatic";
 import {aquaticCareRoutes} from "./aquatic-care";
@@ -1334,6 +1335,7 @@ export const routes = {
   ),
   ...visitRoutes(route),
   ...companionReportRoutes(route),
+  ...kitRoutes(route),
   ...equipmentRoutes(route),
   ...aquaticRoutes(route),
   ...aquaticCareRoutes(route),
