@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="pond" x1=".15" y1="0" x2=".8" y2="1">
+      <stop stop-color="#45AA99"/><stop offset="1" stop-color="#0B605B"/>
+    </linearGradient>
+    <linearGradient id="sun" x1="0" y1="0" x2=".3" y2="1">
+      <stop stop-color="#FFBD76"/><stop offset="1" stop-color="#FA8156"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#pond)" d="M0 0H1024V1024H0Z"/>
+  <path fill="#FFF5DF" d="M158 494Q158 427 214 384L421 216Q512 143 603 216L810 384Q866 427 866 494V663Q866 827 702 827H322Q158 827 158 663Z"/>
+  <g fill="#207A6D">
+    <ellipse cx="512" cy="399" rx="51" ry="67"/>
+    <ellipse cx="375" cy="467" rx="48" ry="62" transform="rotate(-28 375 467)"/>
+    <ellipse cx="649" cy="467" rx="48" ry="62" transform="rotate(28 649 467)"/>
+  </g>
+  <path fill="url(#sun)" d="M512 740C481 740 359 647 396 569C417 525 475 520 512 560C549 520 607 525 628 569C665 647 543 740 512 740Z"/>
+</svg>

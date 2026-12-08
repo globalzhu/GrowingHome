@@ -21,9 +21,12 @@ bundle="org.growinghome.trial.$2"
 xcodebuild -project apps/ios/GrowingHome.xcodeproj -scheme GrowingHome \
   -configuration Debug -destination "platform=iOS,id=$1" -derivedDataPath "$out" \
   -allowProvisioningUpdates -allowProvisioningDeviceRegistration \
-  DEVELOPMENT_TEAM="$2" PRODUCT_BUNDLE_IDENTIFIER="$bundle" GH_API_ORIGIN= build
+  DEVELOPMENT_TEAM="$2" PRODUCT_BUNDLE_IDENTIFIER="$bundle" GH_API_ORIGIN=https://petgrowing.com build
 app="$out/Build/Products/Debug-iphoneos/GrowingHome.app"
 codesign --verify --strict "$app"
 [[ "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" == "$bundle" ]]
+[[ "$(plutil -extract GHAPIOrigin raw "$app/Info.plist")" == https://petgrowing.com ]]
+[[ "$(plutil -extract CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName raw "$app/Info.plist")" == AppIcon ]]
+[[ -s "$app/Assets.car" && -s "$app/AppIcon60x60@2x.png" ]]
 xcrun devicectl device install app --device "$1" "$app"
-xcrun devicectl device process launch --device "$1" "$bundle"
+xcrun devicectl device process launch --terminate-existing --device "$1" "$bundle"

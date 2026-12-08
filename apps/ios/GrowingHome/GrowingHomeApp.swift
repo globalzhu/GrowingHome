@@ -125,7 +125,13 @@ import ImageIO
     @State private var park=Park()
     @Environment(\.scenePhase) private var phase
     var body:some Scene {WindowGroup {
-        if HomeTrialState.localMode { HomeTrialView() } else { connectedHome }
+        if HomeTrialState.localMode {
+            HomeTrialView()
+        } else if Bundle.main.object(forInfoDictionaryKey: "GHAPIOrigin") as? String == RoomAPI.origin {
+            CloudRoomView()
+        } else {
+            connectedHome
+        }
     }}
     private var connectedHome: some View {
         GrowingHomeRoot().environment(park).onOpenURL{url in park.open(url)}.onContinueUserActivity(NSUserActivityTypeBrowsingWeb){activity in if let url=activity.webpageURL{park.open(url)}}.task{await park.load()}.task{await park.watchNetwork()}.task(id:phase){if phase == .active {await park.resetAtMidnight()}}.task(id:(park.profile?.id ?? "")+String(phase == .active)){

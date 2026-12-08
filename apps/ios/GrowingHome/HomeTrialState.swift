@@ -34,13 +34,7 @@ struct HomeTrialState: Codable, Equatable {
     }
     static var localMode: Bool {
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-HomeTrial") { return true }
-        #if os(iOS) && !targetEnvironment(simulator)
-        let origin = Bundle.main.object(forInfoDictionaryKey: "GHAPIOrigin") as? String ?? ""
-        return URL(string: origin)?.scheme != "https" || URL(string: origin)?.host == nil
-        #else
-        return false
-        #endif
+        return ProcessInfo.processInfo.arguments.contains("-HomeTrial")
         #else
         return false
         #endif

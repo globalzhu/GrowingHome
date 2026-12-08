@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+tmp="$(mktemp -d)"
+trap 'rm -f "$tmp/check"; rmdir "$tmp"' EXIT
+swiftc apps/ios/GrowingHome/RoomAPI.swift infra/checks/native/CloudRoomCheck.swift -o "$tmp/check"
+"$tmp/check"
+bash -n infra/iphone-trial
