@@ -25490,6 +25490,44 @@
                       "items": {
                         "type": "object",
                         "properties": {
+                          "inventory": {
+                            "type": "object",
+                            "properties": {
+                              "condition": {
+                                "type": "string",
+                                "enum": [
+                                  "unchecked",
+                                  "normal",
+                                  "fault"
+                                ]
+                              },
+                              "treatment": {
+                                "type": "string",
+                                "enum": [
+                                  "linear36",
+                                  "consume"
+                                ]
+                              },
+                              "start_day": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "format": "date",
+                                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              }
+                            },
+                            "required": [
+                              "condition",
+                              "treatment",
+                              "start_day"
+                            ],
+                            "additionalProperties": false
+                          },
                           "id": {
                             "type": "string",
                             "minLength": 1,
@@ -25985,6 +26023,12 @@
                                     "format": "date",
                                     "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
                                   },
+                                  "corrected_reference": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 180,
+                                    "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+                                  },
                                   "paid_minor": {
                                     "type": "integer",
                                     "minimum": 0,
@@ -26032,6 +26076,89 @@
                                   "received_day",
                                   "paid_minor",
                                   "items"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "request_id": {
+                                    "type": "string",
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                  },
+                                  "plan_id": {
+                                    "type": "string",
+                                    "pattern": "^GH-\\d{3}$"
+                                  },
+                                  "revision": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "reason": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 180,
+                                    "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+                                  },
+                                  "kind": {
+                                    "type": "string",
+                                    "const": "inventory"
+                                  },
+                                  "asset_id": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 180,
+                                    "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+                                  },
+                                  "inventory": {
+                                    "type": "object",
+                                    "properties": {
+                                      "condition": {
+                                        "type": "string",
+                                        "enum": [
+                                          "unchecked",
+                                          "normal",
+                                          "fault"
+                                        ]
+                                      },
+                                      "treatment": {
+                                        "type": "string",
+                                        "enum": [
+                                          "linear36",
+                                          "consume"
+                                        ]
+                                      },
+                                      "start_day": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string",
+                                            "format": "date",
+                                            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "condition",
+                                      "treatment",
+                                      "start_day"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "required": [
+                                  "request_id",
+                                  "plan_id",
+                                  "revision",
+                                  "reason",
+                                  "kind",
+                                  "asset_id",
+                                  "inventory"
                                 ],
                                 "additionalProperties": false
                               },
@@ -26943,6 +27070,12 @@
                         "format": "date",
                         "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
                       },
+                      "corrected_reference": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 180,
+                        "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+                      },
                       "paid_minor": {
                         "type": "integer",
                         "minimum": 0,
@@ -26990,6 +27123,89 @@
                       "received_day",
                       "paid_minor",
                       "items"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "request_id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      "plan_id": {
+                        "type": "string",
+                        "pattern": "^GH-\\d{3}$"
+                      },
+                      "revision": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "reason": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 180,
+                        "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+                      },
+                      "kind": {
+                        "type": "string",
+                        "const": "inventory"
+                      },
+                      "asset_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 180,
+                        "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+                      },
+                      "inventory": {
+                        "type": "object",
+                        "properties": {
+                          "condition": {
+                            "type": "string",
+                            "enum": [
+                              "unchecked",
+                              "normal",
+                              "fault"
+                            ]
+                          },
+                          "treatment": {
+                            "type": "string",
+                            "enum": [
+                              "linear36",
+                              "consume"
+                            ]
+                          },
+                          "start_day": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "format": "date",
+                                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "condition",
+                          "treatment",
+                          "start_day"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "required": [
+                      "request_id",
+                      "plan_id",
+                      "revision",
+                      "reason",
+                      "kind",
+                      "asset_id",
+                      "inventory"
                     ],
                     "additionalProperties": false
                   },

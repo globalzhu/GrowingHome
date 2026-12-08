@@ -187,6 +187,7 @@ try {
   const page = await login("admin", 1280);
   await page.getByRole("heading", { name: "设备台账", exact: true }).waitFor();
   assert.ok(page.url().endsWith("#equipment"));
+  await button(page, "盘点、入库与设备维护").click();
   const detail = (p: Page, id: string) =>
     p.getByRole("article", { name: id, exact: true });
   const dialog = page.getByRole("dialog");
@@ -448,6 +449,27 @@ try {
   await write("盘点与计划", { deferred: "safety" }, deferred);
   assert.equal(state.plans.find((p) => p.id === "GH-007")?.gap, 0);
   await fits(page);
+  await button(page, "返回硬件台账").click();
+  await page
+    .locator(".gh-inventory")
+    .getByText("本地测试机", { exact: true })
+    .waitFor();
+  await button(page, "更新 GH-001-0001").click();
+  await input("condition").selectOption("normal");
+  await input("treatment").selectOption("consume");
+  await input("reason").fill("隔离测试");
+  await act(page, "equipmentChange", button(dialog, "确认检测与折旧"));
+  await page
+    .locator(".gh-inventory tbody tr")
+    .filter({ hasText: "本地测试机" })
+    .getByText("正常", { exact: true })
+    .waitFor();
+  state = await direct(page, "equipmentDesk");
+  assert.equal(
+    state.assets.find((a) => a.id === "GH-001-0001")?.inventory?.treatment,
+    "consume",
+  );
+  await fits(page);
   const finance = await login("finance", 1440);
   const data = await act(
     finance,
@@ -457,6 +479,9 @@ try {
   assert.ok(finance.url().endsWith("#equipment"));
   check(data);
   assert.deepEqual(data.summary, state.summary);
+  await finance.locator(".gh-inventory").waitFor();
+  assert.equal(await finance.locator(".gh-inventory button").count(), 0);
+  await button(finance, "盘点、入库与设备维护").click();
   await search(finance).fill("SN-15-A");
   const readOnly = detail(finance, planId);
   await button(readOnly, "查看").click();

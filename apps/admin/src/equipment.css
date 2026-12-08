@@ -358,3 +358,41 @@
 .equipment .eq-setup-row button {
   padding: 6px 14px;
 }
+.gh-inventory-list {
+  overflow: auto;
+  border: 1px solid var(--equip-line);
+  border-radius: 12px;
+  background: white;
+}
+.gh-inventory-list table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 14px;
+  color: var(--equip-ink);
+  font-variant-numeric: tabular-nums;
+}
+.gh-inventory-list :is(th, td) {
+  text-align: left;
+  padding: 11px 12px;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--equip-line);
+}
+.gh-inventory-list th {
+  background: var(--equip-soft);
+}
+.gh-inventory-list td:first-child {
+  white-space: normal;
+  min-width: 175px;
+  overflow-wrap: anywhere;
+}
+.gh-inventory-list small {
+  display: block;
+  color: var(--equip-muted);
+  margin-top: 3px;
+}
+.gh-inventory-list tr:hover {
+  background: #f5faf7;
+}
+.gh-inventory-list :is(th, td):is(:nth-child(4), :nth-child(6), :nth-child(7)) {
+  text-align: right;
+}

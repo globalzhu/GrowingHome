@@ -1,3 +1,4 @@
+import { Inventory, InventoryFields } from "./Inventory";
 import React, { useRef, useState } from "react";
 import type {
   EquipmentChange,
@@ -87,6 +88,7 @@ function inScope(data: Data, a: Asset, focus: EquipmentFocus) {
 }
 type Start = (kind: Kind, order?: Order, asset?: Asset) => void;
 const labels: Record<Kind, string> = {
+  inventory: "检测与折旧",
   plan: "盘点与计划",
   order: "登记下单",
   receive: "登记到货",
@@ -153,6 +155,15 @@ function values(form: HTMLFormElement, edit: Edit) {
     warranty_until: optional("warranty" + index) ?? optional("warranty"),
   });
   switch (kind) {
+    case "inventory":
+      return {
+        asset_id,
+        inventory: {
+          condition: v("condition"),
+          treatment: v("treatment"),
+          start_day: v("start_day") || null,
+        },
+      };
     case "plan":
       return {
         planned: v("deferred") ? 0 : Number(v("planned")),
@@ -553,6 +564,8 @@ function Install({
 function Fields({ edit, data }: { edit: Edit; data: Data }) {
   const { kind, plan: p, order, asset } = edit;
   switch (kind) {
+    case "inventory":
+      return <InventoryFields asset={asset!} />;
     case "plan":
       return <Planning plan={p} />;
     case "order":
@@ -1240,6 +1253,7 @@ function Ledger(desk: Props) {
       key === "待维护" ? due.length > 0 : filters[key](p),
     );
   const rows = select(filter);
+  const [simple, setSimple] = useState(!desk.focus);
   return (
     <div className="support equipment stack">
       {notice && (
@@ -1250,337 +1264,379 @@ function Ledger(desk: Props) {
       <Result source={source}>
         {data && (
           <>
-            {focus && (
-              <section className="eq-context" aria-label="台账范围">
-                <div className="stack tight">
-                  <small>
-                    {choosing ? "待绑定现场" : scoped ? "现场关联" : "工作概览"}
-                  </small>
-                  <h3>{title}</h3>
-                  {choosing ? (
-                    <p>
-                      已展开全部计划。选择实物后使用“安装与绑定”。尚无编号时，先核对在手数，再点“已有实物编号”。保存编号不会自动绑定。
-                    </p>
-                  ) : (
-                    scoped &&
-                    (linked.length ? (
-                      <p>
-                        已关联 {linked.length} 件实物
-                        {filter === "待维护" &&
-                          " · 其中待维护 " +
-                            linked.filter((a) => a.maintenance_due_now).length +
-                            " 件"}
-                        。操作记录仅列相关实物。
-                      </p>
-                    ) : (
-                      <p role="status">
-                        {target?.conflict
-                          ? "现场关联已变化，暂时无法定位。"
-                          : focus.assetId
-                            ? "未找到符合现场条件的实物编号。"
-                            : "暂未绑定实物。"}
-                        不能根据名称、区域或安装位置推断关联。
-                      </p>
-                    ))
-                  )}
-                </div>
-                <div className="flow eq-buttons">
-                  {scoped &&
-                    !linked.length &&
-                    !target?.conflict &&
-                    !focus.assetId &&
-                    desk.role === "admin" && (
-                      <button
-                        className="major"
-                        onClick={() => {
-                          reset();
-                          setView("choose");
-                        }}
-                      >
-                        选择已有实物
-                      </button>
-                    )}
-                  {choosing && (
-                    <button
-                      onClick={() => {
-                        reset(initial);
-                        setView("scope");
-                      }}
-                    >
-                      返回关联结果
-                    </button>
-                  )}
-                  {target?.habitatId && desk.onLocate && (
-                    <button
-                      onClick={() =>
-                        desk.onLocate?.(target.habitatId!, target.device?.id)
-                      }
-                    >
-                      回到现场
-                    </button>
-                  )}
-                  <button onClick={leave}>清除范围</button>
-                </div>
-              </section>
-            )}
-            {scoped &&
-              !linked.length &&
-              !target?.conflict &&
-              !focus?.assetId &&
-              desk.role === "admin" && (
-                <section className="eq-setup" aria-label="实物登记与绑定">
-                  <h3>给现场设备关联实物</h3>
-                  <ol>
-                    <li>
-                      <b>核对库存</b>
-                      <small>从计划中找到手上的设备，核对在手数。</small>
-                    </li>
-                    <li>
-                      <b>登记资产号</b>
-                      <small>已盘点的实物可直接补编号，不增加库存。</small>
-                    </li>
-                    <li>
-                      <b>安装与绑定</b>
-                      <small>核对现场位置和设备，再单独做校准验收。</small>
-                    </li>
-                  </ol>
-                  <div className="eq-setup-title">
-                    <b>已盘点、待编号的计划</b>
-                    <small>列出全部未暂缓项，请按实物核对。</small>
-                  </div>
-                  {unnumbered.map((p) => (
-                    <div className="eq-setup-row" key={p.id}>
-                      <small>{p.id}</small>
-                      <strong>{p.name}</strong>
-                      <span>{p.zone}</span>
-                      <span>
-                        待编号 {(p.on_hand ?? 0) - p.registered} {p.unit}
-                      </span>
-                      <button
-                        onClick={() => {
-                          reset();
-                          setView("choose");
-                          set(p.id);
-                          search(p.id);
-                          change({ kind: "register", plan: p });
-                        }}
-                      >
-                        登记编号
-                      </button>
-                    </div>
-                  ))}
-                  {!unnumbered.length && (
-                    <p>没有待编号的在手实物。可选择已有实物，或先核对库存。</p>
-                  )}
-                </section>
-              )}
-            {!scoped && (
-              <div className="eq-bar">
-                <div className="stack tight">
-                  <small>已知净实付 · 人民币</small>
-                  <h2>{yuan(data.summary.paid_minor)}</h2>
-                  <small>已扣退款，未计预估与缺失金额</small>
-                </div>
-                <dl>
-                  {[
-                    ["待购数量", data.summary.gap],
-                    ["在途数量", data.summary.in_transit],
-                    ["在手已编号", data.summary.registered],
-                    ["待维护", data.summary.maintenance_due],
-                  ].map(([label, value]) => (
-                    <div key={label}>
-                      <dt>{label}</dt>
-                      <dd>{value}</dd>
-                    </div>
-                  ))}
-                </dl>
+            {!focus && (
+              <div>
+                <button type="button" onClick={() => setSimple(!simple)}>
+                  {simple ? "盘点、入库与设备维护" : "返回硬件台账"}
+                </button>
               </div>
             )}
-            {(!scoped || !!linked.length) && (
+            {simple && !focus ? (
+              <Inventory
+                data={data}
+                edit={
+                  desk.role === "admin"
+                    ? (asset) =>
+                        change({
+                          kind: "inventory",
+                          asset,
+                          plan: data.plans.find((x) => x.id === asset.plan_id)!,
+                        })
+                    : undefined
+                }
+              />
+            ) : (
               <>
-                {(!scoped || linked.length > 1) && (
-                  <>
-                    <div className="eq-search">
-                      <label>
-                        查找物品或资产
-                        <input
-                          type="search"
-                          placeholder="名称、资产号、序列号或采购单号"
-                          value={query}
-                          onChange={(e) => search(e.target.value)}
-                        />
-                      </label>
-                      <label>
-                        所属区域
-                        <select
-                          value={zone}
-                          onChange={(e) => setZone(e.target.value)}
-                        >
-                          <option value="">全部区域</option>
-                          {[...new Set(data.plans.map((p) => p.zone))].map(
-                            (v) => (
-                              <option key={v}>{v}</option>
-                            ),
-                          )}
-                        </select>
-                      </label>
-                      <label>
-                        安装位置
-                        <select
-                          value={place}
-                          onChange={(e) => setPlace(e.target.value)}
-                        >
-                          <option value="">全部位置</option>
-                          <option value="none">未记录位置</option>
-                          {place.startsWith("at:") &&
-                            !locations.includes(place.slice(3)) && (
-                              <option value={place}>
-                                {place.slice(3)}（已变更）
-                              </option>
-                            )}
-                          {locations.map((v) => (
-                            <option key={v} value={"at:" + v}>
-                              {v}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                      <label>
-                        资产状态
-                        <select
-                          value={state}
-                          onChange={(e) => setState(e.target.value)}
-                        >
-                          <option value="">全部状态</option>
-                          {Object.entries(states).map(([k, v]) => (
-                            <option key={k} value={k}>
-                              {v}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
+                {focus && (
+                  <section className="eq-context" aria-label="台账范围">
+                    <div className="stack tight">
+                      <small>
+                        {choosing
+                          ? "待绑定现场"
+                          : scoped
+                            ? "现场关联"
+                            : "工作概览"}
+                      </small>
+                      <h3>{title}</h3>
+                      {choosing ? (
+                        <p>
+                          已展开全部计划。选择实物后使用“安装与绑定”。尚无编号时，先核对在手数，再点“已有实物编号”。保存编号不会自动绑定。
+                        </p>
+                      ) : (
+                        scoped &&
+                        (linked.length ? (
+                          <p>
+                            已关联 {linked.length} 件实物
+                            {filter === "待维护" &&
+                              " · 其中待维护 " +
+                                linked.filter((a) => a.maintenance_due_now)
+                                  .length +
+                                " 件"}
+                            。操作记录仅列相关实物。
+                          </p>
+                        ) : (
+                          <p role="status">
+                            {target?.conflict
+                              ? "现场关联已变化，暂时无法定位。"
+                              : focus.assetId
+                                ? "未找到符合现场条件的实物编号。"
+                                : "暂未绑定实物。"}
+                            不能根据名称、区域或安装位置推断关联。
+                          </p>
+                        ))
+                      )}
                     </div>
-                    <div className="eq-tabs" role="group" aria-label="台账筛选">
-                      {(Object.keys(filters) as Filter[]).map((k) => (
+                    <div className="flow eq-buttons">
+                      {scoped &&
+                        !linked.length &&
+                        !target?.conflict &&
+                        !focus.assetId &&
+                        desk.role === "admin" && (
+                          <button
+                            className="major"
+                            onClick={() => {
+                              reset();
+                              setView("choose");
+                            }}
+                          >
+                            选择已有实物
+                          </button>
+                        )}
+                      {choosing && (
                         <button
-                          key={k}
-                          aria-label={k}
-                          aria-pressed={filter === k}
-                          onClick={() => setFilter(k)}
+                          onClick={() => {
+                            reset(initial);
+                            setView("scope");
+                          }}
                         >
-                          {k}
-                          <b>{select(k).length}</b>
+                          返回关联结果
                         </button>
+                      )}
+                      {target?.habitatId && desk.onLocate && (
+                        <button
+                          onClick={() =>
+                            desk.onLocate?.(
+                              target.habitatId!,
+                              target.device?.id,
+                            )
+                          }
+                        >
+                          回到现场
+                        </button>
+                      )}
+                      <button onClick={leave}>清除范围</button>
+                    </div>
+                  </section>
+                )}
+                {scoped &&
+                  !linked.length &&
+                  !target?.conflict &&
+                  !focus?.assetId &&
+                  desk.role === "admin" && (
+                    <section className="eq-setup" aria-label="实物登记与绑定">
+                      <h3>给现场设备关联实物</h3>
+                      <ol>
+                        <li>
+                          <b>核对库存</b>
+                          <small>从计划中找到手上的设备，核对在手数。</small>
+                        </li>
+                        <li>
+                          <b>登记资产号</b>
+                          <small>已盘点的实物可直接补编号，不增加库存。</small>
+                        </li>
+                        <li>
+                          <b>安装与绑定</b>
+                          <small>核对现场位置和设备，再单独做校准验收。</small>
+                        </li>
+                      </ol>
+                      <div className="eq-setup-title">
+                        <b>已盘点、待编号的计划</b>
+                        <small>列出全部未暂缓项，请按实物核对。</small>
+                      </div>
+                      {unnumbered.map((p) => (
+                        <div className="eq-setup-row" key={p.id}>
+                          <small>{p.id}</small>
+                          <strong>{p.name}</strong>
+                          <span>{p.zone}</span>
+                          <span>
+                            待编号 {(p.on_hand ?? 0) - p.registered} {p.unit}
+                          </span>
+                          <button
+                            onClick={() => {
+                              reset();
+                              setView("choose");
+                              set(p.id);
+                              search(p.id);
+                              change({ kind: "register", plan: p });
+                            }}
+                          >
+                            登记编号
+                          </button>
+                        </div>
                       ))}
+                      {!unnumbered.length && (
+                        <p>
+                          没有待编号的在手实物。可选择已有实物，或先核对库存。
+                        </p>
+                      )}
+                    </section>
+                  )}
+                {!scoped && (
+                  <div className="eq-bar">
+                    <div className="stack tight">
+                      <small>已知净实付 · 人民币</small>
+                      <h2>{yuan(data.summary.paid_minor)}</h2>
+                      <small>已扣退款，未计预估与缺失金额</small>
+                    </div>
+                    <dl>
+                      {[
+                        ["待购数量", data.summary.gap],
+                        ["在途数量", data.summary.in_transit],
+                        ["在手已编号", data.summary.registered],
+                        ["待维护", data.summary.maintenance_due],
+                      ].map(([label, value]) => (
+                        <div key={label}>
+                          <dt>{label}</dt>
+                          <dd>{value}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </div>
+                )}
+                {(!scoped || !!linked.length) && (
+                  <>
+                    {(!scoped || linked.length > 1) && (
+                      <>
+                        <div className="eq-search">
+                          <label>
+                            查找物品或资产
+                            <input
+                              type="search"
+                              placeholder="名称、资产号、序列号或采购单号"
+                              value={query}
+                              onChange={(e) => search(e.target.value)}
+                            />
+                          </label>
+                          <label>
+                            所属区域
+                            <select
+                              value={zone}
+                              onChange={(e) => setZone(e.target.value)}
+                            >
+                              <option value="">全部区域</option>
+                              {[...new Set(data.plans.map((p) => p.zone))].map(
+                                (v) => (
+                                  <option key={v}>{v}</option>
+                                ),
+                              )}
+                            </select>
+                          </label>
+                          <label>
+                            安装位置
+                            <select
+                              value={place}
+                              onChange={(e) => setPlace(e.target.value)}
+                            >
+                              <option value="">全部位置</option>
+                              <option value="none">未记录位置</option>
+                              {place.startsWith("at:") &&
+                                !locations.includes(place.slice(3)) && (
+                                  <option value={place}>
+                                    {place.slice(3)}（已变更）
+                                  </option>
+                                )}
+                              {locations.map((v) => (
+                                <option key={v} value={"at:" + v}>
+                                  {v}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          <label>
+                            资产状态
+                            <select
+                              value={state}
+                              onChange={(e) => setState(e.target.value)}
+                            >
+                              <option value="">全部状态</option>
+                              {Object.entries(states).map(([k, v]) => (
+                                <option key={k} value={k}>
+                                  {v}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        </div>
+                        <div
+                          className="eq-tabs"
+                          role="group"
+                          aria-label="台账筛选"
+                        >
+                          {(Object.keys(filters) as Filter[]).map((k) => (
+                            <button
+                              key={k}
+                              aria-label={k}
+                              aria-pressed={filter === k}
+                              onClick={() => setFilter(k)}
+                            >
+                              {k}
+                              <b>{select(k).length}</b>
+                            </button>
+                          ))}
+                        </div>
+                      </>
+                    )}
+                    {(state || place || zone || query || filter !== "全部") && (
+                      <div className="flow between">
+                        <small>
+                          匹配{" "}
+                          {rows.reduce(
+                            (n, r) =>
+                              n +
+                              (filter === "待维护" ? r.due : r.assets).length,
+                            0,
+                          )}{" "}
+                          件资产。
+                          {scoped
+                            ? ""
+                            : "停用、退役和退货按最后安装位置筛选，计划数量和流水保留整项口径。"}
+                        </small>
+                        <button className="flat" onClick={() => reset()}>
+                          清除筛选
+                        </button>
+                      </div>
+                    )}
+                    <small>
+                      {scoped
+                        ? "下方计划数量按整项统计，实物仅显示当前范围。"
+                        : "筛选数字按计划项统计。未盘点和暂缓项不计入待购数量。"}
+                      {desk.role === "finance"
+                        ? "财务只读。"
+                        : "请按现场实际情况登记，采购和控制均须另行执行。"}
+                    </small>
+                    <div className="eq-index">
+                      {!rows.length && (
+                        <p className="eq-empty">没有匹配的需求或资产。</p>
+                      )}
+                      {rows.map(({ p, assets, due }) => {
+                        const open =
+                          p.id ===
+                          (selected ??
+                            (scoped || filter === "待维护"
+                              ? rows[0]?.p.id
+                              : undefined));
+                        return (
+                          <article aria-label={p.id} key={p.id}>
+                            <div className="eq-line" data-active={open}>
+                              <div className="stack tight">
+                                <h3>{p.name}</h3>
+                                <small>
+                                  {p.id} · {p.zone} · 单位 {p.unit}
+                                </small>
+                                <Status p={p} due={due.length} />
+                              </div>
+                              <dl className="eq-nums">
+                                {(
+                                  [
+                                    ["计划", p.planned],
+                                    ["在手", p.on_hand],
+                                    ["在途", p.in_transit],
+                                    ["待购", p.gap],
+                                  ] as const
+                                ).map(([label, n]) => (
+                                  <div key={label}>
+                                    <dt>{label}</dt>
+                                    <dd
+                                      className={n == null ? "eq-unknown" : ""}
+                                    >
+                                      {n ?? "未知"}
+                                    </dd>
+                                  </div>
+                                ))}
+                              </dl>
+                              <button
+                                aria-expanded={open}
+                                aria-controls={open ? "eq-" + p.id : undefined}
+                                onClick={() => {
+                                  set(open ? "" : p.id);
+                                  notify("");
+                                }}
+                              >
+                                {open ? "收起" : "查看"}
+                              </button>
+                            </div>
+                            {open && (
+                              <div id={"eq-" + p.id}>
+                                <Detail
+                                  p={p}
+                                  data={data}
+                                  assets={filter === "待维护" ? due : assets}
+                                  scoped={scoped}
+                                  onLocate={desk.onLocate}
+                                  start={
+                                    desk.role === "admin"
+                                      ? (kind, order, asset) =>
+                                          change({
+                                            plan: p,
+                                            kind,
+                                            order,
+                                            asset,
+                                            target:
+                                              choosing && kind === "install"
+                                                ? focus
+                                                : undefined,
+                                          })
+                                      : undefined
+                                  }
+                                />
+                              </div>
+                            )}
+                          </article>
+                        );
+                      })}
                     </div>
                   </>
                 )}
-                {(state || place || zone || query || filter !== "全部") && (
-                  <div className="flow between">
-                    <small>
-                      匹配{" "}
-                      {rows.reduce(
-                        (n, r) =>
-                          n + (filter === "待维护" ? r.due : r.assets).length,
-                        0,
-                      )}{" "}
-                      件资产。
-                      {scoped
-                        ? ""
-                        : "停用、退役和退货按最后安装位置筛选，计划数量和流水保留整项口径。"}
-                    </small>
-                    <button className="flat" onClick={() => reset()}>
-                      清除筛选
-                    </button>
-                  </div>
-                )}
-                <small>
-                  {scoped
-                    ? "下方计划数量按整项统计，实物仅显示当前范围。"
-                    : "筛选数字按计划项统计。未盘点和暂缓项不计入待购数量。"}
-                  {desk.role === "finance"
-                    ? "财务只读。"
-                    : "请按现场实际情况登记，采购和控制均须另行执行。"}
-                </small>
-                <div className="eq-index">
-                  {!rows.length && (
-                    <p className="eq-empty">没有匹配的需求或资产。</p>
-                  )}
-                  {rows.map(({ p, assets, due }) => {
-                    const open =
-                      p.id ===
-                      (selected ??
-                        (scoped || filter === "待维护"
-                          ? rows[0]?.p.id
-                          : undefined));
-                    return (
-                      <article aria-label={p.id} key={p.id}>
-                        <div className="eq-line" data-active={open}>
-                          <div className="stack tight">
-                            <h3>{p.name}</h3>
-                            <small>
-                              {p.id} · {p.zone} · 单位 {p.unit}
-                            </small>
-                            <Status p={p} due={due.length} />
-                          </div>
-                          <dl className="eq-nums">
-                            {(
-                              [
-                                ["计划", p.planned],
-                                ["在手", p.on_hand],
-                                ["在途", p.in_transit],
-                                ["待购", p.gap],
-                              ] as const
-                            ).map(([label, n]) => (
-                              <div key={label}>
-                                <dt>{label}</dt>
-                                <dd className={n == null ? "eq-unknown" : ""}>
-                                  {n ?? "未知"}
-                                </dd>
-                              </div>
-                            ))}
-                          </dl>
-                          <button
-                            aria-expanded={open}
-                            aria-controls={open ? "eq-" + p.id : undefined}
-                            onClick={() => {
-                              set(open ? "" : p.id);
-                              notify("");
-                            }}
-                          >
-                            {open ? "收起" : "查看"}
-                          </button>
-                        </div>
-                        {open && (
-                          <div id={"eq-" + p.id}>
-                            <Detail
-                              p={p}
-                              data={data}
-                              assets={filter === "待维护" ? due : assets}
-                              scoped={scoped}
-                              onLocate={desk.onLocate}
-                              start={
-                                desk.role === "admin"
-                                  ? (kind, order, asset) =>
-                                      change({
-                                        plan: p,
-                                        kind,
-                                        order,
-                                        asset,
-                                        target:
-                                          choosing && kind === "install"
-                                            ? focus
-                                            : undefined,
-                                      })
-                                  : undefined
-                              }
-                            />
-                          </div>
-                        )}
-                      </article>
-                    );
-                  })}
-                </div>
               </>
             )}
             {edit && desk.role === "admin" && (

@@ -300,6 +300,17 @@ async function change(c: Context, b: Change) {
       o.cancelled += o.in_transit;
       o.in_transit = 0;
     } else {
+      if (b.corrected_reference) {
+        check(
+          !orders.some(
+            (x) =>
+              x.id !== o.id &&
+              norm(x.reference) === norm(b.corrected_reference!),
+          ),
+          "DUPLICATE",
+        );
+        o.reference = b.corrected_reference;
+      }
       const n = b.items.length;
       check(!p.deferred && p.on_hand != null, "DEFERRED");
       check(n <= o.in_transit, "COUNT");
@@ -332,7 +343,27 @@ async function change(c: Context, b: Change) {
     check(a && active(a), "STATE");
     asset_ids.push(a.id);
     const initial = { ...a };
-    if (b.kind === "install") {
+    if (b.kind === "inventory") {
+      const start = b.inventory.start_day;
+      check(
+        !start ||
+          (start <= today &&
+            (!a.received_day || start >= a.received_day) &&
+            (!a.purchased_day || start >= a.purchased_day)),
+        "DATE",
+      );
+      // A condition check cannot grant or restore control permissions.
+      if (
+        b.inventory.condition === "fault" &&
+        ["installed", "accepted"].includes(a.state)
+      ) {
+        a.state = "maintenance";
+        a.reference = null;
+        a.calibration_due = null;
+      }
+      a.inventory = b.inventory;
+    } else if (b.kind === "install") {
+      check(a.inventory?.condition !== "fault", "STATE");
       const t = b.tank_id
         ? (await sql("select * from aquatic_tanks where id=$1", [b.tank_id]))[0]
         : null;
@@ -379,6 +410,7 @@ async function change(c: Context, b: Change) {
         maintenance_due: null,
       });
     } else if (b.kind === "calibrate") {
+      check(a.inventory?.condition !== "fault", "STATE");
       check(
         ["installed", "maintenance", "accepted"].includes(a.state),
         "STATE",
@@ -394,6 +426,7 @@ async function change(c: Context, b: Change) {
         "STATE",
       );
       a.state = b.fault ? "maintenance" : "installed";
+      if (a.inventory) a.inventory.condition = b.fault ? "fault" : "unchecked";
       a.maintenance_due = b.due_day ?? null;
       a.reference = null;
       a.calibration_due = null;
@@ -409,7 +442,10 @@ async function change(c: Context, b: Change) {
       } else a.state = "retired";
       p.on_hand--;
     }
-    if (b.kind !== "calibrate" || initial.state === "accepted")
+    if (
+      (b.kind !== "inventory" || b.inventory.condition === "fault") &&
+      (b.kind !== "calibrate" || initial.state === "accepted")
+    )
       await invalidate(
         sql,
         initial.state === "disabled" ? [a] : [initial, a],

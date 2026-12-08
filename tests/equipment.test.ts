@@ -258,3 +258,40 @@ test("equipment desk independently enforces staff scope, counts, partial receipt
   );
   await assert.rejects(rows("delete from equipment_history"), /append-only/);
 });
+
+import { inventoryValue } from "../packages/contracts/equipment-value";
+test("inventory uses cumulative fen rounding, next-month start and a single consumption charge", () => {
+  const asset = {
+    paid_minor: 1405,
+    inventory: {
+      condition: "unchecked",
+      treatment: "linear36",
+      start_day: "2026-12-08",
+    },
+  } as const;
+  assert.equal(inventoryValue(asset, "2026-12-31").expense, 0);
+  assert.equal(inventoryValue(asset, "2027-01-01").expense, 39);
+  assert.deepEqual(inventoryValue(asset, "2030-01-01"), {
+    expense: 1405,
+    net: 0,
+    months: 36,
+  });
+  assert.equal(
+    inventoryValue(
+      { ...asset, inventory: { ...asset.inventory, start_day: null } },
+      "2030-01-01",
+    ).expense,
+    0,
+  );
+  const pack = {
+    ...asset,
+    inventory: { ...asset.inventory, treatment: "consume" as const },
+  };
+  assert.equal(inventoryValue(pack, "2026-12-07").expense, 0);
+  assert.equal(inventoryValue(pack, "2026-12-08").expense, 1405);
+  assert.equal(inventoryValue(pack, "2030-01-01").net, 0);
+  assert.equal(
+    inventoryValue({ ...asset, paid_minor: null }, "2027-01-01").net,
+    null,
+  );
+});

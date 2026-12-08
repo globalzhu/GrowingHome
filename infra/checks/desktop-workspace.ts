@@ -110,6 +110,7 @@ try {
     await btn("选择已有实物").click();
     await btn("返回关联结果").waitFor();
     await btn("清除范围").click();
+    await btn("盘点、入库与设备维护").click();
     await p.locator(".eq-index article").first().waitFor();
     assert.equal(await p.locator(".eq-index article").count(), 43);
     await capture("ledger");
@@ -126,7 +127,7 @@ try {
       .getByRole("dialog")
       .getByRole("button", { name: "设备台账" })
       .click();
-    await p.locator(".eq-index article").first().waitFor();
+    await p.locator(".gh-inventory").waitFor();
     assert.equal(p.url(), base + "#equipment");
     await btn("退出").click();
     await login("keeper");

@@ -19,6 +19,11 @@ const fields = {
   deferred: z.enum(["fish", "safety", "later"]).nullable(),
   notes,
 };
+const inventory = z.strictObject({
+  condition: z.enum(["unchecked", "normal", "fault"]),
+  treatment: z.enum(["linear36", "consume"]),
+  start_day: day.nullable(),
+});
 const item = {
   model: text,
   serial: text.optional(),
@@ -40,8 +45,15 @@ export const equipmentChange = z.discriminatedUnion("kind", [
     kind: z.literal("receive"),
     order_id: id,
     received_day: day,
+    corrected_reference: text.optional(),
     paid_minor: amount,
     items: z.array(z.strictObject(item)).min(1).max(500),
+  }),
+  z.strictObject({
+    ...common,
+    kind: z.literal("inventory"),
+    asset_id: text,
+    inventory,
   }),
   z.strictObject({ ...common, kind: z.literal("cancel"), order_id: id }),
   z.strictObject({
@@ -103,6 +115,7 @@ const order = z.object({
   paid_minor: n,
 });
 const asset = z.object({
+  inventory: inventory.optional(),
   id: text,
   plan_id: line,
   order_id: id.nullable(),

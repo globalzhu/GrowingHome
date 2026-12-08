@@ -8,9 +8,15 @@
 - ECS 共享缸停写前后各备份一次。通过 SQLite 完整性检查后，将 11 张业务表、1 条账号身份和 135 张抓拍作为模拟历史归档至同一主库的 `gh_hub_history`。其中包含 14,520 条遥测和 1,407 条观察。逐表回读核对原值。旧密码校验信息仅保留在受限旧库和备份中。历史归档供内部追溯，未合并为真实经营数据，也未新增前台查询页。
 - 旧服务 `growinghome.service` 已停止并取消开机启动。旧登录入口跳转到工作台，旧操作接口已关闭。Mac 本地 4100 和 4200 均未运行。现场设备、执行器、通知和自动投喂工作进程未接入。模拟样本不能视为现场证据。
 
+## 硬件台账
+
+[设备台账](https://petgrowing.com/staff/#equipment)按实物显示入库、检测结果与净值。管理员可逐件更新检测结果和启用或领用日期。未检测与设备在线分开判断，登记正常不会授予自动控制权限。通过「盘点、入库与设备维护」办理入库、编号、绑定和检修。日常无需维护物流进度，既有审计记录保留。
+
+耐用设备自启用次月起分 36 个月按零残值直线折旧，以分为单位计算累计金额并四舍五入。耗材在领用日按登记单位一次计入。日期留空不计提，原值缺失单独标识。页面合计只包括在库已编号实物，退役和退货退出合计。此处为经营测算，不会自动记入财务总账。
+
 ## 运行与恢复
 
-[员工专用进程](../services/api/ecs-staff.ts)以受限用户运行。[systemd 服务](../infra/ecs/ghstaff.service)通过独占锁保护 `/var/lib/ghstaff/postgres`，只监听 ECS 回环 4100。代码目录为 `/opt/growinghome/staff-current`，当前版本为 `20261208b`。Nginx 在现有域名 HTTPS 站点引入[后台路由](../infra/ecs/staff.conf)，登录限流复用[网关配置](../GrowingHome-ECS/deploy/http-map.conf)。不开放开发端口和消费者 API。更换服务密码后须撤销未过期的后台会话。
+[员工专用进程](../services/api/ecs-staff.ts)以受限用户运行。[systemd 服务](../infra/ecs/ghstaff.service)通过独占锁保护 `/var/lib/ghstaff/postgres`，只监听 ECS 回环 4100。代码目录为 `/opt/growinghome/staff-current`，当前版本为 `20261208c`。Nginx 在现有域名 HTTPS 站点引入[后台路由](../infra/ecs/staff.conf)，登录限流复用[网关配置](../GrowingHome-ECS/deploy/http-map.conf)。不开放开发端口和消费者 API。更换服务密码后须撤销未过期的后台会话。
 
 升级时先停唯一写入进程，备份当前主库、媒体与受限配置，核对可恢复性后再切版本。禁止在运行中用另一进程打开同一 PGlite 目录。冷启动后核对健康检查、角色权限、资产与审计。回退前保留最新业务写入并校验数据库兼容性。迁移时备份位于 ECS 的 `/var/backups/ghstaff/20261208a` 和原 Mac 的 `.local/cutover-backup/ecs-20261208a`。[历史导入脚本](../infra/ecs/import-history.mjs)仅用于首次离线迁移，不随服务启动，不可覆盖运营库。
 
