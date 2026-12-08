@@ -1,0 +1,11 @@
+"heading" = "Time in the park";
+"reason.died" = "This resident has passed away. Thank you for being part of their life.";
+"reason.retired" = "This resident has retired. You can still read their journals here.";
+"reason.adopted" = "This resident has gone home with their new family.";
+"reason.unknown" = "This resident has left the park.";
+"arrival" = "Arrived";
+"departure" = "Left the park";
+"diaries" = "%d journal entries from their time here.";
+"simulation" = "Local simulation · Dates shown in UTC";
+"unavailable" = "This page is unavailable right now.";
+"reason.sold" = "This resident has left the park after a sale. Thank you for watching them grow.";

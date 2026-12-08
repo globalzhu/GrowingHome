@@ -1,0 +1,360 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { operations } from "../packages/contracts/operations";
+import { DAY, day, nonce, sha, uuid } from "../services/api/base";
+import { database, type Row } from "../services/api/db";
+import { expireAccounts } from "../services/api/auth";
+import { financeTick } from "../services/api/finance";
+import { server } from "../services/api/server";
+import { spendingTick } from "../services/api/spending";
+import { refundVisit } from "../services/api/visit-payments";
+
+async function setup(
+  t: test.TestContext,
+  hour = "12:00:00",
+  location?: string,
+) {
+  const clock = { now: Date.parse("2027-04-15T" + hour + "Z") };
+  const db = await database(location);
+  const env = {
+    now: () => clock.now,
+    local: true,
+    secret: nonce(),
+    staffKeys: { finance: nonce() },
+    mediaBase: "",
+    mail: async () => {},
+  };
+  const app = await server(db, env, ".");
+  await app.listen(0, "127.0.0.1");
+  const origin = await app.getUrl();
+  let closed = false;
+  const close = async () => {
+    if (closed) return;
+    closed = true;
+    await app.close();
+    await db.close();
+  };
+  t.after(close);
+  const q = (query: string, ...params: unknown[]) =>
+    db.tx((sql) => sql(query, params));
+  const headers: Record<string, Record<string, string>> = {};
+  await q("update flags set enabled=true where name='visits'");
+  for (const id of ["buyer", "minor", "other"]) {
+    await q(
+      "insert into users(id,nickname,adult,guest,created_ms) values($1,'private-not-for-export',$2,false,$3)",
+      id,
+      id !== "minor",
+      clock.now,
+    );
+    await q(
+      "insert into sessions(id,user_id,access_hash,refresh_hash,access_until,refresh_until) values($1,$1,$2,$2,$3,$3)",
+      id,
+      sha(id),
+      clock.now + 10 * DAY,
+    );
+    headers[id] = { authorization: "Bearer " + id };
+  }
+  const api = async (
+    role: string,
+    op: keyof typeof operations,
+    id = "",
+    body?: Row,
+    status = 200,
+    query = "",
+  ) => {
+    const spec = operations[op];
+    const res = await fetch(origin + spec.path.replace("{id}", id) + query, {
+      method: spec.method,
+      headers: {
+        "content-type": "application/json",
+        "idempotency-key": uuid(),
+        ...headers[role],
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const data = await res.json();
+    assert.equal(
+      res.status,
+      status,
+      op + " " + res.status + " " + JSON.stringify(data),
+    );
+    if (op === "staffLogin")
+      headers[role] = {
+        cookie: res.headers.get("set-cookie")!.split(";")[0],
+        "x-csrf-token": data.csrf,
+      };
+    return data;
+  };
+  await api("finance", "staffLogin", "", {
+    role: "finance",
+    password: env.staffKeys.finance,
+  });
+  let offset = 0;
+  const slot = async (price_minor = 250) => {
+    const id = uuid();
+    await q(
+      `insert into visit_slots(id,starts_ms,capacity,public_ms,site_name,guide,price_minor)
+    values($1,$2,10,$3,'Private Visit Site','Private Guide',$4)`,
+      id,
+      clock.now + (2 + offset++) * DAY,
+      clock.now - 60000,
+      price_minor,
+    );
+    return {
+      slot_id: id,
+      expected_price: price_minor,
+      rules_accepted: true,
+      request_id: uuid(),
+    };
+  };
+  const book = (body: Row, status = 200, role = "buyer") =>
+    api(role, "bookVisit", "", body, status);
+  const cancel = (id: string) => api("buyer", "cancelVisit", id, {});
+  const status = () => api("buyer", "spendingStatus");
+  const limits = (
+    daily_cap_minor: number | null,
+    daily_reminder_minor = 2000,
+  ) =>
+    api("buyer", "updateSettings", "", {
+      anonymous: false,
+      daily_cap_minor,
+      daily_reminder_minor,
+    });
+  const statement = (date = day(clock.now)) =>
+    api("finance", "financeReconciliation", "", undefined, 200, "?day=" + date);
+  return {
+    q,
+    db,
+    env,
+    api,
+    slot,
+    book,
+    cancel,
+    status,
+    limits,
+    clock,
+    statement,
+    close,
+  };
+}
+
+test("visit checkout is atomic with other reservations, free entry and refund retries do not create charges", async (t) => {
+  const {
+    q,
+    db,
+    env,
+    api,
+    slot,
+    book,
+    cancel,
+    status,
+    limits,
+    clock,
+    statement,
+  } = await setup(t);
+  await limits(600);
+  const address = (
+    await api("buyer", "address", "", {
+      recipient: "Buyer",
+      delivery: "Private address",
+    })
+  ).id;
+  const goods = { good: "park-postcards", quantity: 1, address };
+  const item = await api("buyer", "purchase", "", goods);
+  const ticket = await slot();
+  assert.equal((await book(ticket, 409)).error.code, "SPENDING_LIMIT");
+  assert.deepEqual(
+    await q("select id from applications where kind='visits'"),
+    [],
+  );
+  await api("buyer", "cancelRetail", item.id, {});
+  env.local = false;
+  await book(ticket, 404);
+  env.local = true;
+  await book(ticket, 403, "minor");
+  assert.equal((await book(await slot(0), 200, "minor")).state, "approved");
+  assert.deepEqual(await q("select * from visit_finance_entries"), []);
+  const [a, b] = await Promise.all([book(ticket), book(ticket)]);
+  assert.equal(a.id, b.id);
+  assert.equal((await status()).spent_minor, 250);
+  assert.equal(
+    (await api("buyer", "purchase", "", goods, 409)).error.code,
+    "SPENDING_LIMIT",
+  );
+  const cancelled = await cancel(a.id);
+  assert.equal(cancelled.refunded_minor, 250);
+  assert.equal((await status()).spent_minor, 0);
+  const rebook = await book({ ...ticket, request_id: uuid() });
+  assert.notEqual(rebook.id, a.id);
+  assert.equal((await book(ticket)).state, "declined");
+  await Promise.all(
+    ["slot-cancelled", "account-banned"].map((reason) =>
+      db.tx((sql) => refundVisit(sql, a.id, clock.now, reason)),
+    ),
+  );
+  const report = await statement();
+  assert.deepEqual(
+    [
+      report.captured_minor,
+      report.refunded_minor,
+      report.provider_net_minor,
+      report.discrepancies,
+    ],
+    [500, 250, 250, 0],
+  );
+  assert.equal(report.items.length, 3);
+  assert.ok(
+    report.items.every(
+      (r: Row) => r.order_kind === "visit" && r.matched && r.cart_id === null,
+    ),
+  );
+  assert.equal((await status()).spent_minor, 250);
+  assert.deepEqual(await q("select id from orders"), []);
+});
+
+test("a visit proof is bound to buyer, price and slot, while two bookings for one slot count as two charges", async (t) => {
+  const { db, api, q, slot, book, cancel, limits, clock, status } = await setup(
+    t,
+    "03:00:00",
+  );
+  await limits(500, 450);
+  const a = await slot(),
+    b = await slot(),
+    c = await slot();
+  await cancel((await book(a)).id);
+  await book({ ...a, request_id: uuid() });
+  assert.equal((await status()).night_confirmation, true);
+  assert.equal((await book(b, 409)).error.code, "NIGHT_CONFIRMATION_REQUIRED");
+  const confirm = (amount_minor = 250, code = 200, owner = "buyer") =>
+    api(
+      owner,
+      "confirmNightPayment",
+      "",
+      { id: b.slot_id, kind: "visit", amount_minor },
+      code,
+    );
+  assert.equal((await confirm(249, 422)).error.code, "PAYMENT_MISMATCH");
+  const other = await confirm(250, 200, "other");
+  assert.equal(
+    (await book({ ...b, ...other }, 409)).error.code,
+    "NIGHT_CONFIRMATION_REQUIRED",
+  );
+  const first = await confirm();
+  assert.equal(
+    (await book({ ...c, ...first }, 409)).error.code,
+    "NIGHT_CONFIRMATION_REQUIRED",
+  );
+  clock.now += 300000;
+  assert.equal(
+    (await book({ ...b, ...first }, 409)).error.code,
+    "NIGHT_CONFIRMATION_REQUIRED",
+  );
+  const fresh = await confirm();
+  await limits(499, 450);
+  assert.equal(
+    (await book({ ...b, ...fresh }, 409)).error.code,
+    "SPENDING_LIMIT",
+  );
+  await limits(500, 450);
+  const accepted = await book({ ...b, ...fresh });
+  assert.equal((await book(b)).id, accepted.id);
+  assert.equal((await status()).night_confirmation, false);
+  assert.equal((await status()).spent_minor, 500);
+  await db.tx((sql) => spendingTick(sql, clock.now));
+  await db.tx((sql) => spendingTick(sql, clock.now));
+  assert.deepEqual(
+    await q("select ref from notices where kind='spending.reminder'"),
+    [{ ref: day(clock.now) }],
+  );
+  assert.equal(
+    (await q("select * from visit_sandbox_transactions where kind='payment'"))
+      .length,
+    3,
+  );
+});
+
+test("visit reports preserve the UTC date, surface an independent provider discrepancy and survive erasure and migration replay", async (t) => {
+  const path = await mkdtemp(join(tmpdir(), "gh-visit-finance-"));
+  try {
+    const { db, env, api, q, slot, book, clock, status, statement, close } =
+      await setup(t, "23:59:00", path);
+    try {
+      const firstDay = day(clock.now);
+      const ticket = await book(await slot(375));
+      assert.equal((await status()).spent_minor, 375);
+      await q("update visit_sandbox_transactions set amount_minor=374");
+      assert.equal((await statement()).discrepancies, 1);
+      await q("update visit_sandbox_transactions set amount_minor=375");
+      clock.now += 120000;
+      await q("update users set deletion_ms=$1 where id='buyer'", clock.now);
+      await db.tx((sql) => expireAccounts(sql, clock.now));
+      await db.tx((sql) => financeTick(sql, env, clock.now));
+      assert.deepEqual(
+        await q("select id from applications where owner_id='buyer'"),
+        [],
+      );
+      assert.deepEqual(
+        await q("select * from spending_activity where user_id='buyer'"),
+        [],
+      );
+      const yesterday = await statement(firstDay),
+        today = await statement();
+      assert.deepEqual(
+        [
+          yesterday.net_minor,
+          today.net_minor,
+          today.provider_net_minor,
+          today.discrepancies,
+        ],
+        [375, -375, -375, 0],
+      );
+      assert.equal(
+        today.daily.find((r: Row) => r.day === firstDay).net_minor,
+        375,
+      );
+      assert.equal(today.items[0].order_id, ticket.id);
+      const { csv } = await api("finance", "financeExport");
+      assert.ok(
+        csv.includes(ticket.id) &&
+          csv.includes('"visit"') &&
+          csv.includes('"refund"'),
+      );
+      assert.doesNotMatch(
+        csv,
+        /buyer|private|guide|site_name|recipient|user_id/i,
+      );
+      assert.ok(!csv.includes(ticket.code));
+      assert.deepEqual(await q("select id from refund_requests"), []);
+    } finally {
+      await close();
+    }
+    const restarted = await database(path);
+    try {
+      await restarted.tx(async (sql) => {
+        for (const table of [
+          "reconciliation_entries",
+          "reconciliation_transactions",
+        ]) {
+          assert.deepEqual(
+            await sql(
+              "select kind,amount_minor from " +
+                table +
+                " where order_kind='visit' order by kind",
+            ),
+            [
+              { kind: "payment", amount_minor: 375 },
+              { kind: "refund", amount_minor: 375 },
+            ],
+          );
+        }
+      });
+    } finally {
+      await restarted.close();
+    }
+  } finally {
+    await rm(path, { recursive: true, force: true });
+  }
+});

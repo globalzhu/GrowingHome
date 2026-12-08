@@ -1,0 +1,414 @@
+// Isolated Vite output, empty in-memory database and ephemeral loopback API.
+// All postal details, tracking numbers and accounts are synthetic fixtures.
+import assert from "node:assert/strict";
+import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { build } from "vite";
+import {
+  chromium,
+  type Browser,
+  type Page,
+  type Locator,
+} from "playwright-core";
+import { operations } from "../../packages/contracts/operations";
+import { DAY, nonce, sha, uuid } from "../../services/api/base";
+import { database } from "../../services/api/db";
+import { server } from "../../services/api/server";
+
+const root = await mkdtemp(join(tmpdir(), "gh-shipping-"));
+const work = process.cwd(),
+  evidence = process.env.GH_SHIPPING_EVIDENCE === "1",
+  shots = resolve("docs/evidence");
+const staffKeys = { operations: nonce(), finance: nonce() },
+  token = nonce(),
+  stranger = nonce();
+const db = await database();
+let now = Date.now(),
+  app: Awaited<ReturnType<typeof server>> | undefined,
+  chrome: Browser | undefined;
+const recipient = "验收专用收件人",
+  delivery = "仅供测试的配送信息（请勿寄送）";
+const errors: string[] = [];
+type Op = keyof typeof operations;
+try {
+  await build({
+    configFile: false,
+    root: resolve("apps/admin"),
+    base: "/staff/",
+    logLevel: "error",
+    build: { outDir: join(root, "apps/admin/dist") },
+  });
+  // The API resolves its staff static folder once at startup.
+  process.chdir(root);
+  try {
+    app = await server(
+      db,
+      {
+        now: () => now,
+        local: true,
+        secret: nonce(),
+        staffKeys,
+        mediaBase: "",
+        mail: async () => {
+          throw Error("Unexpected outbound email");
+        },
+      },
+      root,
+    );
+  } finally {
+    process.chdir(work);
+  }
+  await app.listen(0, "127.0.0.1");
+  const host = await app.getUrl();
+  if (evidence) await mkdir(shots, { recursive: true });
+  await db.tx(async (sql) => {
+    for (const [id, access] of [
+      ["shopper", token],
+      ["other", stranger],
+    ]) {
+      await sql(
+        "insert into users(id,nickname,adult,guest,created_ms) values($1,$1,true,false,$2)",
+        [id, now],
+      );
+      await sql(
+        "insert into sessions(id,user_id,access_hash,refresh_hash,access_until,refresh_until) values($1,$1,$2,$3,$4,$4)",
+        [id, sha(access), sha(nonce()), now + DAY],
+      );
+    }
+  });
+  const path = (op: Op, id = "") =>
+    operations[op].path.replace("{id}", encodeURIComponent(id));
+  async function member(
+    op: Op,
+    id = "",
+    body?: object,
+    bearer = token,
+    expected = 200,
+  ) {
+    const response = await fetch(host + path(op, id), {
+      method: operations[op].method,
+      headers: {
+        authorization: "Bearer " + bearer,
+        "idempotency-key": uuid(),
+        "content-type": "application/json",
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const data = await response.json();
+    assert.equal(
+      response.status,
+      expected,
+      op + " " + JSON.stringify(data.error),
+    );
+    return data;
+  }
+  const browser = (chrome = await chromium.launch({
+    headless: true,
+    ...(process.platform === "darwin" ? { channel: "chrome" } : {}),
+  }));
+  const button = (scope: Page | Locator, name: string) =>
+    scope.getByRole("button", { name, exact: true });
+  const secretFree = (data: unknown) => {
+    const encoded = JSON.stringify(data);
+    for (const value of [recipient, delivery, token, stranger])
+      assert.ok(!encoded.includes(value), "Unexpected private data");
+  };
+  const csrf = new Map<Page, string>();
+  async function act(
+    page: Page,
+    op: Op,
+    trigger: Locator,
+    id = "",
+    state?: string,
+  ) {
+    const [response] = await Promise.all([
+      page.waitForResponse(
+        (r) =>
+          new URL(r.url()).pathname === path(op, id) &&
+          (!state || new URL(r.url()).searchParams.get("state") === state) &&
+          r.request().method() === operations[op].method,
+      ),
+      trigger.click(),
+    ]);
+    const data = await response.json();
+    assert.equal(response.status(), 200, op + " " + JSON.stringify(data.error));
+    if (op === "shippingAddress" || op === "shippingDesk")
+      assert.match(response.headers()["cache-control"] ?? "", /no-store/);
+    if (op !== "shippingAddress") secretFree(data);
+    return data;
+  }
+  async function direct(
+    page: Page,
+    op: Op,
+    id = "",
+    expected = 200,
+    body?: object,
+  ) {
+    const r = await page.request.fetch(host + path(op, id), {
+      method: operations[op].method,
+      data: body,
+      headers: { "x-csrf-token": csrf.get(page)! },
+    });
+    const data = await r.json();
+    assert.equal(r.status(), expected, op + " " + JSON.stringify(data.error));
+    secretFree(data);
+    return data;
+  }
+  const asks = new Map<Page, number>();
+  async function login(role: keyof typeof staffKeys, width: number) {
+    const page = await browser.newPage({
+      locale: "zh-CN",
+      timezoneId: "UTC",
+      viewport: { width, height: width === 390 ? 844 : 920 },
+      isMobile: width === 390,
+      hasTouch: width === 390,
+      reducedMotion: "reduce",
+    });
+    page.setDefaultTimeout(12000);
+    page.on("pageerror", (e) => errors.push(e.message));
+    page.on("request", (r) => {
+      if (new URL(r.url()).pathname.endsWith("/address"))
+        asks.set(page, (asks.get(page) ?? 0) + 1);
+    });
+    await page.goto(host + "/staff/");
+    await page.getByLabel("当班角色").selectOption(role);
+    await page.getByLabel("本地开发密码").fill(staffKeys[role]);
+    const session = await act(page, "staffLogin", button(page, "进入工作台"));
+    csrf.set(page, session.csrf);
+    await button(page, "退出").waitFor();
+    return page;
+  }
+  async function fits(page: Page) {
+    const sizes = await page.evaluate(async () => {
+      await document.fonts.ready;
+      return {
+        w: innerWidth,
+        doc: document.documentElement.scrollWidth,
+        modal: [...document.querySelectorAll("dialog[open]")].map(
+          (r) => r.scrollWidth - r.clientWidth,
+        ),
+      };
+    });
+    assert.ok(
+      sizes.w === page.viewportSize()!.width &&
+        sizes.doc <= sizes.w &&
+        sizes.modal.every((x) => x <= 1),
+      "Overflow " + JSON.stringify(sizes),
+    );
+    assert.deepEqual(errors, []);
+  }
+  async function screenshot(page: Page, label: string) {
+    const selected = button(page, "实物履约");
+    assert.equal(await selected.getAttribute("aria-pressed"), "true");
+    await selected.evaluate((el) =>
+      el.scrollIntoView({
+        behavior: "instant",
+        block: "nearest",
+        inline: "center",
+      }),
+    );
+    await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+    await fits(page);
+    secretFree(await page.content());
+    if (evidence)
+      await page.screenshot({
+        path: join(shots, "shipping-" + label + ".png"),
+        animations: "disabled",
+        caret: "hide",
+        fullPage: true,
+      });
+  }
+  const desktop = await login("operations", 1280);
+  const stock = [
+    {
+      good: "pond-pouch",
+      name: "池畔棉布收纳袋",
+      quantity: 2,
+      expected_price: 650,
+    },
+    {
+      good: "garden-badge",
+      name: "草地小屋纪念徽章",
+      quantity: 1,
+      expected_price: 380,
+    },
+  ];
+  for (const line of stock) {
+    await direct(desktop, "saveGood", line.good, 200, {
+      request_id: uuid(),
+      version: 0,
+      name: line.name,
+      price: line.expected_price,
+      stock: 12,
+      listed: true,
+      kind: "physical",
+    });
+  }
+  const address = await member("address", "", { recipient, delivery });
+  const held = await member("cartCheckout", "", {
+    address: address.id,
+    items: stock.map(({ name, ...r }) => r),
+  });
+  const cart = await member("cartPay", held.id, {});
+  assert.equal(cart.state, "paid");
+  assert.equal(cart.amount, 1680);
+  assert.equal(cart.items.length, 2);
+  const [first, second] = cart.items as { id: string; name: string }[];
+  const mobile = await login("operations", 390);
+  const finance = await login("finance", 1280);
+  const parcel = (page: Page, line: typeof first) =>
+    page.locator(".ship-row").filter({ hasText: line.id });
+  const section = async (page: Page, name: string) => {
+    const state =
+      name === "运输中" ? "shipped" : name === "已送达" ? "delivered" : "paid";
+    const rows = await act(page, "shippingDesk", button(page, name), "", state);
+    assert.ok(
+      rows.items.every(
+        (row: any) =>
+          !("recipient" in row) &&
+          !("delivery" in row) &&
+          !("address" in row) &&
+          !("owner_id" in row),
+      ),
+    );
+    await page.locator(".shipping h2").waitFor();
+    await fits(page);
+    return rows;
+  };
+  async function reveal(page: Page, line: typeof first) {
+    const row = parcel(page, line);
+    const previous = asks.get(page) ?? 0;
+    secretFree(await page.content());
+    const data = await act(
+      page,
+      "shippingAddress",
+      button(row, "查看收货信息"),
+      line.id,
+    );
+    assert.equal(data.id, line.id);
+    assert.equal(data.recipient, recipient);
+    assert.equal(data.delivery, delivery);
+    assert.equal(asks.get(page), previous + 1);
+    await row.getByText(recipient, { exact: true }).waitFor();
+    await row.getByText(delivery, { exact: true }).waitFor();
+    assert.equal(await page.locator(".ship-address").count(), 1);
+    await fits(page);
+    await button(row, "隐藏收货信息").click();
+    await row.locator(".ship-address").waitFor({ state: "detached" });
+    secretFree(await page.content());
+  }
+  const carrier = "小屋模拟物流",
+    tracking = "GH-DEMO-83107";
+  async function dispatch(page: Page, line: typeof first, number: string) {
+    const row = parcel(page, line);
+    await row.waitFor();
+    const send = button(row, "确认发货");
+    assert.equal(await send.isDisabled(), true);
+    await row.getByLabel("物流商").fill(carrier);
+    await row.getByLabel("运单号").fill("invalid number");
+    assert.equal(await send.isDisabled(), true);
+    await row.getByLabel("运单号").fill(number);
+    await fits(page);
+    now += 60000;
+    await act(page, "ship", send, line.id);
+    await page.getByText("发货已登记，可在「运输中」查看。").waitFor();
+    await row.waitFor({ state: "detached" });
+    const shipped = await member("shipment", line.id);
+    assert.equal(shipped.state, "shipped");
+    assert.equal(shipped.carrier, carrier);
+    assert.equal(shipped.tracking, number);
+    assert.equal(shipped.shipped_ms, now);
+    assert.equal(shipped.delivered_ms, null);
+    secretFree(shipped);
+    await member("shipment", line.id, undefined, stranger, 404);
+  }
+  async function deliver(page: Page, line: typeof first, number: string) {
+    const row = parcel(page, line);
+    await row.getByText(carrier + " · " + number).waitFor();
+    await button(row, "登记送达").click();
+    const confirm = button(row, "确认送达");
+    await confirm.waitFor();
+    await fits(page);
+    assert.equal((await member("shipment", line.id)).state, "shipped");
+    now += 60000;
+    await act(page, "deliver", confirm, line.id);
+    await page.getByText("已登记送达，可在「已送达」查看。").waitFor();
+    const result = await member("shipment", line.id);
+    assert.equal(result.state, "delivered");
+    assert.equal(result.delivered_ms, now);
+    assert.equal(result.tracking, number);
+    const received = await section(page, "已送达");
+    assert.ok(
+      received.items.some(
+        (x: any) => x.id === line.id && x.delivered_ms === now,
+      ),
+    );
+    await row.waitFor();
+    assert.equal(await button(row, "登记送达").count(), 0);
+    secretFree(await page.content());
+  }
+  const initial = await section(desktop, "实物履约");
+  assert.deepEqual(initial.totals, { paid: 2, shipped: 0, delivered: 0 });
+  assert.ok(
+    initial.items.every((r: any) => r.cart_id === cart.id && r.can_ship),
+  );
+  await parcel(desktop, first).waitFor();
+  await parcel(desktop, second).waitFor();
+  assert.equal(asks.get(desktop) ?? 0, 0);
+  await screenshot(desktop, "desktop");
+  assert.equal(await button(finance, "实物履约").count(), 0);
+  await direct(finance, "shippingDesk", "", 403);
+  await direct(finance, "shippingAddress", first.id, 403);
+  await direct(finance, "ship", first.id, 403, { carrier, tracking });
+  await direct(finance, "deliver", first.id, 403, {});
+  await section(mobile, "实物履约");
+  assert.equal(asks.get(mobile) ?? 0, 0);
+  await reveal(mobile, first);
+  await dispatch(mobile, first, tracking);
+  const transit = await section(mobile, "运输中");
+  assert.deepEqual(transit.totals, { paid: 1, shipped: 1, delivered: 0 });
+  await parcel(mobile, first).waitFor();
+  assert.equal(await button(mobile, "查看收货信息").count(), 0);
+  await screenshot(mobile, "mobile");
+  await deliver(mobile, first, tracking);
+  const money = await direct(finance, "stockDesk");
+  assert.ok(
+    money.items.some(
+      (line: any) => line.id === first.id && line.tracking === null,
+    ),
+  );
+  assert.ok(!JSON.stringify(money).includes(tracking));
+  assert.equal((await member("shipment", second.id)).state, "paid");
+  await reveal(desktop, second);
+  await dispatch(desktop, second, "GH-DEMO-83108");
+  await section(desktop, "运输中");
+  await deliver(desktop, second, "GH-DEMO-83108");
+  const done = await direct(desktop, "shippingDesk");
+  assert.deepEqual(done.totals, { paid: 0, shipped: 0, delivered: 2 });
+  const final = await member("cartOrder", cart.id);
+  assert.ok(final.items.every((r: any) => r.state === "delivered"));
+  assert.equal(final.amount, cart.amount);
+  const audit = await db.tx((sql) =>
+    sql(
+      "select action,target,detail from audit where action in ('shippingAddress','ship','deliver')",
+    ),
+  );
+  for (const action of ["shippingAddress", "ship", "deliver"]) {
+    const targets = audit
+      .filter((x) => x.action === action)
+      .map((x) => x.target);
+    assert.deepEqual(targets.sort(), [first.id, second.id].sort());
+  }
+  secretFree(audit);
+  assert.ok(!JSON.stringify(audit).includes("GH-DEMO"));
+  assert.deepEqual(errors, []);
+  console.log(
+    "Shipping passed in Chrome at 390 and 1280 px: two-line sandbox checkout, address on demand, finance ACL, per-line dispatch, owner tracking and confirmed delivery.",
+  );
+} finally {
+  await chrome?.close();
+  await app?.close();
+  await db.close();
+  await rm(root, { recursive: true, force: true });
+}

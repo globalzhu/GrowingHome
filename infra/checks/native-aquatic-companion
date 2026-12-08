@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+tmp="$(mktemp -d)"
+trap 'rm -f "$tmp/test"; rmdir "$tmp"' EXIT
+swiftc -target "$(uname -m)-apple-macos15.0" -D DEBUG -D GH_COMPANION_CHECK \
+  apps/ios/GrowingHome/{Client,Operations,AquaticState,PlannedMealState,CompanionWeekState,ShareRoute}.swift \
+  infra/checks/native/AquaticCompanionHTTP.swift -o "$tmp/test"
+node_modules/.bin/tsx infra/checks/native-aquatic-http.ts "$tmp/test"

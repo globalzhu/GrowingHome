@@ -1,0 +1,7 @@
+[Unit]
+Description=Renew the petgrowing.com certificate using HTTP validation
+After=network-online.target ziwei-gateway.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/ziwei-certbot/bin/certbot certonly --non-interactive --keep-until-expiring --cert-name petgrowing.com -d petgrowing.com --webroot -w /var/www/ziwei-acme --preferred-challenges http-01 --deploy-hook "systemctl reload ziwei-gateway"

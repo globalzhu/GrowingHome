@@ -1,0 +1,436 @@
+.gh-app,
+.gh-login {
+  --pine: #14533f;
+  --ink: #1e352e;
+  --mist: #f5f7f6;
+  --line: #dee6e1;
+  --muted: #62736d;
+  --rail: 222px;
+  --bar: 66px;
+  min-height: 100dvh;
+  color: var(--ink);
+  background: var(--mist);
+  font-family:
+    -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft Yahei",
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+.gh-app {
+  padding: var(--bar) 0 0 var(--rail);
+}
+.gh-app > main {
+  width: 100%;
+  max-width: 1440px;
+  min-width: 0;
+  padding: 26px clamp(22px, 2.6vw, 46px) 54px;
+  margin: 0 auto;
+}
+.gh-app > header,
+.gh-login > header {
+  max-width: none;
+  height: var(--bar);
+  background: white;
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 0 30px 0 22px;
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+  color: var(--muted);
+}
+.gh-app > header {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 21;
+}
+.gh-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 20px;
+  letter-spacing: -0.85px;
+  font-weight: 740;
+  color: #174e3e;
+}
+.gh-app > header > .gh-brand {
+  width: calc(var(--rail) - 20px);
+  flex: none;
+}
+.gh-app > header > .gh-account {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: #334c41;
+  font-weight: 550;
+}
+.gh-account > i {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  font-size: 13px;
+  background: #e9f2ec;
+  font-style: normal;
+  color: #1a654c;
+}
+.gh-app > header button {
+  margin: 0;
+  padding: 6px 0 6px 17px;
+  border: 0;
+  border-radius: 0;
+  border-left: 1px solid var(--line);
+  background: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #50645a;
+  font-size: 14px;
+}
+.gh-app > header .gh-status {
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.gh-status:before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  background: #9caaa3;
+  border-radius: 50%;
+}
+.gh-icon {
+  flex: none;
+  vertical-align: middle;
+}
+.gh-app :is(.gh-nav, .gh-tools, .gh-title, .gh-picker) button {
+  color: inherit;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 500;
+  line-height: 1.35;
+  cursor: pointer;
+  background: none;
+  border: none;
+  margin: 0;
+  min-height: 0;
+  border-radius: 8px;
+  white-space: nowrap;
+}
+.gh-app > main > nav.gh-nav {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: 3px;
+  position: fixed;
+  top: var(--bar);
+  bottom: 0;
+  left: 0;
+  width: var(--rail);
+  z-index: 20;
+  overflow-y: auto;
+  overflow-x: hidden;
+  border-right: 1px solid var(--line);
+  background: #fff;
+  scrollbar-width: thin;
+  padding: 20px 13px 32px;
+  scrollbar-color: #dbe3df transparent;
+}
+.gh-app > main > nav.gh-nav button {
+  width: 100%;
+  font-size: 14px;
+  min-height: 41px;
+  padding: 9px 13px;
+  gap: 12px;
+  color: #3b5048;
+  border: 0;
+  border-radius: 8px;
+  font-weight: 500;
+  background: transparent;
+  flex: none;
+}
+.gh-app > main > nav.gh-nav button svg {
+  color: #6d8177;
+}
+.gh-app > main > nav.gh-nav .gh-rail-search button {
+  color: #687d73;
+  border: 1px solid #e1e8e3;
+  background: #f8faf9;
+  padding: 8px 10px;
+  gap: 8px;
+  min-height: 37px;
+  font-size: 13px;
+}
+.gh-rail-search kbd {
+  margin-left: auto;
+  font: 12px system-ui;
+  color: #66776f;
+  border: 1px solid var(--line);
+  background: white;
+  padding: 1px 5px;
+  border-radius: 5px;
+}
+.gh-nav-caption {
+  font-size: 12px;
+  letter-spacing: 0.065em;
+  font-weight: 550;
+  color: #7a8b81;
+  margin: 20px 13px 6px;
+}
+.gh-nav-caption.secondary {
+  margin-top: 15px;
+  border-top: 1px solid var(--line);
+  padding-top: 18px;
+}
+.gh-folder > button:first-child svg:last-child {
+  margin-left: auto;
+  transition: transform 0.15s;
+}
+.gh-folder > button[aria-expanded="true"] svg:last-child {
+  transform: rotate(180deg);
+}
+.gh-app > main > nav.gh-nav .gh-sub {
+  font-size: 14px;
+  min-height: 36px;
+  padding-left: 44px;
+}
+.gh-app > main > nav.gh-nav button.here {
+  font-weight: 620;
+  color: var(--pine);
+}
+.gh-app > main > nav.gh-nav button:hover,
+.gh-app .gh-tools button:hover,
+.gh-app .gh-picker button:hover {
+  background: #f0f5f2;
+  color: var(--pine);
+}
+.gh-app > main > nav.gh-nav button[aria-pressed="true"],
+.gh-app .gh-picker button[aria-pressed="true"] {
+  background: #e3f1e9;
+  color: #11533f;
+  font-weight: 650;
+}
+.gh-app > main > nav.gh-nav button[aria-pressed="true"] svg {
+  color: #126348;
+}
+.gh-app > main > nav.gh-nav :is(small, .gh-nav-more) {
+  display: none;
+}
+.gh-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 21px;
+}
+.gh-title h1 {
+  margin: 5px 0 0;
+  line-height: 1.3;
+  font-size: 27px;
+  letter-spacing: -0.025em;
+}
+.gh-trail {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #6a7d73;
+  font-size: 12px;
+  min-height: 19px;
+}
+.gh-app .gh-trail button {
+  color: var(--pine);
+  font-size: 13px;
+  gap: 4px;
+  padding: 0 10px 0 0;
+  margin-right: 3px;
+  border-radius: 0;
+  border-right: 1px solid #cfdad2;
+}
+.gh-tools {
+  display: flex;
+  gap: 8px;
+}
+.gh-app .gh-tools button {
+  gap: 7px;
+  padding: 9px 13px;
+  min-height: 38px;
+  background: white;
+  border: 1px solid #dbe4de;
+  font-size: 14px;
+  color: #355348;
+}
+.gh-app dialog.gh-picker {
+  color: var(--ink);
+  border: 0;
+  padding: 0;
+  max-height: 88dvh;
+  max-width: calc(100% - 26px);
+  width: 620px;
+  border-radius: 16px;
+  box-shadow: 0 18px 70px #07251d26;
+  overflow: auto;
+}
+.gh-picker::backdrop {
+  background: #102b244d;
+  backdrop-filter: blur(3px);
+}
+.gh-app .gh-find {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border-bottom: 1px solid var(--line);
+  padding: 16px 21px;
+  position: sticky;
+  top: 0;
+  background: white;
+  color: #547167;
+}
+.gh-app .gh-find input {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  padding: 5px 0;
+  border: 0;
+  outline: 0;
+  font-size: 16px;
+}
+.gh-picker-list {
+  padding: 0 22px 22px;
+}
+.gh-picker-list h2 {
+  margin: 18px 0 7px;
+  font-size: 12px;
+  color: #6a7c74;
+  font-weight: 600;
+}
+.gh-picker-list > div > div {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+.gh-app .gh-picker-list button {
+  min-height: 40px;
+  background: #f6f8f7;
+  justify-content: center;
+  font-size: 14px;
+  padding: 8px 4px;
+}
+.gh-app :is(button, summary, select, input):focus-visible,
+.gh-login :focus-visible {
+  outline: 3px solid #538d78;
+  outline-offset: 2px;
+}
+.gh-app .gh-title + div.support {
+  margin-top: 0;
+}
+.gh-app main > div[role="status"]:has(.vet-alert) {
+  margin: 0 0 12px;
+}
+.gh-login {
+  background:
+    radial-gradient(ellipse at 50% 28%, #e6f2ea, transparent 54%), #f5f7f5;
+}
+.gh-login > header {
+  justify-content: center;
+  background: transparent;
+  border: 0;
+  height: 94px;
+}
+.gh-login > main {
+  max-width: 466px;
+  margin: clamp(20px, 7vh, 90px) auto;
+  padding: 0 18px;
+}
+.gh-login > main > section {
+  padding: 34px;
+  border-radius: 20px;
+  background: white;
+  border: 1px solid var(--line);
+  box-shadow: 0 8px 32px #133b2a09;
+}
+.gh-login h1 {
+  font-size: 25px;
+  margin: 6px 0 9px;
+}
+.gh-login .label {
+  color: #287656;
+  margin: 0;
+  font-size: 13px;
+}
+.gh-login main p:not(.label) {
+  font-size: 14px;
+  line-height: 1.6;
+  color: #62736d;
+}
+.gh-login main p[role="alert"] {
+  color: #973917;
+}
+.gh-login label {
+  font-size: 14px;
+  margin: 20px 0 0;
+}
+.gh-login :is(input, select, button) {
+  width: 100%;
+  height: 46px;
+  font-size: 16px;
+  background: white;
+  border: 1px solid #c8d7ce;
+  color: var(--ink);
+  margin-top: 8px;
+}
+.gh-login form button {
+  background: var(--pine);
+  color: white;
+  margin-top: 24px;
+  border: 0;
+  font-weight: 600;
+}
+@media (max-width: 1050px) {
+  .gh-app {
+    --rail: 196px;
+  }
+  .gh-app > header {
+    padding: 0 18px;
+    gap: 14px;
+  }
+  .gh-app .gh-brand {
+    font-size: 18px;
+  }
+  .gh-app > main {
+    padding: 22px 18px 40px;
+  }
+  .gh-app > main > nav.gh-nav {
+    padding-inline: 10px;
+  }
+}
+.gh-app {
+  min-width: 1024px;
+}
+.gh-app main :where(h1, h2, h3, article, section, [tabindex]) {
+  scroll-margin-top: 86px;
+}
+.gh-app main input,
+.gh-app main select {
+  min-width: 0;
+}
+.gh-app main .gh-title > div > h1 {
+  font-size: 26px;
+  letter-spacing: -0.5px;
+}
+.gh-app > main > nav.gh-nav button[aria-pressed="true"]:before {
+  content: "";
+  width: 3px;
+  background: #217053;
+  position: absolute;
+  left: 0;
+  height: 20px;
+  border-radius: 0 4px 4px 0;
+}
+.gh-app > main > nav.gh-nav button {
+  position: relative;
+}

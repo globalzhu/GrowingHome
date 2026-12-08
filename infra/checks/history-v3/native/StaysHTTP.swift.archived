@@ -1,0 +1,133 @@
+import Foundation
+import ImageIO
+
+@main struct StaysHTTP {
+    static func main() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let url = URL(string: env["GH_CHECK_ORIGIN"]!)!, owner = "host"
+        func session(_ user: String, _ token: String) -> Client {
+            Client(testOrigin: url, testIdentity: Tokens(access_token: token, refresh_token: "unused", user_id: user, device_token: nil))
+        }
+        let client = session(owner, env["GH_CHECK_TOKEN"]!)
+        let other = session("other", env["GH_CHECK_OTHER"]!)
+        let stage = env["GH_CHECK_STAGE"]!, id = env["GH_CHECK_STAY"]!
+        let status: StayStatus = try await client.request(.stayStatus, owner: owner)
+        let list: Items<StayRecord> = try await client.request(.myStays, owner: owner)
+        if stage == "closed" {
+            precondition(!status.enabled && !status.identity_checked && list.items.isEmpty)
+            precondition(status.items.first?.reason == "FEATURE_CLOSED")
+            return
+        }
+        if stage == "short" || stage == "long" {
+            precondition(status.enabled && status.simulation && status.identity_checked)
+            let candidate = status.items.first { $0.pet == "pip" }!
+            precondition(candidate.eligible && candidate.monthly_limit == 2 && candidate.points >= 100)
+            let days = StayDates.options(now: status.as_of_ms)
+            precondition(StayDates.utcDay(days[0]) == "2027-02-05" && StayDates.utcDay(days[1]) == "2027-02-06")
+            precondition(days.allSatisfy { $0 >= status.as_of_ms + StayDates.day && $0 <= status.as_of_ms + 90 * StayDates.day })
+            let boundary = days[0] - StayDates.day
+            precondition(StayDates.options(now: boundary).first == days[0])
+            precondition(StayDates.options(now: boundary + 1).first == days[1])
+            var draft = StayDraft(start: days[0])
+            draft.nights = stage == "short" ? 1 : 2
+            draft.household = StayHousehold(home: "house", other_pets: false, children: false,
+                secure: true, separate: true, supervision: true)
+            draft.address = "Simulation home"
+            draft.phone = "DEMO-ONLY"
+            precondition(!draft.complete)
+            draft.agreement = true
+            precondition(draft.complete)
+            let key = UUID().uuidString
+            do {
+                _ = try await draft.apply(client: other, owner: owner, pet: "pip", policy: status, requestID: key)
+                fatalError("Application followed a different account")
+            } catch is CancellationError {}
+            let application = try await draft.apply(client: client, owner: owner, pet: "pip", policy: status, requestID: key)
+            let replay = try await draft.apply(client: client, owner: owner, pet: "pip", policy: status, requestID: key)
+            precondition(application.id == replay.id && application.state == "submitted")
+            precondition(application.ends_ms == days[0] + Int64(draft.nights) * StayDates.day)
+            precondition(application.can_cancel && !application.can_pay && application.hotline == nil)
+            precondition(application.questionnaire == draft.household && application.accepted_ms != nil)
+            precondition(application.agreement_version == status.agreement_version)
+            print(application.id)
+            return
+        }
+
+        let r = try await StayRecord.load(client: client, owner: owner, id: id)
+        precondition(list.items.contains { $0.id == id && $0.state == r.state })
+        do {
+            _ = try await StayRecord.load(client: other, owner: "other", id: id)
+            fatalError("Someone else could read the stay")
+        } catch let e as APIError { precondition(e.error.code == "NOT_FOUND") }
+        switch stage {
+        case "cancel", "payment":
+            precondition(r.state == "approved" && r.can_pay && r.paid_minor == 0)
+            precondition(r.household && r.video && r.accident && r.liability)
+            precondition(r.fees.total_minor == r.fees.transport_minor + r.fees.insurance_minor + r.fees.food_minor + r.fees.deposit_minor)
+            if stage == "payment" {
+                for _ in 0..<2 {
+                    let budget: SpendingStatus = try await client.request(.spendingStatus, owner: owner)
+                    if budget.night_confirmation { break }
+                    struct Wish: Decodable { let id: String }
+                    let wish: Wish = try await client.request(.purchase,
+                        body: payload(["good": "pond-hide", "quantity": 1]), key: UUID().uuidString, owner: owner)
+                    let _: Empty = try await client.request(.retailPay, id: wish.id, body: payload(), key: wish.id, owner: owner)
+                }
+                do {
+                    _ = try await r.pay(client: client, owner: owner)
+                    fatalError("A late-night payment needed explicit confirmation")
+                } catch let e as APIError { precondition(e.error.code == "NIGHT_CONFIRMATION_REQUIRED") }
+            }
+            let paid = try await r.pay(client: client, owner: owner, confirmed: stage == "payment")
+            let replay = try await r.pay(client: client, owner: owner)
+            precondition(paid.state == "ready" && paid.paid_minor == r.fees.total_minor && !paid.can_pay)
+            precondition(paid.paid_minor == replay.paid_minor && paid.can_cancel && paid.hotline == nil)
+            if stage == "cancel" {
+                for _ in 0..<2 {
+                    let cancelled = try await paid.cancel(client: client, owner: owner)
+                    precondition(cancelled.state == "declined" && cancelled.refunded_minor == paid.paid_minor)
+                }
+            }
+        case "away", "day2", "day3":
+            let count = stage == "away" ? 0 : (stage == "day2" ? 1 : 2)
+            precondition(r.state == "away" && !r.can_cancel && r.can_checkin && r.departure_ms != nil)
+            precondition(r.hotline == "DEMO-24H" && r.collar_ms != nil && r.collar == (count == 1 ? "offline" : "online"))
+            precondition(r.checkins.count == count)
+            let raw = Data(base64Encoded: env["GH_CHECK_PHOTO"]!)!
+            let bytes = try StayPhoto.prepare(raw)
+            let source = CGImageSourceCreateWithData(bytes as CFData, nil)!
+            let meta = CGImageSourceCopyPropertiesAtIndex(source, 0, nil)! as NSDictionary
+            precondition(meta[kCGImagePropertyGPSDictionary] == nil)
+            precondition(bytes.starts(with: [0xff, 0xd8]) && bytes.count <= 2_100_000)
+            let note = "Private daily note " + String(count), requestID = UUID().uuidString
+            let checked = try await r.checkin(client: client, owner: owner, body: note, photo: bytes, requestID: requestID)
+            let replay = try await r.checkin(client: client, owner: owner, body: note, photo: bytes, requestID: requestID)
+            precondition(checked.checkins.count == count + 1 && replay.checkins.count == count + 1 && !checked.can_checkin)
+            let entry = checked.checkins[0]
+            precondition(entry.body == note && entry.day == StayDates.utcDay(status.as_of_ms) && entry.has_photo)
+            let pixels = try await entry.photo(client: client, owner: owner)
+            precondition(StayPhoto.preview(pixels) != nil)
+            do {
+                _ = try await entry.photo(client: other, owner: "other")
+                fatalError("Photo crossed accounts")
+            } catch let e as APIError { precondition(e.error.code == "NOT_FOUND") }
+            do {
+                _ = try await r.checkin(client: client, owner: owner, body: note, photo: bytes, requestID: UUID().uuidString)
+                fatalError("A second photo was accepted on the same UTC day")
+            } catch let e as APIError { precondition(e.error.code == "ALREADY_CHECKED_IN") }
+        case "returned", "completed":
+            precondition(r.state == stage && r.returned_ms != nil && r.refunded_minor == r.fees.deposit_minor)
+            precondition(r.hotline == nil && !r.can_checkin && !r.can_cancel && r.checkins.count == 3)
+            let history = try await r.checkins[0].photo(client: client, owner: owner)
+            precondition(StayPhoto.preview(history) != nil)
+            if stage == "completed" {
+                let inbox: Items<Note> = try await client.request(.notices, owner: owner)
+                for kind in ["submitted", "approved", "ready", "away", "returned", "completed", "collar"] {
+                    precondition(inbox.items.contains { $0.ref == id && $0.kind == "stay." + kind })
+                }
+                print("Swift verified weekend stays, consent, refunds, handovers, private photo check-ins and account isolation.")
+            }
+        default: fatalError("Unknown stage")
+        }
+    }
+}

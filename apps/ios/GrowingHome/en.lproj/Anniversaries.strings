@@ -1,0 +1,15 @@
+"anniversaries" = "Anniversary cards";
+"detail" = "Anniversary card";
+"adoption" = "100 days together";
+"birthday" = "Happy birthday!";
+"arrival" = "A day to remember";
+"hundred" = "I’ve followed %@ for 100 days.";
+"birthdayMessage" = "%@ turns %d today!";
+"firstYear" = "%@ came to GrowingHome one year ago today.";
+"arrivalMessage" = "%@ came to GrowingHome %d years ago today.";
+"empty" = "No anniversary cards yet";
+"emptyHelp" = "A card arrives after 100 days of following. Other cards mark birthdays and arrival anniversaries when dates are known.";
+"unavailable" = "Card unavailable";
+"loadError" = "Check your connection or open your anniversary cards from the room.";
+"share" = "Share this card";
+"privacy" = "The image includes the resident’s name and anniversary, without your account details.";

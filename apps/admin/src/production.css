@@ -1,0 +1,52 @@
+.production .prod-grid {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 224px), 1fr));
+}
+.production
+  :is(
+    label,
+    input,
+    textarea,
+    select,
+    form,
+    fieldset,
+    details,
+    article,
+    section,
+    div
+  ) {
+  min-width: 0;
+}
+.production :is(input, textarea, select) {
+  max-width: 100%;
+  width: 100%;
+  box-sizing: border-box;
+}
+.production input[type="checkbox"] {
+  width: auto;
+}
+.production summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+.production details[open] > summary {
+  margin-bottom: 16px;
+}
+.production [role="alert"] {
+  color: #8e3716;
+  background: #fff2df;
+  border-radius: 14px;
+  padding: 14px;
+}
+.production .critical {
+  background: #8e3716;
+  color: white;
+}
+.production button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.production :is(dt, dd) {
+  margin: 0;
+}

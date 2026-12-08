@@ -1,0 +1,288 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { type Context, DAY, day, nonce, uuid } from "../services/api/base";
+import { database, type Row } from "../services/api/db";
+import {
+  dispatchNotifications,
+  stageNotice,
+} from "../services/api/notifications";
+import { stayTick, HOUR } from "../services/api/stay-data";
+import { stays } from "../services/api/stays";
+import { seed } from "../services/api/welfare";
+import { access, clearance, stayDraft } from "./stay-fixture";
+import { carePhoto } from "./care-photo-fixture";
+
+async function fixture(t: test.TestContext) {
+  const db = await database(),
+    clock = { now: Date.parse("2027-03-30T09:00:00Z") };
+  t.after(() => db.close());
+  const env = {
+    local: true,
+    now: () => clock.now,
+    secret: nonce(),
+    staffKeys: {},
+    mediaBase: "",
+    mail: async () => {},
+  };
+  const q = (sql: string, ...params: unknown[]) => db.tx((s) => s(sql, params));
+  await db.tx((sql) => seed(sql, clock.now));
+  for (const name of ["host", "stranger"]) {
+    await q(
+      "insert into users(id,nickname,email,adult,guest,identity_checked,created_ms) values($1,$1,$2,true,false,true,$3)",
+      name,
+      name + "@example.test",
+      clock.now - 90 * DAY,
+    );
+  }
+  await q(
+    "insert into adoptions values('host','pip',true,'stay-certificate',$1)",
+    clock.now - 70 * DAY,
+  );
+  await q(
+    "insert into bond_events(user_id,pet,kind,ref,points,day,ts) values('host','pip','visit','bond',100,$1,$2)",
+    day(clock.now),
+    clock.now,
+  );
+  let id = "";
+  async function run(
+    actor: string,
+    op: Parameters<typeof stays>[0],
+    body: Row,
+    ref = id,
+  ): Promise<Row> {
+    const outcome = await db.tx((sql) => {
+      const c: Context = {
+        sql,
+        env,
+        now: clock.now,
+        params: { id: ref },
+        query: {},
+        raw: "",
+        ip: "local",
+        body,
+        headers: {},
+        ...(actor === "host"
+          ? { user: { id: actor, adult: true } }
+          : { staff: { actor } }),
+      };
+      return stays(op, c);
+    });
+    assert.ok(outcome);
+    return outcome;
+  }
+  await run("admin", "stayAccess", access);
+  await run("vet", "vetStay", clearance, "pip");
+  const submit = async () => {
+    const row = await run("host", "applyStay", stayDraft("pip", clock.now, 2));
+    id = row.id;
+    return row;
+  };
+  const approve = () =>
+    run("operations", "reviewStay", {
+      decision: "approved",
+      household: true,
+      video: true,
+      accident_policy: "local-accident",
+      liability_policy: "local-liability",
+    });
+  const pay = () => run("host", "payStay", { expected_total: 7300 });
+  const launch = async () => {
+    const row = await submit();
+    await approve();
+    await pay();
+    clock.now = row.starts_ms;
+    return run("keeper", "handoffStay", {
+      state: "away",
+      home_visit: true,
+      verified: true,
+      collar_online: true,
+    });
+  };
+  const tick = () => db.tx((sql) => stayTick(sql, clock.now));
+  const send = () => db.tx((sql) => dispatchNotifications(sql, clock.now));
+  const results = async (
+    kind: string,
+    states: ("simulated" | "suppressed")[],
+    owner = "host",
+    ref = id,
+  ) => {
+    const rows = await q(
+      `select d.channel,d.state,d.reason from notification_deliveries d join notices n on d.notice_id=n.id
+      where n.kind=$1 and n.ref=$2 and n.user_id=$3 order by n.ts,d.channel`,
+      "stay." + kind,
+      ref,
+      owner,
+    );
+    assert.deepEqual(
+      rows,
+      states.flatMap((state) => [
+        {
+          channel: "email",
+          state,
+          reason: state === "suppressed" ? "expired" : null,
+        },
+        { channel: "inbox", state: "delivered", reason: null },
+        {
+          channel: "push",
+          state,
+          reason: state === "suppressed" ? "expired" : null,
+        },
+      ]),
+      kind,
+    );
+  };
+  return {
+    db,
+    clock,
+    q,
+    run,
+    submit,
+    approve,
+    pay,
+    launch,
+    tick,
+    send,
+    results,
+  };
+}
+
+test("queued approval and handoff requests expire after cancellation, without suppressing the actual cancellation or changing inbox history", async (t) => {
+  const { db, clock, run, submit, approve, pay, send, results } =
+    await fixture(t);
+  const { id } = await submit();
+  await approve();
+  await pay();
+  const cancelled = await run("host", "cancelStay", {});
+  assert.equal(cancelled.refunded_minor, 7300);
+  await db.tx((sql) =>
+    stageNotice(sql, "stranger", "stay.declined", id, clock.now, "pip"),
+  );
+  await run("admin", "stayAccess", { ...access, enabled: false });
+  await send();
+  await send();
+  for (const kind of ["submitted", "approved", "ready"])
+    await results(kind, ["suppressed"]);
+  await results("declined", ["simulated"]);
+  await results("declined", ["suppressed"], "stranger");
+});
+
+test("an approval must still be payable and a paid booking must still be within the actual handoff window", async (t) => {
+  const { clock, run, submit, approve, pay, send, results } = await fixture(t);
+  const a = await submit();
+  await send();
+  await results("submitted", ["simulated"]);
+  await approve();
+  await send();
+  await results("approved", ["simulated"]);
+  await pay();
+  clock.now = a.starts_ms + 2 * HOUR;
+  await send();
+  await results("ready", ["suppressed"]);
+  await run("host", "cancelStay", {});
+  const b = await submit();
+  await approve();
+  clock.now = b.starts_ms;
+  await send();
+  await results("approved", ["suppressed"]);
+});
+
+test("a later ban suppresses both pending channels even before the account workflow closes the application", async (t) => {
+  const { q, clock, submit, approve, send, results } = await fixture(t);
+  await submit();
+  await approve();
+  await q(
+    "insert into customer_bans values('host',$1,'admin','account review')",
+    clock.now,
+  );
+  await send();
+  await results("approved", ["suppressed"]);
+});
+
+test("daily check-in and collar prompts follow the latest photo and outage, even with new stays switched off", async (t) => {
+  const { clock, run, launch, tick, send, results } = await fixture(t);
+  const trip = await launch();
+  await run("admin", "stayAccess", { ...access, enabled: false });
+  await send();
+  await results("away", ["simulated"]);
+  await results("ready", ["suppressed"]);
+  const collar = (collar: string) => run("keeper", "stayCollar", { collar });
+  await collar("offline");
+  clock.now++;
+  await collar("online");
+  await send();
+  await results("collar", ["suppressed"]);
+  clock.now++;
+  await collar("offline");
+  clock.now++;
+  await collar("online");
+  clock.now++;
+  await collar("offline");
+  clock.now++;
+  await collar("offline");
+  await send();
+  await results("collar", ["suppressed", "suppressed", "simulated"]);
+  clock.now = trip.starts_ms + 6 * HOUR;
+  await tick();
+  await run("host", "checkin", {
+    body: "Evening update",
+    photo_base64: carePhoto,
+    request_id: uuid(),
+  });
+  await send();
+  await results("checkin_due", ["suppressed"]);
+  clock.now = trip.starts_ms + DAY;
+  await tick();
+  clock.now = trip.ends_ms - 30 * 60000;
+  await tick();
+  await tick();
+  await send();
+  await results("checkin_due", ["suppressed", "suppressed", "simulated"]);
+});
+
+test("return before dispatch invalidates stale departure, collar and overdue alerts while the deposit receipt survives completion", async (t) => {
+  const { run, clock, launch, tick, send, results } = await fixture(t);
+  const trip = await launch();
+  clock.now = trip.ends_ms;
+  await tick();
+  await run("keeper", "stayCollar", { collar: "offline" });
+  const back = await run("keeper", "handoffStay", {
+    state: "returned",
+    home_visit: true,
+    verified: true,
+  });
+  assert.equal(back.refunded_minor, 5000);
+  await run("keeper", "handoffStay", {
+    state: "completed",
+    welfare_checked: true,
+  });
+  await send();
+  for (const kind of ["away", "collar", "overdue"])
+    await results(kind, ["suppressed"]);
+  for (const kind of ["returned", "completed"])
+    await results(kind, ["simulated"]);
+});
+
+test("a live handoff and a still overdue pickup reach both channels only once", async (t) => {
+  const { run, clock, submit, approve, pay, tick, send, results } =
+    await fixture(t);
+  const trip = await submit();
+  await approve();
+  await pay();
+  clock.now = trip.starts_ms + 2 * HOUR - 1;
+  await send();
+  await results("approved", ["suppressed"]);
+  await results("ready", ["simulated"]);
+  await run("keeper", "handoffStay", {
+    state: "away",
+    home_visit: true,
+    verified: true,
+    collar_online: true,
+  });
+  clock.now = trip.ends_ms;
+  await tick();
+  await tick();
+  await send();
+  await send();
+  await results("away", ["suppressed"]);
+  await results("overdue", ["simulated"]);
+});

@@ -1,0 +1,153 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import assert from "node:assert/strict";
+import { database } from "../../services/api/db";
+import { server } from "../../services/api/server";
+import { Worker } from "../../services/worker/worker";
+import { DAY, day, nonce, sha, uuid } from "../../services/api/base";
+import { operations } from "../../packages/contracts/operations";
+let now = Date.parse("2027-01-01T07:00:00Z");
+const db = await database(),
+  password = nonce(),
+  token = nonce();
+const env = {
+  now: () => now,
+  local: true,
+  staffKeys: { admin: password },
+  secret: nonce(),
+  mediaBase: "http://127.0.0.1/media",
+  mail: async () => {},
+};
+const app = await server(db, env, ".local/media");
+const worker = new Worker(
+  db,
+  env,
+  async (_job, _pet, slot) => ({
+    status: "served",
+    units: 1,
+    grams: slot.grams,
+  }),
+  async () => ({ kind: "video", media: { portrait: "receipt.mp4" } }),
+);
+try {
+  await app.listen(0, "127.0.0.1");
+  const url = await app.getUrl();
+  await db.tx(async (sql) => {
+    await sql(
+      "insert into users(id,nickname,adult,guest,created_ms) values('sponsor','Test',true,false,$1)",
+      [now],
+    );
+    await sql(
+      "insert into sessions(id,user_id,access_hash,refresh_hash,access_until,refresh_until) values('s','sponsor',$1,$2,$3,$3)",
+      [sha(token), sha(nonce()), now + 8 * DAY],
+    );
+  });
+  let headers: Record<string, string> = { "content-type": "application/json" };
+  async function staff(op: keyof typeof operations, id: string, body: object) {
+    const spec = operations[op],
+      response = await fetch(url + spec.path.replace("{id}", id), {
+        method: spec.method,
+        headers: { ...headers, "idempotency-key": uuid() },
+        body: JSON.stringify(
+          ["staffLogin", "reviewMealMessage"].includes(op)
+            ? body
+            : { ...body, request_id: uuid() },
+        ),
+      });
+    const result = await response.json();
+    assert.equal(response.status, 200, op + " " + result.error?.code);
+    if (op === "staffLogin")
+      headers = {
+        ...headers,
+        cookie: response.headers.get("set-cookie")!.split(";")[0],
+        "x-csrf-token": result.csrf,
+      };
+  }
+  const login = () => staff("staffLogin", "", { role: "admin", password });
+  const swift = async (stage: string) => {
+    const { stdout } = await promisify(execFile)(process.argv[2], [], {
+      timeout: 30000,
+      env: {
+        GH_CHECK_ORIGIN: url,
+        GH_CHECK_TOKEN: token,
+        GH_CHECK_STAGE: stage,
+        GH_CHECK_NOW: String(now),
+      },
+    });
+    console.log(stdout.trim());
+  };
+  const product = { kind: "meal", species: "dog", listed: true };
+  await login();
+  await staff("saveFeedProduct", "morning", {
+    ...product,
+    name: "Morning",
+    price: 150,
+    version: 0,
+  });
+  await staff("authorizeFeedProduct", "pip", {
+    product_id: "morning",
+    allowed: true,
+    version: 0,
+  });
+  await staff("saveFeedProduct", "tiny", {
+    ...product,
+    kind: "snack",
+    name: "Small bite",
+    price: 65,
+    version: 0,
+  });
+  await staff("authorizeFeedProduct", "pip", {
+    product_id: "tiny",
+    allowed: true,
+    version: 0,
+  });
+  await staff("saveMealTemplate", "menu", {
+    name: "Demo",
+    species: "dog",
+    snacks: [{ product_id: "tiny", grams: 3 }],
+    meals: [
+      { time: "08:00", product_id: "morning", grams: 17, capacity: 2 },
+      { time: "13:15", product_id: "morning", grams: 21, capacity: 2 },
+      {
+        time: "18:30",
+        product_id: "morning",
+        grams: 17,
+        capacity: 3,
+        preparation: "fresh",
+      },
+    ],
+  });
+  await staff("bindMealTemplate", "pip", {
+    effective_day: day(now + 3 * DAY),
+    template_id: "menu",
+  });
+  now += 3 * DAY;
+  await worker.tick();
+  await swift("reserve");
+  await login();
+  await staff("saveFeedProduct", "morning", {
+    ...product,
+    name: "Updated",
+    version: 1,
+    price: 185,
+  });
+  await swift("recover");
+  const [note] = await db.tx((sql) =>
+    sql("select id from meal_messages where pet='pip'"),
+  );
+  await staff("reviewMealMessage", note.id, { decision: "approved" });
+  await db.tx((sql) => sql("update pets set fault='absent' where id='pip'"));
+  await swift("snacks");
+  await worker.tick();
+  await swift("waiting");
+  now += 1800000;
+  await worker.tick();
+  await swift("deferred");
+  await db.tx((sql) => sql("update pets set fault='none' where id='pip'"));
+  now += 1800000;
+  await worker.tick();
+  await swift("served");
+} finally {
+  await app.close();
+  await db.close();
+}

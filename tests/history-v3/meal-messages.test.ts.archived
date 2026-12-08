@@ -1,0 +1,429 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { operations } from "../packages/contracts/operations";
+import { DAY, nonce, one, sha } from "../services/api/base";
+import { database, type Row } from "../services/api/db";
+import { server } from "../services/api/server";
+import { expireAccounts } from "../services/api/auth";
+import { readFile } from "node:fs/promises";
+import { PGlite } from "@electric-sql/pglite";
+import {
+  receiptMessages,
+  receiptSponsors,
+  exportMealMessages,
+} from "../services/api/meal-messages";
+import { Worker } from "../services/worker/worker";
+
+const start = Date.parse("2026-12-08T17:20:00Z"),
+  dinner = "moss-2026-12-08-meal",
+  otherMeal = "pip-2026-12-08-meal";
+const body = {
+  slot_id: dinner,
+  message: "慢慢吃，今天也要开心。",
+  anonymous: true,
+};
+const approve = { decision: "approved" },
+  reject = { decision: "rejected", reason: "内部复核意见" };
+async function setup(t: test.TestContext) {
+  const db = await database(),
+    clock = { now: start },
+    headers: Record<string, Record<string, string>> = {},
+    mail: Row[] = [];
+  const staffKeys = {
+    admin: nonce(),
+    operations: nonce(),
+    finance: nonce(),
+    keeper: nonce(),
+    support: nonce(),
+  };
+  const env = {
+    local: true,
+    now: () => clock.now,
+    staffKeys,
+    secret: nonce(),
+    mediaBase: "http://127.0.0.1:9979/media",
+    mail: async (to: string, subject: string, text: string) => {
+      mail.push({ to, subject, text });
+    },
+  };
+  const app = await server(db, env, ".local/media");
+  await app.listen(0, "127.0.0.1");
+  const url = await app.getUrl();
+  t.after(async () => {
+    await app.close();
+    await db.close();
+  });
+  await db.tx(async (sql) => {
+    for (const id of ["buyer", "friend", "viewer", "guest"]) {
+      await sql(
+        "insert into users(id,nickname,email,guest,adult,created_ms) values($1,$2,$3,$4,true,$5)",
+        [id, "name-" + id, id + "@example.test", id === "guest", start],
+      );
+      await sql(
+        "insert into sessions(id,user_id,access_hash,refresh_hash,access_until,refresh_until) values($1,$1,$2,$2,$3,$3)",
+        [id, sha(id), start + 20 * DAY],
+      );
+      headers[id] = { authorization: "Bearer " + id };
+    }
+  });
+  async function api(
+    who: string,
+    op: keyof typeof operations,
+    id = "",
+    payload?: Row,
+    expected = 200,
+    key = nonce(),
+    query = "",
+  ) {
+    const spec = operations[op];
+    const response = await fetch(
+      url + spec.path.replace(/{(id|token)}/, encodeURIComponent(id)) + query,
+      {
+        method: spec.method,
+        headers: {
+          "content-type": "application/json",
+          "idempotency-key": key,
+          ...headers[who],
+        },
+        body: payload === undefined ? undefined : JSON.stringify(payload),
+      },
+    );
+    const result = await response.json();
+    assert.equal(
+      response.status,
+      expected,
+      op + " " + JSON.stringify(result.error),
+    );
+    if (op === "staffLogin")
+      headers[who] = {
+        cookie: response.headers.get("set-cookie")!.split(";")[0],
+        "x-csrf-token": result.csrf,
+      };
+    if (["mealMessageDesk", "receipts", "shared"].includes(op))
+      assert.match(response.headers.get("cache-control") ?? "", /no-store/);
+    return result;
+  }
+  for (const [role, password] of Object.entries(staffKeys))
+    await api(role, "staffLogin", "", { role, password });
+  headers.csrf = { cookie: headers.operations.cookie };
+  const buy = (who: string, payload: Row = body, key = nonce(), status = 200) =>
+    api(who, "createOrder", "", payload, status, key);
+  const desk = (query = "", status = 200, role = "operations") =>
+    api(role, "mealMessageDesk", "", undefined, status, nonce(), query);
+  const review = (
+    id: string,
+    decision: Row = approve,
+    status = 200,
+    who = "operations",
+  ) => api(who, "reviewMealMessage", id, decision, status);
+  const pay = (who: string, id: string) => api(who, "pay", id, {});
+  const settings = (who: string, anonymous: boolean) =>
+    api(who, "updateSettings", "", { anonymous, daily_cap_minor: 5000 });
+  const tick = async () => {
+    const names: Record<string, string[]> = {};
+    clock.now = Date.parse("2026-12-08T18:00:01Z");
+    const worker = new Worker(
+      db,
+      env,
+      async () => ({ status: "served", units: 1 }),
+      async (id, sponsors) => {
+        names[id] = sponsors;
+        return { kind: "video", media: { landscape: "receipt.mp4" } };
+      },
+    );
+    await worker.tick();
+    return names;
+  };
+  return { api, buy, pay, desk, review, settings, db, clock, tick, mail };
+}
+
+test("a single private claim survives order retries, rejects unsafe edits and is reviewed by operations only after payment", async (t) => {
+  const { api, buy, pay, desk, review, db } = await setup(t);
+  const key = nonce();
+  for (const bad of [
+    " ",
+    "x".repeat(81),
+    "联系我 private@example.test",
+    "\u202e伪装",
+    "www.example.com",
+    "\u0000",
+    "第一句\n第二句",
+  ])
+    await buy("buyer", { ...body, message: bad }, nonce(), 422);
+  await buy(
+    "buyer",
+    { ...body, slot_id: dinner.replace("meal", "snack") },
+    nonce(),
+    422,
+  );
+  await buy("guest", body, nonce(), 403);
+  await db.tx((sql) =>
+    sql("insert into community_mutes values('viewer',$1,'review','admin',$2)", [
+      start + DAY,
+      start,
+    ]),
+  );
+  assert.equal(
+    (await buy("viewer", body, nonce(), 403)).error.code,
+    "COMMUNITY_MUTED",
+  );
+  const mutedMeal = await buy("viewer", {
+    slot_id: otherMeal,
+    anonymous: true,
+  });
+  assert.equal(mutedMeal.anonymous, true);
+  const o = await buy("buyer", body, key);
+  assert.equal(o.anonymous, true);
+  assert.equal(o.message_state, "pending");
+  assert.equal(
+    (await buy("buyer", { ...body, message: " " + body.message + " " }, key))
+      .id,
+    o.id,
+  );
+  for (const change of [
+    { message: "另一句话" },
+    { anonymous: false },
+    { message: undefined },
+  ])
+    assert.equal(
+      (await buy("buyer", { ...body, ...change }, key, 409)).error.code,
+      "IDEMPOTENCY_CONFLICT",
+    );
+  assert.equal((await desk()).items.length, 0);
+  await api("friend", "order", o.id, undefined, 404);
+  await pay("buyer", o.id);
+  for (const role of ["finance", "keeper", "support"])
+    await desk("", 403, role);
+  await desk("", 401, "buyer");
+  const queue = await desk();
+  assert.deepEqual(queue.totals, { pending: 1, approved: 0, rejected: 0 });
+  assert.doesNotMatch(
+    JSON.stringify(queue),
+    /name-buyer|buyer@example|user_id|order_id/,
+  );
+  const m = queue.items[0];
+  assert.equal(m.message, body.message);
+  assert.equal(m.anonymous, true);
+  for (const role of ["finance", "keeper", "support", "csrf"])
+    await review(m.id, approve, 403, role);
+  await review(m.id, { decision: "rejected", reason: " " }, 422);
+  await review(m.id, approve, 200, "admin");
+  await review(m.id);
+  await review(m.id, reject, 409);
+  assert.equal((await desk()).items.length, 0);
+  assert.equal((await desk("?state=approved")).items.length, 1);
+  assert.equal((await buy("buyer", body, key)).message_state, "approved");
+  assert.equal((await api("buyer", "order", o.id)).message_state, "approved");
+  await db.tx(async (sql) => {
+    assert.equal((await sql("select * from meal_messages")).length, 1);
+    assert.equal(
+      (await sql("select * from orders where user_id='buyer'")).length,
+      1,
+    );
+    assert.deepEqual(await receiptMessages(sql, dinner), []);
+  });
+});
+
+test("a shared receipt shows approved words only, preserves anonymity across settings and erases the deleted author's content", async (t) => {
+  const { api, buy, pay, desk, review, settings, db, tick, mail, clock } =
+    await setup(t);
+  await settings("buyer", true);
+  const a = await buy("buyer", { ...body, anonymous: false });
+  await settings("buyer", false);
+  const b = await buy("friend", { slot_id: dinner, message: "这句还在等审核" });
+  await pay("buyer", a.id);
+  await pay("friend", b.id);
+  const queue = await desk(),
+    ma = queue.items.find((m: Row) => m.anonymous),
+    mb = queue.items.find((m: Row) => !m.anonymous);
+  assert.ok(ma && mb);
+  const renders = await tick();
+  assert.deepEqual(renders[dinner], ["GrowingHome"]);
+  const mine = async (who: string) => (await api(who, "receipts")).items[0];
+  const receipt = await mine("buyer");
+  assert.deepEqual(receipt.messages, []);
+  assert.equal(await mine("viewer"), undefined);
+  await api("viewer", "share", "", { receipt_id: receipt.id }, 404);
+  const token = (await api("friend", "share", "", { receipt_id: receipt.id }))
+    .token;
+  const shared = () => api("public", "shared", token);
+  assert.deepEqual((await shared()).messages, []);
+  await review(ma.id);
+  await review(mb.id, reject);
+  const messages = [{ nickname: "Anonymous", message: body.message }];
+  for (const r of [await mine("buyer"), await mine("friend"), await shared()]) {
+    assert.deepEqual(r.messages, messages);
+    assert.doesNotMatch(
+      JSON.stringify(r),
+      /name-buyer|这句还在等审核|内部复核意见|user_id/,
+    );
+  }
+  await settings("friend", true);
+  await settings("friend", false);
+  assert.deepEqual((await shared()).sponsors, ["Anonymous", "Anonymous"]);
+  await db.tx(async (sql) => {
+    assert.deepEqual(
+      (await receiptSponsors(sql, dinner)).map((s) => s.nickname),
+      ["Anonymous", "Anonymous"],
+    );
+    assert.deepEqual(
+      (await one(sql, "select sponsors from receipts where job=$1", [dinner]))
+        .sponsors,
+      ["Anonymous", "Anonymous"],
+    );
+    assert.doesNotMatch(
+      JSON.stringify(
+        await sql(
+          "select detail from audit where action in ('reviewMealMessage','mealMessageDesk')",
+        ),
+      ),
+      /慢慢吃|审核|复核意见|name-buyer/,
+    );
+    assert.equal((await exportMealMessages(sql, "buyer")).length, 1);
+  });
+  await api("buyer", "exportMe", "", {});
+  const data = JSON.parse(
+    mail.find((m) => m.subject === "account-export")!.text,
+  );
+  assert.equal(data.meal_messages[0].message, body.message);
+  assert.doesNotMatch(
+    JSON.stringify(data.meal_messages),
+    /这句还在等审核|内部复核意见/,
+  );
+  await db.tx((sql) =>
+    sql("update users set deletion_ms=$1 where id='buyer'", [
+      clock.now + 14 * DAY,
+    ]),
+  );
+  assert.deepEqual((await shared()).messages, []);
+  await db.tx((sql) => expireAccounts(sql, clock.now + 14 * DAY));
+  await db.tx(async (sql) => {
+    assert.deepEqual(await exportMealMessages(sql, "buyer"), []);
+    assert.equal(
+      (await sql("select * from meal_messages where id=$1", [ma.id])).length,
+      0,
+    );
+  });
+  assert.deepEqual((await shared()).messages, []);
+});
+
+test("a transfer on death keeps the anonymous order, never sends a dedication to another resident and hides refunded claims", async (t) => {
+  const { api, buy, pay, desk, review, tick, db } = await setup(t);
+  const payload = { ...body, slot_id: otherMeal },
+    key = nonce();
+  const a = await buy("buyer", payload, key),
+    b = await buy("friend", { slot_id: otherMeal, message: "第二份认领" });
+  await pay("buyer", a.id);
+  await pay("friend", b.id);
+  const rows = (await desk()).items;
+  const ma = rows.find((r: Row) => r.anonymous),
+    mb = rows.find((r: Row) => !r.anonymous);
+  await review(ma.id);
+  await api("buyer", "chooseMealGift", a.id, { target_slot: dinner });
+  await api("admin", "departResident", "pip", {
+    reason: "died",
+    confirm_name: "Pip",
+    tribute: "谢谢你陪我们度过的每一天。",
+  });
+  const replay = await buy("buyer", payload, key);
+  assert.equal(replay.id, a.id);
+  assert.equal(replay.slot, dinner);
+  assert.equal(replay.anonymous, true);
+  assert.equal(replay.message_state, null);
+  assert.equal((await api("friend", "order", b.id)).state, "refunded");
+  assert.deepEqual((await desk("?state=all")).items, []);
+  await review(mb.id, approve, 404);
+  await tick();
+  const receipt = (await api("buyer", "receipts")).items[0];
+  assert.deepEqual(receipt.sponsors, ["Anonymous"]);
+  assert.deepEqual(receipt.messages, []);
+  assert.equal(receipt.pet, "moss");
+  assert.doesNotMatch(
+    JSON.stringify(await api("public", "memorial", "pip")),
+    /慢慢吃|第二份认领|name-buyer/,
+  );
+  await db.tx(async (sql) => {
+    const exported = await exportMealMessages(sql, "buyer");
+    assert.equal(exported[0].pet, "pip");
+    assert.equal(exported[0].message, body.message);
+  });
+});
+
+test("review paging uses stable opaque cursors and concurrent opposite decisions have one winner", async (t) => {
+  const { api, db, desk, review } = await setup(t);
+  await db.tx(async (sql) => {
+    await sql(
+      "insert into orders(id,user_id,slot,idem,state,amount_minor,created_ms,hold_until) select 'q-'||i,'buyer',$1,'q-'||i,'paid',150,$2,$2 from generate_series(1,34) i",
+      [dinner, start],
+    );
+    await sql(
+      "insert into meal_messages(id,order_id,pet,message,created_ms) select 'message-'||i,'q-'||i,'moss','这是一条待审核寄语',$1 from generate_series(1,34) i",
+      [start],
+    );
+  });
+  const first = await desk();
+  assert.equal(first.items.length, 30);
+  assert.equal(first.totals.pending, 34);
+  const cursor = encodeURIComponent(first.next_cursor);
+  await desk("?cursor=" + cursor + "extra", 400);
+  await desk("?state=approved&cursor=" + cursor, 400);
+  await desk("?state=unsupported", 400);
+  const mid = first.items[0].id;
+  const race = await Promise.allSettled([review(mid), review(mid, reject)]);
+  assert.equal(race.filter((r) => r.status === "fulfilled").length, 1);
+  const loser = race.find((r) => r.status === "rejected");
+  assert.ok(loser && loser.status === "rejected");
+  assert.match(String(loser.reason), /MEAL_MESSAGE_REVIEWED/);
+  const second = await desk("?cursor=" + cursor);
+  assert.equal(second.items.length, 4);
+  assert.equal(second.next_cursor, null);
+  assert.equal(second.totals.pending, 33);
+  assert.equal(
+    new Set([...first.items, ...second.items].map((r) => r.id)).size,
+    34,
+  );
+  const chosen = (await desk("?state=all")).items.find(
+    (r: Row) => r.id === mid,
+  );
+  assert.equal(chosen.reviewed_ms, start);
+  assert.equal(
+    chosen.reason,
+    chosen.state === "rejected" ? reject.reason : null,
+  );
+  const result = await api("buyer", "orders");
+  assert.doesNotMatch(
+    JSON.stringify(result),
+    /这是一条待审核寄语|内部复核意见/,
+  );
+});
+
+test("upgrade preserves the old anonymous co-sponsor even if the account preference is now public", async (t) => {
+  const db = new PGlite();
+  t.after(() => db.close());
+  const read = (file: string) =>
+    readFile(
+      new URL("../services/api/migrations/" + file + ".sql", import.meta.url),
+      "utf8",
+    );
+  await db.exec(await read("001_core"));
+  await db.exec(`insert into users(id,nickname,guest,created_ms) values('a','Hidden',false,1),('b','Public',false,2);
+ insert into pets(id,habitat,name,species,zone,policy) values('moss','pond','Moss','turtle','green','{}');
+ insert into slots values('meal','moss','meal',10,'2026-12-01',3,150);
+ insert into jobs(id,pet,slot,state,due_ms,created_ms) values('meal','moss','meal','served',10,1);
+ insert into orders values('a','a','meal','first','served',150,1,10),('b','b','meal','second','served',150,2,10);
+ insert into job_orders values('meal','a'),('meal','b');
+ insert into receipts values('receipt','meal','video','{}','["Anonymous","Public"]');`);
+  const migration = await read("057_meal_messages");
+  await db.exec(migration);
+  assert.deepEqual(
+    (await db.query("select anonymous from orders order by id")).rows,
+    [{ anonymous: true }, { anonymous: false }],
+  );
+  await db.exec(
+    "update users set settings='{\"anonymous\":true}' where id='b'; update users set settings='{}' where id='b'; update orders set anonymous=false;",
+  );
+  await db.exec(migration);
+  assert.deepEqual((await db.query("select sponsors from receipts")).rows, [
+    { sponsors: ["Anonymous", "Anonymous"] },
+  ]);
+});

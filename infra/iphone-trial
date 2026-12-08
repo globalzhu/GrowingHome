@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Usage: infra/iphone-trial DEVICE_UDID DEVELOPMENT_TEAM
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [[ -z "${DEVELOPER_DIR:-}" && -d /Applications/Xcode.app/Contents/Developer ]]; then
+  export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+fi
+if ! xcrun --find devicectl >/dev/null 2>&1; then
+  echo "请先安装并打开完整 Xcode，完成首次配置。" >&2
+  exit 2
+fi
+xcodebuild -checkFirstLaunchStatus
+if [[ $# != 2 ]]; then
+  xcrun devicectl list devices
+  echo "请指定 iPhone 的 UDID 和 Xcode 签名团队 ID。"
+  exit 2
+fi
+[[ "$1" =~ ^[A-Fa-f0-9-]{20,48}$ && "$2" =~ ^[A-Z0-9]{10}$ ]] || exit 2
+out="$PWD/.tools/iphone-trial"
+bundle="org.growinghome.trial.$2"
+xcodebuild -project apps/ios/GrowingHome.xcodeproj -scheme GrowingHome \
+  -configuration Debug -destination "platform=iOS,id=$1" -derivedDataPath "$out" \
+  -allowProvisioningUpdates -allowProvisioningDeviceRegistration \
+  DEVELOPMENT_TEAM="$2" PRODUCT_BUNDLE_IDENTIFIER="$bundle" GH_API_ORIGIN= build
+app="$out/Build/Products/Debug-iphoneos/GrowingHome.app"
+codesign --verify --strict "$app"
+[[ "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" == "$bundle" ]]
+xcrun devicectl device install app --device "$1" "$app"
+xcrun devicectl device process launch --device "$1" "$bundle"

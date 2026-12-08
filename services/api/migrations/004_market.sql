@@ -1,0 +1,4 @@
+CREATE TABLE IF NOT EXISTS goods(id text primary key,kind text not null,pet text references pets,name text not null,price integer not null check(price>0),stock integer not null check(stock>=0),target integer not null default 0,funded integer not null default 0,state text not null);
+CREATE TABLE IF NOT EXISTS addresses(id text primary key,owner_id text not null references users,recipient text not null,delivery text not null);
+CREATE TABLE IF NOT EXISTS retail(id text primary key,owner_id text not null references users,good text not null references goods,qty integer not null check(qty>0),amount integer not null,idem text not null,address text references addresses,state text not null,ts bigint not null,tracking text,unique(owner_id,idem));
+CREATE TABLE IF NOT EXISTS cards(id text primary key,owner_id text not null references users,pet text not null references pets,state text not null,next_ms bigint not null,unique(owner_id,pet));

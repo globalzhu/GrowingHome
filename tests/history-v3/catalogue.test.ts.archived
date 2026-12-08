@@ -1,0 +1,586 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { PGlite } from "@electric-sql/pglite";
+import { operations } from "../packages/contracts/operations";
+import { DAY, sha, uuid, type Runtime } from "../services/api/base";
+import { hash } from "../services/api/password";
+import { database } from "../services/api/db";
+import { server } from "../services/api/server";
+import { Worker } from "../services/worker/worker";
+
+test("catalogue upgrade starts at the actual balance and preserves historical sale prices on restart", async (t) => {
+  const db = new PGlite();
+  t.after(() => db.close());
+  const migration = async (file: string) =>
+    db.exec(
+      await readFile(
+        new URL("../services/api/migrations/" + file + ".sql", import.meta.url),
+        "utf8",
+      ),
+    );
+  await migration("001_core");
+  await migration("004_market");
+  await db.exec(`insert into users(id,nickname,created_ms) values('owner','legacy',1);
+ insert into goods values('cards','physical',null,'Original cards',510,8,0,0,'open');
+ insert into retail values('old-order','owner','cards',2,800,'before',null,'paid',100,null)`);
+  await migration("050_catalogue");
+  await db.exec("update goods set name='New cards',price=600 where id='cards'");
+  await migration("050_catalogue");
+  assert.deepEqual(
+    (await db.query("select name,unit_price from retail_snapshots")).rows,
+    [{ name: "Original cards", unit_price: 400 }],
+  );
+  assert.deepEqual(
+    (await db.query("select kind,delta,balance from stock_events")).rows,
+    [{ kind: "opening", delta: 8, balance: 8 }],
+  );
+});
+
+test("inventory, immutable checkout prices and wish commitments over HTTP", async (t) => {
+  let now = Date.parse("2026-12-10T10:00:00Z");
+  const db = await database();
+  const env: Runtime = {
+    now: () => now,
+    local: true,
+    secret: "stock-test",
+    staffKeys: {
+      operations: "ops",
+      admin: "owner",
+      finance: "ledger",
+      support: "help",
+      vet: "vet",
+    },
+    mediaBase: "http://local.invalid/media",
+    mail: async () => {},
+  };
+  const app = await server(db, env, ".local/media");
+  await app.listen(0, "127.0.0.1");
+  const host = await app.getUrl();
+  t.after(async () => {
+    await app.close();
+    await db.close();
+  });
+  const buyer = "purchaser",
+    other = "second-member",
+    password = "Delete-account-test-92!",
+    passwordHash = await hash(password);
+  await db.tx(async (sql) => {
+    for (const id of [buyer, other]) {
+      await sql(
+        "insert into users(id,nickname,adult,guest,created_ms,password_hash,email) values($1,$1,true,false,$2,$3,$4)",
+        [id, now, passwordHash, id + "@example.test"],
+      );
+      await sql(
+        "insert into sessions(id,user_id,access_hash,refresh_hash,access_until,refresh_until) values($1,$1,$2,$2,$3,$3)",
+        [id, sha(id), now + DAY],
+      );
+    }
+  });
+  type Session = { cookie: string; csrf: string };
+  async function call(
+    who: Session | string,
+    op: keyof typeof operations,
+    id = "",
+    body?: object,
+    idem: string = uuid(),
+    query = "",
+  ) {
+    const spec = operations[op];
+    const r = await fetch(
+      host + spec.path.replace("{id}", encodeURIComponent(id)) + query,
+      {
+        method: spec.method,
+        headers: {
+          "content-type": "application/json",
+          "idempotency-key": idem,
+          ...(typeof who === "string"
+            ? { authorization: "Bearer " + who }
+            : { cookie: who.cookie, "x-csrf-token": who.csrf }),
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      },
+    );
+    return { s: r.status, v: await r.json(), headers: r.headers };
+  }
+  async function yes(...args: Parameters<typeof call>) {
+    const r = await call(...args);
+    assert.equal(r.s, 200, args[1] + " " + JSON.stringify(r.v));
+    return r.v;
+  }
+  async function login(role: string) {
+    const r = await call("", "staffLogin", "", {
+      role,
+      password: env.staffKeys[role],
+    });
+    assert.equal(r.s, 200);
+    return {
+      cookie: r.headers.get("set-cookie")!.split(";")[0],
+      csrf: r.v.csrf as string,
+    };
+  }
+  const [ops, admin, finance, support, vet] = await Promise.all(
+    ["operations", "admin", "finance", "support", "vet"].map(login),
+  );
+  const address = (
+    await yes(buyer, "address", "", {
+      recipient: "Private buyer",
+      delivery: "Internal test address",
+    })
+  ).id;
+  const item = async (id: string) =>
+    (await yes(ops, "catalogueDesk")).items.find((r: any) => r.id === id);
+  const events = async (id: string) =>
+    (await yes(finance, "stockHistory", id)).items;
+  const publicItem = async (id: string) =>
+    (await yes("", "catalogue")).items.find((r: any) => r.id === id);
+  const create = (stock: number, price = 250) => ({
+    request_id: uuid(),
+    kind: "physical",
+    version: 0,
+    name: "Canvas bag",
+    price,
+    stock,
+    listed: true,
+  });
+  const wish = (pet: string, stock: number, price = 20) => ({
+    ...create(stock, price),
+    kind: "wish",
+    pet,
+    name: "Soft blanket",
+  });
+  const edit = (r: any, price: number, name = r.name) => ({
+    version: r.version,
+    name,
+    price,
+    request_id: uuid(),
+  });
+  const list = (r: any, listed: boolean) =>
+    yes(ops, "setGoodListing", r.id, {
+      version: r.version,
+      listed,
+      request_id: uuid(),
+    });
+  const adjust = (version: number, delta: number) => ({
+    request_id: uuid(),
+    version,
+    delta,
+    reason: "Private recount",
+  });
+  const order = (good: string, quantity = 1, expected_price?: number) => ({
+    good,
+    quantity,
+    address,
+    expected_price,
+  });
+  const worker = new Worker(
+    db,
+    env,
+    async () => {
+      throw Error("Unexpected dispatch");
+    },
+    async () => {
+      throw Error("Unexpected receipt");
+    },
+  );
+  await t.test(
+    "roles, server validation, retries, stale writers and stock limits",
+    async () => {
+      const id = "canvas-bag",
+        body = create(0);
+      assert.equal((await call(buyer, "catalogueDesk")).s, 401);
+      for (const role of [support, vet, finance]) {
+        assert.equal((await call(role, "saveGood", id, body)).s, 403);
+        if (role !== finance)
+          assert.equal((await call(role, "stockHistory", id)).s, 403);
+      }
+      assert.equal(
+        (await call({ ...ops, csrf: "" }, "saveGood", id, body)).s,
+        403,
+      );
+      assert.equal((await call(ops, "saveGood", "BAD_ID", body)).s, 422);
+      for (const bad of [
+        { price: 0 },
+        { price: 1.2 },
+        { stock: -1 },
+        { name: "a@b.test" },
+        { name: "<tag>" },
+        { pet: "pip" },
+      ])
+        assert.equal(
+          (await call(ops, "saveGood", id, { ...body, ...bad })).s,
+          422,
+        );
+      const [a, b] = await Promise.all([
+        yes(ops, "saveGood", id, body),
+        yes(ops, "saveGood", id, body),
+      ]);
+      assert.deepEqual(a, b);
+      assert.equal(a.version, 1);
+      assert.equal((await events(id)).length, 1);
+      assert.equal(
+        (await call(ops, "saveGood", id, { ...body, price: 10 })).s,
+        409,
+      );
+      assert.equal((await call(ops, "saveGood", id, create(1))).s, 409);
+      assert.equal(
+        (await call(finance, "adjustStock", id, adjust(a.version, 1))).s,
+        403,
+      );
+      assert.equal((await call(ops, "adjustStock", id, adjust(1, -1))).s, 409);
+      assert.equal((await call(ops, "adjustStock", id, adjust(1, 0))).s, 422);
+      const current = await list(a, false);
+      assert.equal(await publicItem(id), undefined);
+      const input = adjust(current.version, 3);
+      const race = await Promise.all([
+        call(ops, "adjustStock", id, input),
+        call(admin, "saveGood", id, edit(current, 260)),
+      ]);
+      assert.deepEqual(race.map((x) => x.s).sort(), [200, 409]);
+      let good = await item(id);
+      if (good.stock === 0) {
+        input.version = good.version;
+        good = await yes(ops, "adjustStock", id, input);
+      }
+      assert.deepEqual(await yes(ops, "adjustStock", id, input), good);
+      assert.equal(good.stock, 3);
+      assert.equal(good.version > current.version, true);
+      assert.equal((await call(buyer, "purchase", "", order(id))).s, 409);
+      const listed = await list(good, true);
+      const changed = await yes(ops, "saveGood", id, edit(listed, 250));
+      assert.equal(changed.stock, 3);
+      const pub = await publicItem(id);
+      assert.equal(pub.price, 250);
+      assert.doesNotMatch(JSON.stringify(pub), /version|reserved|sold|Private/);
+      assert.doesNotMatch(
+        JSON.stringify(
+          await db.tx((sql) =>
+            sql("select detail from audit where action='adjustStock'"),
+          ),
+        ),
+        /Private recount/,
+      );
+      assert.deepEqual(
+        (await events(id)).map((r: any) => [r.kind, r.delta, r.balance]),
+        [
+          ["adjust", 3, 3],
+          ["opening", 0, 0],
+        ],
+      );
+    },
+  );
+  await t.test(
+    "one reservation despite retries, no oversell, immutable line after repricing and delisting",
+    async () => {
+      const id = "canvas-bag",
+        body = order(id, 2, 250),
+        key = uuid();
+      assert.equal((await call(other, "purchase", "", body)).s, 404);
+      assert.equal((await call(buyer, "purchase", "", body, "")).s, 400);
+      const [r, replay] = await Promise.all([
+        yes(buyer, "purchase", "", body, key),
+        yes(buyer, "purchase", "", body, key),
+      ]);
+      assert.deepEqual(r, replay);
+      assert.equal(r.expires_ms, now + 900000);
+      assert.equal(r.amount, 500);
+      assert.equal(
+        (await call(buyer, "purchase", "", order(id, 1), key)).s,
+        409,
+      );
+      const held = await item(id);
+      assert.equal(held.reserved, 2);
+      assert.equal(held.stock, 1);
+      assert.equal(
+        (await call(ops, "adjustStock", id, adjust(held.version, 999999))).s,
+        409,
+      );
+      const revised = await yes(
+        admin,
+        "saveGood",
+        id,
+        edit(held, 310, "Large bag"),
+      );
+      const stale = await call(buyer, "purchase", "", order(id, 1, 250));
+      assert.equal(stale.s, 409);
+      assert.equal(stale.v.error.code, "PRICE_CHANGED");
+      const race = await Promise.all([
+        call(buyer, "purchase", "", order(id)),
+        call(buyer, "purchase", "", order(id)),
+      ]);
+      assert.deepEqual(race.map((x) => x.s).sort(), [200, 409]);
+      const legacy = race.find((x) => x.s === 200)!.v;
+      assert.equal(legacy.unit_price, 310);
+      assert.equal(
+        (
+          await call(ops, "setGoodListing", id, {
+            version: revised.version,
+            listed: false,
+            request_id: uuid(),
+          })
+        ).s,
+        409,
+      );
+      const off = await list(await item(id), false);
+      assert.equal(off.stock, 0);
+      assert.equal(await publicItem(id), undefined);
+      assert.equal((await call(other, "cancelRetail", legacy.id, {})).s, 404);
+      await Promise.all([
+        yes(buyer, "cancelRetail", legacy.id, {}),
+        yes(buyer, "cancelRetail", legacy.id, {}),
+      ]);
+      assert.equal((await call(buyer, "retailPay", legacy.id, {})).s, 409);
+      assert.equal((await call(other, "retailPay", r.id, {})).s, 404);
+      env.local = false;
+      assert.equal((await call(buyer, "retailPay", r.id, {})).s, 404);
+      env.local = true;
+      const paid = await Promise.all([
+        yes(buyer, "retailPay", r.id, {}),
+        yes(buyer, "retailPay", r.id, {}),
+      ]);
+      assert.ok(
+        paid.every(
+          (x) =>
+            x.unit_price === 250 &&
+            x.name === "Canvas bag" &&
+            x.amount === 500 &&
+            x.expires_ms === null,
+        ),
+      );
+      assert.equal((await call(buyer, "cancelRetail", r.id, {})).s, 409);
+      await yes(ops, "ship", r.id, { tracking: "private-shipment" });
+      const line = (await yes(buyer, "retailOrders")).items.find(
+        (x: any) => x.id === r.id,
+      );
+      assert.equal(line.state, "shipped");
+      assert.equal(line.unit_price, 250);
+      assert.equal(line.cart_id, null);
+      assert.equal(
+        (await yes(buyer, "purchase", "", body, key)).name,
+        "Canvas bag",
+      );
+      const latest = await item(id);
+      assert.equal(latest.stock, 1);
+      assert.equal(latest.sold, 2);
+      assert.equal(latest.reserved, 0);
+      const history = await events(id);
+      assert.deepEqual(
+        history.map((r: any) => [r.kind, r.delta, r.balance]),
+        [
+          ["sale", 0, 1],
+          ["release", 1, 1],
+          ["reserve", -1, 0],
+          ["reserve", -2, 1],
+          ["adjust", 3, 3],
+          ["opening", 0, 0],
+        ],
+      );
+      assert.doesNotMatch(
+        JSON.stringify(history),
+        /test address|private-shipment|purchaser/,
+      );
+      await list(latest, true);
+    },
+  );
+  await t.test(
+    "stock adjustments leave room for all cancellations and full refunds until shipment",
+    async () => {
+      const id = "full-shelf",
+        max = 1_000_000;
+      await yes(ops, "saveGood", id, create(max));
+      const paid = async () => {
+        const row = await yes(buyer, "purchase", "", order(id));
+        await yes(buyer, "retailPay", row.id, {});
+        return row.id as string;
+      };
+      const refund = async (retail_id: string, amount_minor: number) => {
+        const ticket = await yes(buyer, "createTicket", "", {
+          category: "order",
+          retail_id,
+          body: "Refund requested",
+          request_id: uuid(),
+        });
+        await yes(support, "claimTicket", ticket.id, {});
+        const request = await yes(support, "requestRefund", ticket.id, {
+          amount_minor,
+          reason: "Return request",
+          request_id: uuid(),
+        });
+        await yes(admin, "reviewRefund", request.id, {
+          decision: "approved",
+          note: "Return confirmed",
+        });
+      };
+      const cannotAdd = async () => {
+        const before = await item(id);
+        const r = await call(ops, "adjustStock", id, adjust(before.version, 1));
+        assert.equal(r.s, 409);
+        assert.equal(r.v.error.code, "STOCK_RANGE");
+        assert.deepEqual(await item(id), before);
+      };
+      const unshipped = await paid();
+      assert.equal((await item(id)).stock, max - 1);
+      await cannotAdd();
+      await refund(unshipped, 100);
+      const hold = await yes(buyer, "purchase", "", order(id, 2));
+      await cannotAdd();
+      await yes(buyer, "cancelRetail", hold.id, {});
+      await refund(unshipped, 150);
+      assert.equal((await item(id)).stock, max);
+      assert.deepEqual(
+        (await events(id)).map((r: any) => r.kind),
+        ["release", "release", "reserve", "sale", "reserve", "opening"],
+      );
+      const shipped = await paid();
+      await yes(ops, "ship", shipped, { tracking: "DEMO-REFUND-01" });
+      await yes(ops, "adjustStock", id, adjust((await item(id)).version, 1));
+      await refund(shipped, 250);
+      assert.equal((await item(id)).stock, max);
+      assert.equal((await events(id))[0].kind, "adjust");
+    },
+  );
+  await t.test(
+    "expired reservations release at exactly fifteen minutes, with or without a worker",
+    async () => {
+      const id = "canvas-bag";
+      const a = await yes(buyer, "purchase", "", order(id));
+      now += 899999;
+      await worker.tick();
+      assert.equal((await item(id)).stock, 0);
+      now++;
+      assert.equal((await call(buyer, "retailPay", a.id, {})).s, 409);
+      assert.equal((await item(id)).stock, 1);
+      await yes(buyer, "purchase", "", order(id));
+      now += 900000;
+      await worker.tick();
+      await worker.tick();
+      assert.equal((await item(id)).stock, 1);
+      assert.equal(
+        (await events(id)).filter((r: any) => r.reason === "expired").length,
+        2,
+      );
+    },
+  );
+  await t.test(
+    "wish shares exactly match the target and already-funded wishes stay available to care staff",
+    async () => {
+      const id = "pip-blanket";
+      assert.equal(
+        (await call(ops, "saveGood", "expensive", wish("pip", 10000, 1000000)))
+          .s,
+        422,
+      );
+      const initial = await yes(ops, "saveGood", id, wish("pip", 4));
+      assert.equal(initial.target, 80);
+      assert.equal(
+        (await call(ops, "adjustStock", id, adjust(initial.version, 1))).s,
+        409,
+      );
+      const updated = await yes(ops, "saveGood", id, edit(initial, 25));
+      assert.equal(updated.target, 100);
+      const r = await yes(buyer, "purchase", "", {
+        good: id,
+        quantity: 2,
+        expected_price: 25,
+      });
+      assert.equal(
+        (await call(ops, "saveGood", id, edit(await item(id), 100))).s,
+        409,
+      );
+      await list(await item(id), false);
+      assert.equal((await yes("", "wishlist", "pip")).items.length, 0);
+      await yes(buyer, "retailPay", r.id, {});
+      await list(await item(id), true);
+      const half = await item(id);
+      assert.equal(half.funded, 50);
+      assert.equal((await call(ops, "saveGood", id, edit(half, 30))).s, 409);
+      const left = await Promise.all([
+        call(other, "purchase", "", { good: id, quantity: 2 }),
+        call(other, "purchase", "", { good: id, quantity: 2 }),
+      ]);
+      assert.deepEqual(left.map((x) => x.s).sort(), [200, 409]);
+      const second = left.find((x) => x.s === 200)!.v.id;
+      await Promise.all([
+        yes(other, "retailPay", second, {}),
+        yes(other, "retailPay", second, {}),
+      ]);
+      const done = await item(id);
+      assert.equal(done.state, "funded");
+      assert.equal(done.stock, 0);
+      assert.equal(done.funded, done.target);
+      assert.equal(
+        (
+          await call(admin, "setGoodListing", id, {
+            version: done.version,
+            listed: false,
+            request_id: uuid(),
+          })
+        ).s,
+        409,
+      );
+      await yes(ops, "fulfilWish", id, { state: "ordered" });
+      const waiting = await yes(ops, "saveGood", "partial", wish("pip", 5));
+      const open = await yes(other, "purchase", "", {
+        good: waiting.id,
+        quantity: 1,
+      });
+      await yes(ops, "departResident", "pip", {
+        reason: "retired",
+        tribute: "谢谢你。",
+        confirm_name: "Pip",
+      });
+      assert.equal((await item(id)).state, "ordered");
+      const closed = await item(waiting.id);
+      assert.equal(closed.state, "closed");
+      assert.equal(closed.stock, 5);
+      assert.equal((await call(other, "retailPay", open.id, {})).s, 409);
+      assert.equal(
+        (await call(ops, "saveGood", "late-wish", wish("pip", 1))).s,
+        409,
+      );
+      assert.equal((await events(waiting.id))[0].reason, "resident-departed");
+    },
+  );
+  await t.test(
+    "signed stock pagination scopes rows to item and session, then deletion releases once",
+    async () => {
+      const id = "canvas-bag";
+      for (let i = 0; i < 22; i++) {
+        const held = await yes(buyer, "purchase", "", order(id));
+        await yes(buyer, "cancelRetail", held.id, {});
+      }
+      const first = await yes(ops, "stockHistory", id);
+      assert.equal(first.items.length, 50);
+      assert.ok(first.next_cursor);
+      const query = "?cursor=" + first.next_cursor;
+      assert.equal(
+        (await call(finance, "stockHistory", id, undefined, uuid(), query)).s,
+        422,
+      );
+      assert.equal(
+        (await call(ops, "stockHistory", "partial", undefined, uuid(), query))
+          .s,
+        422,
+      );
+      const second = await yes(
+        ops,
+        "stockHistory",
+        id,
+        undefined,
+        uuid(),
+        query,
+      );
+      assert.equal(second.next_cursor, null);
+      const all = [...first.items, ...second.items];
+      assert.equal(new Set(all.map((x) => x.id)).size, 54);
+      assert.equal(
+        all.reduce((n, r) => n + r.delta, 0),
+        1,
+      );
+      await yes(buyer, "purchase", "", order(id));
+      await yes(buyer, "deletion", "", { password });
+      assert.equal((await item(id)).stock, 1);
+      assert.equal((await events(id))[0].reason, "account-deletion");
+    },
+  );
+});

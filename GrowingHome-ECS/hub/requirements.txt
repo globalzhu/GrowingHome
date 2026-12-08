@@ -1,0 +1,9 @@
+starlette>=0.37
+uvicorn[standard]>=0.29
+pyyaml>=6.0
+paho-mqtt>=2.0
+numpy>=1.26
+opencv-python-headless>=4.9
+tinytuya>=1.21.2     # 支持关闭投喂指令的发送重试
+httpx>=0.27          # Starlette TestClient
+pytest>=8             # 只在跑测试时需要

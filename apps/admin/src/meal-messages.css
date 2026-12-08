@@ -1,0 +1,61 @@
+.meal-messages .message-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 350px), 1fr));
+  gap: 16px;
+  align-items: start;
+}
+.meal-messages .message-list:empty {
+  display: none;
+}
+.meal-messages blockquote {
+  background: #f2f6ef;
+  margin: 6px 0;
+  border-radius: 5px 16px 16px;
+  padding: 16px;
+  font-size: 17px;
+  line-height: 1.6;
+  color: #183f32;
+}
+.meal-messages .review-actions {
+  display: grid;
+  grid-template-columns: 2fr 3fr;
+  gap: 12px;
+}
+.meal-messages .segmented button {
+  padding: 9px 6px;
+  font-variant-numeric: tabular-nums;
+}
+.meal-messages .segmented span {
+  display: inline-block;
+  margin-left: 5px;
+  font-size: 13px;
+}
+.meal-shortcut {
+  padding: 15px 18px;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  background: #e4efe1;
+  color: #234d3a;
+  border-radius: 16px;
+  margin-bottom: 16px;
+}
+.meal-shortcut span {
+  font-size: 14px;
+  flex: 1 1 170px;
+  line-height: 1.6;
+}
+.meal-shortcut button {
+  min-height: 44px;
+}
+@media (max-width: 390px) {
+  .meal-messages .segmented {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 0.75fr);
+  }
+  .meal-messages .segmented button {
+    padding-inline: 2px;
+  }
+}

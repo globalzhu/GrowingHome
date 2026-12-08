@@ -1,0 +1,44 @@
+name: GrowingHome checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  cloud-and-web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '24', cache: npm}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: npm ci
+      - run: python -m venv .tools/py312 && .tools/py312/bin/pip install -r infra/local-python.lock
+      - run: ./infra/checks/verify
+      - run: npx playwright-core install --with-deps chromium
+      - run: npm run test:passkey
+      - run: npm run test:care-journal
+      - run: npm run test:certificate
+      - run: npm run test:community
+      - run: npm run test:farming
+      - run: npm run test:feeding
+      - run: npm run test:lineage
+      - run: npm run test:protection
+      - run: npm run test:desktop
+      - run: npm run test:equipment
+      - run: npm run test:aquatic
+      - run: npm run test:aquatic-care
+  ios:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '24', cache: npm}
+      - run: npm ci
+      - run: ./infra/checks/native-companion-meals
+      - run: ./infra/checks/native-aquatic-companion
+      - run: ./infra/checks/native-onboarding
+      - run: ./infra/checks/native-offline
+      - run: ./infra/checks/native-voice
+      - run: ./infra/checks/native-growth
+      - run: plutil -lint apps/ios/GrowingHome/*.lproj/*.strings
+      - run: xcodebuild -project apps/ios/GrowingHome.xcodeproj -scheme GrowingHome -sdk iphonesimulator -configuration Debug CODE_SIGNING_ALLOWED=NO build

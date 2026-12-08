@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [[ -f "${GH_DATA:-.local}/ecs-authority" ]]; then
+  echo "GrowingHome 已迁移至 https://petgrowing.com/staff/#equipment 。此目录仅供离线恢复。" >&2
+  exit 1
+fi
+bundled="$HOME/.cache/codex-runtimes/codex-primary-runtime/dependencies"
+if [[ -x "$bundled/node/bin/node" ]]; then export PATH="$bundled/node/bin:$PATH"; fi
+node -e 'if (!require("node:crypto").argon2) throw Error("Node.js 24.7+ required")'
+if [[ ! -x node_modules/.bin/tsx ]]; then
+  if command -v npm >/dev/null; then npm ci; else
+    mkdir -p .tools/npm
+    curl -fsSL https://registry.npmjs.org/npm/-/npm-11.6.2.tgz | tar -xz -C .tools/npm --strip-components=1
+    node .tools/npm/bin/npm-cli.js ci
+  fi
+fi
+if [[ ! -x .tools/py312/bin/pytest ]]; then
+  py="${GH_PYTHON_BOOTSTRAP:-python3.12}"
+  if [[ -x "$bundled/python/bin/python3.12" ]]; then py="$bundled/python/bin/python3.12"; fi
+  "$py" -m venv .tools/py312
+fi
+if ! .tools/py312/bin/python -c "import pytest, pocketsphinx, aiortc" >/dev/null 2>&1; then
+  .tools/py312/bin/pip install -r infra/local-python.lock
+fi
+export GH_PYTHON="${GH_PYTHON:-.tools/py312/bin/python}" NEXT_TELEMETRY_DISABLED=1
+node_modules/.bin/tsx packages/contracts/generate.ts
+node_modules/.bin/vite build apps/admin --base=/staff/
+node --import tsx services/api/main.ts & api=$!
+node_modules/.bin/next dev apps/site --webpack --hostname 127.0.0.1 -p "${SITE_PORT:-3000}" & site=$!
+trap 'kill "$api" "$site" 2>/dev/null || true' EXIT
+trap 'exit 0' INT TERM
+echo "API and staff desk: http://127.0.0.1:${PORT:-4100}/staff/ · Website: http://127.0.0.1:${SITE_PORT:-3000}"
+while kill -0 "$api" && kill -0 "$site"; do sleep 2; done
+exit 1

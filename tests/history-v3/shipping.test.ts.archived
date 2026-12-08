@@ -1,0 +1,470 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { PGlite } from "@electric-sql/pglite";
+import { operations } from "../packages/contracts/operations";
+import { DAY, nonce, one, sha } from "../services/api/base";
+import { database, type Row } from "../services/api/db";
+import { server } from "../services/api/server";
+import { hash } from "../services/api/password";
+import { expireAccounts } from "../services/api/auth";
+
+const start = Date.parse("2026-12-08T13:00:00Z");
+const label = {
+  recipient: "Private recipient",
+  delivery: "Test-only delivery label",
+};
+const parcel = { carrier: "Mock Parcel", tracking: "SIM-LOCAL_128" };
+const password = "Shipping-demo-12";
+const redacted =
+  /Private recipient|Test-only delivery|customer-id|buyer@example|account_name/;
+async function setup(t: test.TestContext) {
+  const db = await database(),
+    clock = { now: start };
+  const staffKeys = {
+    operations: nonce(),
+    finance: nonce(),
+    support: nonce(),
+    admin: nonce(),
+    keeper: nonce(),
+  };
+  const env = {
+    local: true,
+    mail: async () => {},
+    staffKeys,
+    now: () => clock.now,
+    secret: nonce(),
+    mediaBase: "",
+  };
+  const app = await server(db, env, ".local/media");
+  await app.listen(0, "127.0.0.1");
+  const url = await app.getUrl();
+  t.after(async () => {
+    await app.close();
+    await db.close();
+  });
+  const headers: Record<string, Record<string, string>> = {};
+  await db.tx(async (sql) => {
+    for (const id of ["customer-id", "other"]) {
+      await sql(
+        "insert into users(id,nickname,email,guest,adult,created_ms) values($1,'account_name',$2,false,true,$3)",
+        [
+          id,
+          id === "customer-id" ? "buyer@example.test" : "other@example.test",
+          start,
+        ],
+      );
+      await sql(
+        "insert into sessions(id,user_id,access_hash,refresh_hash,access_until,refresh_until) values($1,$1,$2,$2,$3,$3)",
+        [id, sha(id), start + 20 * DAY],
+      );
+      headers[id === "customer-id" ? "buyer" : "other"] = {
+        authorization: "Bearer " + id,
+      };
+    }
+    await sql(
+      "insert into goods(id,kind,name,stock,state,price) values('tote','physical','Canvas bag',20,'open',750)",
+    );
+  });
+  async function api(
+    role: string,
+    op: keyof typeof operations,
+    id = "",
+    body?: Row,
+    expected = 200,
+    query = "",
+  ) {
+    const r = operations[op],
+      res = await fetch(
+        url + r.path.replace("{id}", encodeURIComponent(id)) + query,
+        {
+          method: r.method,
+          headers: {
+            "content-type": "application/json",
+            "idempotency-key": nonce(),
+            ...headers[role],
+          },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        },
+      );
+    const result = await res.json();
+    assert.equal(res.status, expected, op + " " + JSON.stringify(result.error));
+    if (op === "staffLogin")
+      headers[role] = {
+        cookie: res.headers.get("set-cookie")!.split(";")[0],
+        "x-csrf-token": result.csrf,
+      };
+    if (
+      res.ok &&
+      ["shippingAddress", "shippingDesk", "shipment", "stockDesk"].includes(op)
+    )
+      assert.match(res.headers.get("cache-control") ?? "", /no-store/);
+    return result;
+  }
+  for (const [role, pass] of Object.entries(staffKeys))
+    await api(role, "staffLogin", "", { role, password: pass });
+  headers.unsafe = { cookie: headers.operations.cookie };
+  const address = (await api("buyer", "address", "", label)).id;
+  const pending = async () =>
+    (
+      await api("buyer", "purchase", "", {
+        good: "park-postcards",
+        quantity: 1,
+        address,
+      })
+    ).id as string;
+  const paid = async () => {
+    const id = await pending();
+    await api("buyer", "retailPay", id, {});
+    return id;
+  };
+  const desk = (query = "", role = "operations", expected = 200) =>
+    api(role, "shippingDesk", "", undefined, expected, query);
+  const ship = (id: string, expected = 200, body: Row = parcel) =>
+    api("operations", "ship", id, body, expected);
+  const deliver = (id: string, expected = 200) =>
+    api("operations", "deliver", id, {}, expected);
+  return {
+    db,
+    api,
+    clock,
+    staffKeys,
+    address,
+    pending,
+    paid,
+    desk,
+    ship,
+    deliver,
+  };
+}
+
+test("only a paid physical line exposes its owner's label to operations, with no personal details in queues, finance or audit", async (t) => {
+  const { db, api, desk, pending, ship, deliver, address } = await setup(t);
+  const id = await pending();
+  assert.equal((await desk()).items.length, 0);
+  await api("operations", "shippingAddress", id, undefined, 404);
+  await ship(id, 409);
+  await deliver(id, 409);
+  const wish = await api("buyer", "purchase", "", {
+    good: "pond-hide",
+    quantity: 1,
+  });
+  await api("buyer", "retailPay", wish.id, {});
+  await api("operations", "shippingAddress", wish.id, undefined, 404);
+  await api("buyer", "shipment", wish.id, undefined, 404);
+  await ship(wish.id, 404);
+  await deliver(wish.id, 404);
+  await api("buyer", "retailPay", id, {});
+  for (const role of ["finance", "support", "keeper"]) {
+    await desk("", role, 403);
+    await api(role, "shippingAddress", id, undefined, 403);
+    await api(role, "ship", id, parcel, 403);
+    await api(role, "deliver", id, {}, 403);
+  }
+  await api("buyer", "shippingAddress", id, undefined, 401);
+  await api("other", "shipment", id, undefined, 404);
+  await api("unsafe", "ship", id, parcel, 403);
+  const q = await desk();
+  assert.deepEqual(q.totals, { paid: 1, shipped: 0, delivered: 0 });
+  assert.equal(q.items[0].can_ship, true);
+  assert.doesNotMatch(JSON.stringify(q), redacted);
+  assert.ok(!JSON.stringify(q).includes(address));
+  assert.deepEqual(await api("operations", "shippingAddress", id), {
+    id,
+    ...label,
+  });
+  assert.deepEqual(await api("admin", "shippingAddress", id), { id, ...label });
+  const other = (
+    await api("other", "address", "", {
+      recipient: "Other recipient",
+      delivery: "Other delivery",
+    })
+  ).id;
+  await db.tx((sql) =>
+    sql("update retail set address=$1 where id=$2", [other, id]),
+  );
+  assert.equal((await desk()).items[0].can_ship, false);
+  await api("operations", "shippingAddress", id, undefined, 404);
+  await ship(id, 409);
+  await db.tx((sql) =>
+    sql("update retail set address=$1 where id=$2", [address, id]),
+  );
+  for (const invalid of [
+    { tracking: "" },
+    { tracking: "https://example.test/abc" },
+    { tracking: "a".repeat(101) },
+    { ...parcel, carrier: "<script>" },
+    { ...parcel, recipient: "invalid" },
+  ])
+    await ship(id, 422, invalid);
+  await ship(id);
+  await api("operations", "shippingAddress", id, undefined, 404);
+  const finance = await api("finance", "stockDesk");
+  assert.ok(finance.items.every((r: Row) => r.tracking === null));
+  assert.doesNotMatch(JSON.stringify(finance), redacted);
+  assert.ok(!JSON.stringify(finance).includes(parcel.tracking));
+  const logs = await db.tx((sql) =>
+    sql(
+      "select action,actor,target,detail from audit where action in ('shippingAddress','shippingDesk','ship','deliver')",
+    ),
+  );
+  assert.equal(
+    logs.filter((e) => e.action === "shippingAddress" && e.target === id)
+      .length,
+    2,
+  );
+  assert.ok(logs.some((e) => e.action === "ship" && e.target === id));
+  assert.doesNotMatch(JSON.stringify(logs), redacted);
+  assert.ok(
+    !JSON.stringify(logs).includes(parcel.tracking) &&
+      !JSON.stringify(logs).includes(parcel.carrier),
+  );
+});
+
+test("cart lines ship and arrive independently with stable event dates, legacy requests, one notification per transition and no inventory change", async (t) => {
+  const { db, api, address, clock, desk, ship, deliver } = await setup(t);
+  const cart = await api("buyer", "cartCheckout", "", {
+    address,
+    items: [
+      { good: "park-postcards", expected_price: 400, quantity: 2 },
+      { good: "tote", expected_price: 750, quantity: 1 },
+    ],
+  });
+  await api("buyer", "cartPay", cart.id, {});
+  const [a, b] = cart.items;
+  const sold = async () =>
+    (await api("operations", "catalogueDesk")).items.find(
+      (r: Row) => r.id === a.good,
+    ).sold;
+  assert.equal(await sold(), 2);
+  assert.ok((await desk()).items.every((r: Row) => r.cart_id === cart.id));
+  assert.deepEqual(await api("buyer", "shipment", a.id), {
+    id: a.id,
+    state: "paid",
+    tracking: null,
+    carrier: null,
+    shipped_ms: null,
+    delivered_ms: null,
+  });
+  clock.now += 4500;
+  const shipped = clock.now;
+  await Promise.all([
+    ship(a.id),
+    ship(a.id),
+    api("admin", "ship", a.id, parcel),
+  ]);
+  assert.equal(
+    (await ship(a.id, 409, { ...parcel, tracking: "DIFFERENT" })).error.code,
+    "SHIPMENT_CONFLICT",
+  );
+  await ship(a.id, 409, { ...parcel, carrier: "Another carrier" });
+  assert.deepEqual(
+    (await desk()).items.map((r: Row) => r.id),
+    [b.id],
+  );
+  assert.equal((await desk("?state=shipped")).items[0].shipped_ms, shipped);
+  clock.now--;
+  assert.equal((await deliver(a.id, 409)).error.code, "INVALID_SHIPMENT_TIME");
+  clock.now = shipped + 9000;
+  const delivered = clock.now;
+  await Promise.all([deliver(a.id), deliver(a.id)]);
+  clock.now += 1500;
+  await ship(a.id);
+  await deliver(a.id);
+  await ship(b.id, 200, { tracking: "LEGACY-SIM" });
+  assert.deepEqual(await api("buyer", "shipment", a.id), {
+    id: a.id,
+    state: "delivered",
+    ...parcel,
+    shipped_ms: shipped,
+    delivered_ms: delivered,
+  });
+  const legacy = await api("buyer", "shipment", b.id);
+  assert.equal(legacy.carrier, null);
+  assert.equal(legacy.tracking, "LEGACY-SIM");
+  assert.equal(legacy.shipped_ms, clock.now);
+  const group = await api("buyer", "cartOrder", cart.id);
+  assert.equal(group.state, "paid");
+  assert.deepEqual(
+    group.items.map((r: Row) => r.state),
+    ["delivered", "shipped"],
+  );
+  assert.equal(
+    (await api("buyer", "cartOrders")).items[0].items[0].state,
+    "delivered",
+  );
+  assert.equal(
+    (await api("buyer", "retailOrders")).items.find((r: Row) => r.id === a.id)
+      .state,
+    "delivered",
+  );
+  assert.deepEqual((await desk("?state=all")).totals, {
+    paid: 0,
+    shipped: 1,
+    delivered: 1,
+  });
+  assert.equal(await sold(), 2);
+  await db.tx(async (sql) => {
+    assert.deepEqual(
+      await sql("select kind from notices where ref=$1 order by ts", [a.id]),
+      [{ kind: "shop.shipped" }, { kind: "shop.delivered" }],
+    );
+    assert.equal(
+      (await one(sql, "select stock from goods where id=$1", [a.good])).stock,
+      13,
+    );
+    assert.equal(
+      (await sql("select 1 from stock_events where order_id=$1", [a.id]))
+        .length,
+      2,
+    );
+    assert.equal(
+      (await sql("select 1 from cart_payments where cart_id=$1", [cart.id]))
+        .length,
+      1,
+    );
+  });
+});
+
+test("shipping queue paginates equal timestamps with a state- and staff-bound cursor and no duplicate rows", async (t) => {
+  const { db, desk, address } = await setup(t);
+  await db.tx((sql) =>
+    sql(
+      "insert into retail(id,owner_id,good,qty,amount,idem,address,state,ts) select 'sample-'||i,'customer-id','park-postcards',1,400,'sample-'||i,$1,'paid',$2 from generate_series(1,33) i",
+      [address, start],
+    ),
+  );
+  const first = await desk();
+  assert.equal(first.items.length, 30);
+  assert.equal(first.totals.paid, 33);
+  assert.ok(first.next_cursor);
+  const tail = "?cursor=" + encodeURIComponent(first.next_cursor);
+  const second = await desk(tail);
+  assert.equal(second.next_cursor, null);
+  assert.equal(second.items.length, 3);
+  assert.equal(
+    new Set([...first.items, ...second.items].map((r) => r.id)).size,
+    33,
+  );
+  await desk(tail + "&state=all", "operations", 422);
+  await desk(tail, "admin", 422);
+  await desk(tail + "untrusted", "operations", 422);
+  await desk("?state=cancelled", "operations", 422);
+  await desk("?state=shipped&state=delivered", "operations", 422);
+});
+
+test("deletion cooling blocks new dispatch and label reads, undo restores access, final erasure removes parcel identifiers", async (t) => {
+  const { db, clock, api, staffKeys, desk, paid, ship, deliver } =
+    await setup(t);
+  const digest = await hash(password);
+  await db.tx((sql) =>
+    sql("update users set password_hash=$1 where id='customer-id'", [digest]),
+  );
+  const sent = await paid(),
+    waiting = await paid();
+  await ship(sent);
+  await api("buyer", "deletion", "", { password });
+  await api("operations", "shippingAddress", waiting, undefined, 404);
+  await ship(waiting, 409);
+  assert.ok(
+    (await desk("?state=all")).items.every(
+      (r: Row) => !r.can_ship && !r.tracking && !r.carrier,
+    ),
+  );
+  assert.equal((await api("buyer", "shipment", sent)).tracking, null);
+  await api("buyer", "undoDeletion", "", {});
+  assert.deepEqual(await api("operations", "shippingAddress", waiting), {
+    id: waiting,
+    ...label,
+  });
+  assert.equal(
+    (await api("buyer", "shipment", sent)).tracking,
+    parcel.tracking,
+  );
+  await api("buyer", "deletion", "", { password });
+  clock.now += 14 * DAY;
+  await db.tx((sql) => expireAccounts(sql, clock.now, "customer-id"));
+  await api("operations", "staffLogin", "", {
+    role: "operations",
+    password: staffKeys.operations,
+  });
+  await api("buyer", "shipment", sent, undefined, 401);
+  await api("operations", "shippingAddress", waiting, undefined, 404);
+  assert.deepEqual((await desk()).items, []);
+  assert.deepEqual(
+    await db.tx((sql) =>
+      sql("select state,amount,refunded_minor from retail where id=$1", [
+        waiting,
+      ]),
+    ),
+    [{ state: "refunded", amount: 400, refunded_minor: 400 }],
+  );
+  await ship(waiting, 409);
+  await deliver(sent);
+  await db.tx(async (sql) => {
+    assert.deepEqual(
+      await sql("select 1 from addresses where owner_id='customer-id'"),
+      [],
+    );
+    assert.deepEqual(
+      await sql(
+        "select 1 from retail where owner_id='customer-id' and (tracking is not null or address is not null)",
+      ),
+      [],
+    );
+    assert.deepEqual(
+      await one(
+        sql,
+        "select carrier,shipped_ms::float8,delivered_ms::float8 from shipments where order_id=$1",
+        [sent],
+      ),
+      { carrier: null, shipped_ms: start, delivered_ms: clock.now },
+    );
+    assert.deepEqual(
+      await sql("select 1 from notices where user_id='customer-id'"),
+      [],
+    );
+  });
+});
+
+test("shipping migration is restartable and never invents a date or carrier for legacy dispatches", async (t) => {
+  const db = new PGlite();
+  t.after(() => db.close());
+  const migrate = async (name: string) =>
+    db.exec(
+      await readFile(
+        new URL("../services/api/migrations/" + name + ".sql", import.meta.url),
+        "utf8",
+      ),
+    );
+  await migrate("001_core");
+  await migrate("004_market");
+  await db.exec(`insert into users(id,nickname,guest,created_ms) values ('member','m',false,1),('gone','Anonymous',true,1);
+    insert into goods values('bag','physical',null,'Bag',250,1,0,0,'open');
+    insert into retail values('old','member','bag',1,250,'old',null,'shipped',100,'OLD-TRACK'),
+    ('anonymous','gone','bag',1,250,'gone',null,'shipped',100,'PRIVATE-TRACK')`);
+  await migrate("050_catalogue");
+  await migrate("052_shipping");
+  await migrate("052_shipping");
+  const rows = (
+    await db.query(
+      "select r.id,r.tracking,s.carrier,s.shipped_ms,s.delivered_ms from retail r join shipments s on r.id=s.order_id order by r.id",
+    )
+  ).rows;
+  assert.deepEqual(rows, [
+    {
+      id: "anonymous",
+      tracking: null,
+      carrier: null,
+      shipped_ms: null,
+      delivered_ms: null,
+    },
+    {
+      id: "old",
+      tracking: "OLD-TRACK",
+      carrier: null,
+      shipped_ms: null,
+      delivered_ms: null,
+    },
+  ]);
+});

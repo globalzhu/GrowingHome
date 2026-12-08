@@ -1,0 +1,443 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { operations } from "../packages/contracts/operations";
+import { DAY, day, nonce, sha, uuid } from "../services/api/base";
+import { database, type Row } from "../services/api/db";
+import { server } from "../services/api/server";
+import { Worker } from "../services/worker/worker";
+
+const start = Date.parse("2027-01-02T06:00:00Z"),
+  service = start + 3 * DAY;
+async function fixture(t: test.TestContext) {
+  let now = start;
+  const db = await database(),
+    password = nonce(),
+    delivered: Row[] = [];
+  const env = {
+    local: true,
+    now: () => now,
+    staffKeys: { admin: password },
+    secret: nonce(),
+    mediaBase: "",
+    mail: async () => {},
+    evidence: async () => "proof.mp4",
+  };
+  const app = await server(db, env, ".local/media");
+  await app.listen(0, "127.0.0.1");
+  t.after(async () => {
+    await app.close();
+    await db.close();
+  });
+  const worker = new Worker(
+    db,
+    env,
+    async (job, p, s) => {
+      if (p.id === "pip") delivered.push({ slot: s.id, grams: s.grams });
+      return { status: "served", units: 1, grams: s.grams };
+    },
+    async () => ({ kind: "video", media: { portrait: "test.mp4" } }),
+  );
+  await db.tx(async (sql) => {
+    for (const who of ["buyer", "friend"]) {
+      await sql(
+        "insert into users(id,nickname,adult,guest,created_ms) values($1,$1,true,false,$2)",
+        [who, now],
+      );
+      await sql(
+        "insert into sessions(id,user_id,access_hash,refresh_hash,access_until,refresh_until) values($1,$1,$2,$3,$4,$4)",
+        [who, sha(who), sha(nonce()), now + 20 * DAY],
+      );
+    }
+  });
+  let staff: Record<string, string> = {};
+  async function api(
+    op: keyof typeof operations,
+    id = "",
+    body?: Row,
+    role = "buyer",
+    status = 200,
+    key = uuid(),
+    date?: string,
+  ) {
+    const spec = operations[op],
+      r = await fetch(
+        (await app.getUrl()) +
+          spec.path.replace("{id}", id) +
+          (date ? "?date=" + date : ""),
+        {
+          method: spec.method,
+          headers: {
+            "content-type": "application/json",
+            "idempotency-key": key,
+            ...(role === "admin" ? staff : { authorization: "Bearer " + role }),
+          },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        },
+      );
+    const data = await r.json();
+    assert.equal(
+      r.status,
+      status,
+      op + " " + id + " " + JSON.stringify(data.error),
+    );
+    if (op === "staffLogin")
+      staff = {
+        cookie: r.headers.get("set-cookie")!.split(";")[0],
+        "x-csrf-token": data.csrf,
+      };
+    return data;
+  }
+  const login = () =>
+    api("staffLogin", "", { role: "admin", password }, "admin");
+  const edit = (id: string, price: number, version = 0, listed = true) =>
+    api(
+      "saveFeedProduct",
+      id,
+      {
+        name: id + " v" + version,
+        price,
+        listed,
+        version,
+        kind: id === "bowl" ? "meal" : "snack",
+        species: "dog",
+        request_id: uuid(),
+      },
+      "admin",
+    );
+  const grant = (id: string, allowed: boolean, version: number) =>
+    api(
+      "authorizeFeedProduct",
+      "pip",
+      { request_id: uuid(), product_id: id, allowed, version },
+      "admin",
+    );
+  await login();
+  for (const [id, price] of [
+    ["bowl", 175],
+    ["red", 75],
+    ["blue", 85],
+  ] as const) {
+    await edit(id, price);
+    await grant(id, true, 0);
+  }
+  await api(
+    "saveMealTemplate",
+    "daily",
+    {
+      request_id: uuid(),
+      name: "Daily demo",
+      species: "dog",
+      meals: [
+        { time: "08:00", product_id: "bowl", grams: 11, capacity: 2 },
+        { time: "12:30", product_id: "bowl", grams: 11, capacity: 2 },
+        {
+          time: "18:00",
+          product_id: "bowl",
+          grams: 13,
+          capacity: 3,
+          preparation: "wet",
+        },
+      ],
+      snacks: [
+        { product_id: "red", grams: 3 },
+        { product_id: "blue", grams: 4 },
+      ],
+    },
+    "admin",
+  );
+  await api(
+    "bindMealTemplate",
+    "pip",
+    { request_id: uuid(), effective_day: day(service), template_id: "daily" },
+    "admin",
+  );
+  const offers = async () =>
+    (
+      await api(
+        "petProducts",
+        "pip",
+        undefined,
+        "buyer",
+        200,
+        uuid(),
+        day(service),
+      )
+    ).items as Row[];
+  const reserve = (id: string, role = "buyer") =>
+    api("createOrder", "", { slot_id: id }, role);
+  const pay = (id: string, role = "buyer") => api("pay", id, {}, role);
+  const tick = async (at: number) => {
+    now = at;
+    await worker.tick();
+  };
+  const enter = async () => {
+    await tick(service);
+    await login();
+  };
+  return {
+    api,
+    db,
+    tick,
+    enter,
+    edit,
+    grant,
+    offers,
+    reserve,
+    pay,
+    delivered,
+    login,
+  };
+}
+
+test("two snack products share one daily budget across holds, payment, fulfilment and veterinary withdrawal", async (t) => {
+  const { enter, api, grant, offers, reserve, pay, tick, delivered, db } =
+    await fixture(t);
+  await enter();
+  const products = await offers();
+  assert.equal(products.length, 5);
+  const [blue, red] = products.filter((s) => s.kind === "snack");
+  assert.equal(blue.product_id, "blue");
+  assert.deepEqual(
+    products.map((s) => s.grams),
+    [4, 3, 11, 11, 13],
+  );
+  assert.equal(
+    (await api("pets")).items.find((p: Row) => p.id === "pip").today_slots,
+    10,
+  );
+  const holds = await Promise.all([
+    reserve(red.id),
+    reserve(blue.id),
+    reserve(red.id, "friend"),
+  ]);
+  assert.equal(
+    (await api("createOrder", "", { slot_id: blue.id }, "buyer", 409)).error
+      .code,
+    "MEAL_SLOT_FULL",
+  );
+  assert.deepEqual(
+    (await offers()).slice(0, 2).map((s) => s.remaining),
+    [0, 0],
+  );
+  await api("cancel", holds[2].id, {}, "friend");
+  await pay(holds[0].id);
+  await pay(holds[1].id);
+  const held = await reserve(blue.id);
+  await grant("blue", false, 1);
+  assert.equal((await api("order", holds[1].id)).state, "refunded");
+  assert.equal((await api("order", held.id)).state, "cancelled");
+  assert.equal((await pay(held.id)).state, "refunded");
+  assert.equal((await offers()).find((s) => s.id === red.id)?.remaining, 2);
+  assert.ok(!(await offers()).some((s) => s.id === blue.id));
+  await tick(service + 3000);
+  await tick(service + 4000);
+  assert.deepEqual(delivered, [{ slot: red.id, grams: 3 }]);
+  assert.equal((await api("order", holds[0].id)).state, "served");
+  assert.equal(
+    (
+      await db.tx((sql) =>
+        sql("select sum(grams)::int n from hopper_dispenses where pet='pip'"),
+      )
+    )[0].n,
+    3,
+  );
+});
+
+test("immutable quotes, late same-day settlement, two shared feedings, and a scheduled manual dinner", async (t) => {
+  const { enter, api, db, tick, edit, offers, reserve, pay, delivered, login } =
+    await fixture(t);
+  await enter();
+  const [am, noon, pm] = (await offers()).filter((s) => s.kind === "meal");
+  assert.deepEqual(
+    [am, noon, pm].map((i) => i.preparation),
+    ["automatic", "automatic", "wet"],
+  );
+  const body = {
+      slot_id: am.id,
+      expected_price: 175,
+      expected_product: "bowl",
+    },
+    key = uuid();
+  const held = await api("createOrder", "", body, "buyer", 200, key);
+  assert.equal(held.hold_until, service + 300000);
+  await edit("bowl", 190, 1);
+  assert.equal(
+    (await api("createOrder", "", body, "buyer", 409)).error.code,
+    "PRICE_CHANGED",
+  );
+  assert.equal(
+    (await api("createOrder", "", body, "buyer", 200, key)).id,
+    held.id,
+  );
+  const paid = await pay(held.id);
+  assert.equal(paid.product_name, "bowl v0");
+  assert.equal(paid.amount_minor, 175);
+  const late = await reserve(am.id, "friend");
+  await tick(service + 300000);
+  const moved = await pay(late.id, "friend");
+  assert.equal(moved.slot, noon.id);
+  assert.equal(
+    (await api("order", late.id, undefined, "friend")).due_ms,
+    service + 6.5 * 3600000,
+  );
+  const another = await reserve(am.id, "friend");
+  await pay(another.id, "friend");
+  await pay((await reserve(noon.id)).id);
+  const manual = await reserve(pm.id);
+  await pay(manual.id);
+  await edit("bowl", 191, 2, false);
+  assert.ok(!(await offers()).find((s) => s.kind === "meal"));
+  await tick(service + 2 * 3600000);
+  await tick(service + 2 * 3600000 + 5000);
+  await tick(service + 6.5 * 3600000);
+  assert.deepEqual(delivered, [
+    { slot: am.id, grams: 11 },
+    { slot: noon.id, grams: 11 },
+  ]);
+  for (const [id, role] of [
+    [held.id, "buyer"],
+    [another.id, "friend"],
+    [late.id, "friend"],
+  ]) {
+    const result = await api("order", id, undefined, role);
+    assert.equal(result.state, "served");
+    assert.ok(result.receipt_id);
+  }
+  await tick(service + 11.5 * 3600000);
+  await login();
+  const job = (await api("jobs", "", undefined, "admin")).items.find(
+    (x: Row) => x.id === pm.id,
+  );
+  assert.equal(job.state, "manual");
+  assert.equal(job.grams, 13);
+  await api(
+    "manualFeed",
+    pm.id,
+    { verified: true, video_base64: "QUJD".repeat(16) },
+    "admin",
+  );
+  await tick(service + 12 * 3600000);
+  assert.equal((await api("order", manual.id)).state, "served");
+  assert.equal((await api("pet", "pip")).welfare.usage.meals, 3);
+  assert.equal(
+    (
+      await db.tx((sql) =>
+        sql("select sum(grams)::int n from hopper_dispenses where pet='pip'"),
+      )
+    )[0].n,
+    22,
+  );
+});
+
+test("an expired sponsor never rolls into a different portion or preparation, and a card skips unavailable meals", async (t) => {
+  const { enter, db, api, reserve, pay, tick, offers } = await fixture(t);
+  await enter();
+  const [, noon, pm] = (await offers()).filter((s) => s.kind === "meal");
+  const hold = await reserve(noon.id);
+  await tick(service + 300001);
+  const moved = await pay(hold.id);
+  assert.equal(moved.slot, "pip-" + day(service + DAY) + "-meal-0800");
+  assert.notEqual(moved.slot, pm.id);
+  await db.tx(async (sql) => {
+    await sql(
+      "insert into cards(id,owner_id,pet,state,next_ms) values('renew','buyer','pip','active',$1)",
+      [service],
+    );
+  });
+  await tick(service + 6.5 * 3600000);
+  const out = await db.tx((sql) =>
+    sql(
+      "select slot,state,feed_grams from orders where idem like 'card-renew-%'",
+    ),
+  );
+  assert.deepEqual(out, [{ slot: pm.id, state: "paid", feed_grams: 13 }]);
+});
+
+test("live feeding queue closes at ten and ignores future and manual jobs", async (t) => {
+  const { enter, db, offers, api } = await fixture(t);
+  await enter();
+  const snack = (await offers()).find((s) => s.kind === "snack")!;
+  await db.tx(async (sql) => {
+    for (let i = 0; i < 12; i++)
+      await sql(
+        "insert into jobs(id,pet,slot,state,due_ms,created_ms) values($1,'pip',$2,$3,$4,$5)",
+        [
+          "count-" + i,
+          snack.id,
+          i < 9
+            ? "queued"
+            : i === 9
+              ? "waiting_pet"
+              : i === 10
+                ? "scheduled"
+                : "manual",
+          service + 2000,
+          service,
+        ],
+      );
+  });
+  assert.equal((await offers()).find((s) => s.id === snack.id)?.remaining, 0);
+  assert.equal(
+    (await api("createOrder", "", { slot_id: snack.id }, "buyer", 409)).error
+      .code,
+    "MEAL_SLOT_FULL",
+  );
+  await db.tx((sql) =>
+    sql("update jobs set state='refunded' where id='count-0'"),
+  );
+  assert.equal((await offers()).find((s) => s.id === snack.id)?.remaining, 3);
+  const key = uuid();
+  const body = { slot_id: snack.id, timeout_action: "refund" };
+  const order = await api("createOrder", "", body, "buyer", 200, key);
+  assert.equal(
+    (await api("createOrder", "", body, "buyer", 200, key)).id,
+    order.id,
+  );
+  assert.equal(
+    (await api("createOrder", "", { slot_id: snack.id }, "buyer", 409, key))
+      .error.code,
+    "IDEMPOTENCY_CONFLICT",
+  );
+});
+
+test("manual service cannot revive orphaned, cancelled or mismatched snack tasks", async (t) => {
+  const { enter, db, api, offers, reserve, pay } = await fixture(t);
+  await enter();
+  const [snack, other] = (await offers()).filter((s) => s.kind === "snack");
+  const hold = await reserve(snack.id);
+  await pay(hold.id);
+  const [job] = await db.tx(async (sql) => {
+    await sql(
+      "insert into jobs(id,pet,slot,state,due_ms,created_ms) values('orphan','pip',$1,'manual',$2,$2)",
+      [snack.id, service],
+    );
+    return sql(
+      "update jobs set state='manual' where id in(select job from job_orders where order_id=$1) returning id",
+      [hold.id],
+    );
+  });
+  const active = async () =>
+    (await api("jobs", "", undefined, "admin")).items
+      .filter((j: Row) => j.state === "manual")
+      .map((j: Row) => j.id);
+  const proof = { verified: true, video_base64: "QUJD".repeat(16) };
+  assert.deepEqual(await active(), [job.id]);
+  await api("manualFeed", "orphan", proof, "admin", 404);
+  await db.tx((sql) =>
+    sql("update jobs set slot=$2 where id=$1", [job.id, other.id]),
+  );
+  assert.deepEqual(await active(), []);
+  await api("manualFeed", job.id, proof, "admin", 404);
+  await api("cancel", hold.id, {});
+  await db.tx((sql) =>
+    sql("update jobs set slot=$2,state='manual' where id=$1", [
+      job.id,
+      snack.id,
+    ]),
+  );
+  await api("manualFeed", job.id, proof, "admin", 404);
+  assert.deepEqual(
+    await db.tx((sql) => sql("select job from manual_proofs")),
+    [],
+  );
+});

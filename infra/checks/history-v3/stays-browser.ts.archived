@@ -1,0 +1,587 @@
+// Isolated Vite output, empty in-memory database and ephemeral loopback API.
+// Only the ephemeral API has its stay switch enabled. No live data or credentials.
+import assert from "node:assert/strict";
+import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { build } from "vite";
+import {
+  chromium,
+  type Browser,
+  type Page,
+  type Locator,
+} from "playwright-core";
+import { operations } from "../../packages/contracts/operations";
+import { DAY, day, nonce, sha, uuid } from "../../services/api/base";
+import { database } from "../../services/api/db";
+import { server } from "../../services/api/server";
+import { seed } from "../../services/api/welfare";
+import { carePhoto } from "../../tests/care-photo-fixture";
+
+const root = await mkdtemp(join(tmpdir(), "gh-stays-"));
+const work = process.cwd(),
+  shots = process.env.GH_STAYS_SHOTS;
+const staffKeys = {
+    operations: nonce(),
+    keeper: nonce(),
+    admin: nonce(),
+    vet: nonce(),
+    support: nonce(),
+  },
+  secret = nonce(),
+  token = nonce(),
+  stranger = nonce();
+const db = await database();
+let now = Date.parse("2027-02-12T10:30:00Z"),
+  app: Awaited<ReturnType<typeof server>> | undefined,
+  chrome: Browser | undefined;
+const address = "仅用于验收的家庭地址",
+  phone = "555-019-9901";
+const privateValues = [
+  address,
+  phone,
+  "POLICY-MOCK-A",
+  "POLICY-MOCK-L",
+  "family-stay@example.test",
+  "friend-stay@example.test",
+  token,
+  stranger,
+  carePhoto,
+];
+const errors: string[] = [];
+type Op = keyof typeof operations;
+try {
+  await build({
+    configFile: false,
+    root: resolve("apps/admin"),
+    base: "/staff/",
+    logLevel: "error",
+    build: { outDir: join(root, "apps/admin/dist") },
+  });
+  // The API resolves its staff static folder once at startup.
+  process.chdir(root);
+  try {
+    app = await server(
+      db,
+      {
+        now: () => now,
+        local: true,
+        secret,
+        staffKeys,
+        mediaBase: "",
+        mail: async () => {
+          throw Error("Unexpected outbound email");
+        },
+      },
+      root,
+    );
+  } finally {
+    process.chdir(work);
+  }
+  await app.listen(0, "127.0.0.1");
+  const host = await app.getUrl();
+  if (shots) await mkdir(shots, { recursive: true });
+  await db.tx(async (sql) => {
+    await seed(sql, now);
+    for (const [id, access, nickname] of [
+      ["family-stay", token, "松果家人"],
+      ["friend-stay", stranger, "云朵家人"],
+    ]) {
+      await sql(
+        "insert into users(id,nickname,email,adult,guest,created_ms) values($1,$2,$3,true,false,$4)",
+        [id, nickname, id + "@example.test", now - 95 * DAY],
+      );
+      await sql(
+        "insert into sessions(id,user_id,access_hash,refresh_hash,access_until,refresh_until) values($1,$1,$2,$3,$4,$4)",
+        [id, sha(access), sha(nonce()), now + 40 * DAY],
+      );
+      await sql(
+        "insert into adoptions(user_id,pet,active,certificate,started) values($1,'pip',true,$2,$3)",
+        [id, "stay-" + id, now - 70 * DAY],
+      );
+      await sql(
+        "insert into bond_events values($1,'pip','pat','prior',100,$2,$3)",
+        [id, day(now), now],
+      );
+    }
+  });
+  const path = (op: Op, id = "") =>
+    operations[op].path.replace("{id}", encodeURIComponent(id));
+  async function member(
+    op: Op,
+    id = "",
+    body?: object,
+    bearer = token,
+    expected = 200,
+  ) {
+    const response = await fetch(host + path(op, id), {
+      method: operations[op].method,
+      headers: {
+        authorization: "Bearer " + bearer,
+        "idempotency-key": uuid(),
+        "content-type": "application/json",
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const data = await response.json();
+    assert.equal(
+      response.status,
+      expected,
+      op + " " + JSON.stringify(data.error),
+    );
+    return data;
+  }
+  const browser = (chrome = await chromium.launch({
+    headless: true,
+    ...(process.platform === "darwin" ? { channel: "chrome" } : {}),
+  }));
+  const button = (scope: Page | Locator, name: string) =>
+    scope.getByRole("button", { name, exact: true });
+  const secretFree = (data: unknown) => {
+    const encoded = JSON.stringify(data);
+    for (const value of privateValues)
+      assert.ok(!encoded.includes(value), "Unexpected private data");
+  };
+  const csrf = new Map<Page, string>();
+  async function act(
+    page: Page,
+    op: Op,
+    trigger: Locator,
+    id = "",
+    expected = 200,
+  ) {
+    const [response] = await Promise.all([
+      page.waitForResponse(
+        (r) =>
+          new URL(r.url()).pathname === path(op, id) &&
+          r.request().method() === operations[op].method,
+      ),
+      trigger.click(),
+    ]);
+    const data = await response.json();
+    assert.equal(
+      response.status(),
+      expected,
+      op + " " + JSON.stringify(data.error),
+    );
+    if (op !== "staffLogin")
+      assert.match(response.headers()["cache-control"] ?? "", /no-store/);
+    secretFree(data);
+    return data;
+  }
+  async function direct(
+    page: Page,
+    op: Op,
+    id = "",
+    expected = 200,
+    body?: object,
+  ) {
+    const r = await page.request.fetch(host + path(op, id), {
+      method: operations[op].method,
+      data: body,
+      headers: { "x-csrf-token": csrf.get(page)! },
+    });
+    const data = await r.json();
+    assert.equal(r.status(), expected, op + " " + JSON.stringify(data.error));
+    secretFree(data);
+    return data;
+  }
+
+  async function login(role: keyof typeof staffKeys, width: number) {
+    const page = await browser.newPage({
+      locale: "zh-CN",
+      timezoneId: "UTC",
+      viewport: { width, height: width === 390 ? 844 : 920 },
+      isMobile: width === 390,
+      hasTouch: width === 390,
+      reducedMotion: "reduce",
+    });
+    page.setDefaultTimeout(12000);
+    page.on("pageerror", (e) => errors.push(e.message));
+    await page.goto(host + "/staff/");
+    await page.getByLabel("当班角色").selectOption(role);
+    await page.getByLabel("本地开发密码").fill(staffKeys[role]);
+    const session = await act(page, "staffLogin", button(page, "进入工作台"));
+    csrf.set(page, session.csrf);
+    await button(page, "退出").waitFor();
+    return page;
+  }
+  async function fits(page: Page) {
+    const sizes = await page.evaluate(async () => {
+      await document.fonts.ready;
+      return {
+        w: innerWidth,
+        doc: document.documentElement.scrollWidth,
+        modal: [...document.querySelectorAll("dialog[open]")].map(
+          (r) => r.scrollWidth - r.clientWidth,
+        ),
+      };
+    });
+    assert.ok(
+      sizes.w === page.viewportSize()!.width &&
+        sizes.doc <= sizes.w &&
+        sizes.modal.every((x) => x <= 1),
+      "Overflow " + JSON.stringify(sizes),
+    );
+    assert.deepEqual(errors, []);
+  }
+  async function capture(page: Page, label: string, modal?: Locator) {
+    await fits(page);
+    secretFree(await page.content());
+    if (!modal) {
+      assert.ok(
+        await page.evaluate(() => {
+          const nav = document.querySelector("main>nav"),
+            tab = nav?.querySelector('button[aria-pressed="true"]');
+          if (!tab || !nav) return false;
+          const box = tab.getBoundingClientRect(),
+            bounds = nav.getBoundingClientRect();
+          const style = getComputedStyle(nav);
+          // The active label must also clear the masked, partially visible pills.
+          const left = parseFloat(style.getPropertyValue("--cut-start")) || 0;
+          const right = parseFloat(style.getPropertyValue("--cut-end")) || 0;
+          return (
+            box.left >= bounds.left + left - 1 &&
+            box.right <= bounds.right - right + 1
+          );
+        }),
+        "Active navigation hidden on " + label,
+      );
+    }
+    if (!shots) return;
+    if (modal) await modal.evaluate((el) => el.scrollTo(0, 0));
+    else await page.evaluate(() => window.scrollTo(0, 0));
+    await page.screenshot({
+      path: join(shots, "stays-" + label + ".png"),
+      animations: "disabled",
+      caret: "hide",
+    });
+  }
+  const dialog = (page: Page, name: string) =>
+    page.getByRole("dialog", { name, exact: true });
+  const enter = async (page: Page) => {
+    const info = await act(page, "stayDesk", button(page, "周末小住"));
+    await page.locator(".stays .intro").waitFor();
+    return info;
+  };
+  const update = async (page: Page) => {
+    const info = await act(page, "stayDesk", button(page, "刷新"));
+    await page.locator(".stays .intro").waitFor();
+    return info;
+  };
+  const resident = (page: Page, name: string) =>
+    page.locator(".stays article").filter({
+      has: page.getByRole("heading", { name: new RegExp("^" + name + " ·") }),
+    });
+  const row = (page: Page, id: string) =>
+    page.locator(".stay-card").filter({ hasText: id.slice(-8) });
+  const check = async (scope: Locator, ...labels: string[]) => {
+    for (const text of labels) await scope.getByLabel(text).check();
+  };
+  const setup = await login("admin", 1280);
+  const flags = await act(setup, "flags", button(setup, "功能开关"));
+  assert.equal(
+    flags.items.find((r: { name: string }) => r.name === "sleepovers").enabled,
+    false,
+  );
+  const initial = await act(
+    setup,
+    "stayDesk",
+    button(setup, "管理小住开放条件"),
+  );
+  assert.equal(initial.enabled, false);
+  await button(setup, "管理开放条件").click();
+  const gate = dialog(setup, "小住开放条件"),
+    access = button(gate, "保存开放条件");
+  await gate.getByLabel("热线演示标识").fill("DEMO-24H");
+  await check(
+    gate,
+    "书面协议已落实",
+    "当地运输与检疫要求",
+    "宠物意外险已落实",
+    "确认开放模拟小住",
+  );
+  assert.ok(await access.isDisabled());
+  await check(gate, "第三者责任险已落实", "允许兽医为兔");
+  await capture(setup, "access-1280", gate);
+  await act(setup, "stayAccess", access);
+  await setup.getByText("本地模拟 · 接受小住申请").waitFor();
+  const vet = await login("vet", 390),
+    ops = await login("operations", 1280),
+    support = await login("support", 390);
+  assert.equal(await button(support, "周末小住").count(), 0);
+  await direct(support, "stayDesk", "", 403);
+  await support.close();
+  assert.equal((await enter(vet)).access, null);
+  await direct(vet, "stayAccess", "", 403, {
+    ...initial.access,
+    enabled: true,
+  });
+  assert.equal(await button(vet, "会员实名核验").count(), 0);
+  assert.equal(await button(resident(vet, "Moss"), "评估小住资格").count(), 0);
+  for (const [id, name] of [
+    ["clover", "Clover"],
+    ["pip", "Pip"],
+  ]) {
+    await button(resident(vet, name), "评估小住资格").click();
+    const box = dialog(vet, "兽医个体评估"),
+      submit = button(box, "保存评估");
+    await box.getByRole("combobox", { name: "评估结论" }).selectOption("allow");
+    await check(box, "已确认成年且健康", "性格稳定", "已核对 " + name);
+    if (id === "clover") {
+      assert.ok(await submit.isDisabled());
+      await check(box, "已完成该住户的个案评估");
+      await capture(vet, "vet-390", box);
+    }
+    await box.getByLabel("每月最多次数").selectOption("1");
+    await act(vet, "vetStay", submit, id);
+    await resident(vet, name).getByText("每月最多 1 次").waitFor();
+  }
+  await enter(ops);
+  assert.equal(await button(ops, "管理开放条件").count(), 0);
+  assert.equal(await button(ops, "住户评估").count(), 0);
+  await direct(ops, "vetStay", "pip", 403, {
+    approved: true,
+    stable: true,
+    adult: true,
+    individual: false,
+    monthly_limit: 2,
+  });
+  const number = "family-stay";
+  const status = await member("stayStatus");
+  assert.equal(status.identity_checked, false);
+  await button(ops, "会员实名核验").click();
+  const identity = dialog(ops, "会员实名核验");
+  await identity.getByLabel("会员用户编号").fill(number);
+  assert.ok(await button(identity, "保存核验结果").isDisabled());
+  await check(identity, "已核对本人身份");
+  await act(ops, "identityCheck", button(identity, "保存核验结果"), number);
+  assert.ok(
+    (await member("stayStatus")).items.find(
+      (r: { pet: string }) => r.pet === "pip",
+    ).eligible,
+  );
+  // A cancelled second confirmation must not revoke a valid identity.
+  await button(ops, "会员实名核验").click();
+  await identity.getByLabel("会员用户编号").fill(number);
+  await identity.getByLabel("核验结果").selectOption("no");
+  await check(identity, "已核对编号，确认撤销");
+  const [prompt] = await Promise.all([
+    new Promise<string>((resolve) =>
+      ops.once("dialog", async (d) => {
+        const message = d.message();
+        await d.dismiss();
+        resolve(message);
+      }),
+    ),
+    button(identity, "撤销实名核验").click(),
+  ]);
+  assert.match(prompt, /取消.*全额退款/);
+  await button(identity, "关闭").click();
+  assert.ok((await member("stayStatus")).identity_checked);
+  const request = {
+    pet: "pip",
+    start_day: "2027-02-19",
+    nights: 1,
+    agreement: true,
+    agreement_version: status.agreement_version,
+    expected_total: status.one_night.total_minor,
+    questionnaire: {
+      home: "apartment",
+      other_pets: false,
+      children: true,
+      secure: true,
+      separate: true,
+      supervision: true,
+    },
+    address,
+    phone,
+  };
+  const apply = () =>
+    member("applyStay", "", { ...request, request_id: uuid() });
+  const first = await apply();
+  await update(ops);
+  await button(row(ops, first.id), "拒绝申请").click();
+  const decline = dialog(ops, "拒绝小住申请");
+  await decline.getByLabel("给申请人的说明").fill("请先完善居家防护措施。");
+  await check(decline, "确认拒绝申请");
+  await act(ops, "reviewStay", button(decline, "确认拒绝"), first.id);
+  assert.equal((await member("getStay", first.id)).state, "declined");
+  const stay = await apply();
+  await update(ops);
+  await button(row(ops, stay.id), "审核家庭与保险").click();
+  const review = dialog(ops, "审核家庭与保险");
+  await review.getByText("公寓", { exact: true }).waitFor();
+  await check(review, "已核对问卷");
+  assert.ok(await button(review, "通过审核").isDisabled());
+  await capture(ops, "review-1280", review);
+  await check(review, "已完成视频看房");
+  await review.getByLabel("宠物意外险保单号").fill("POLICY-MOCK-A");
+  await review.getByLabel("第三者责任险保单号").fill("POLICY-MOCK-L");
+  await act(ops, "reviewStay", button(review, "通过审核"), stay.id);
+  await row(ops, stay.id).getByText("待会员付款").waitFor();
+  assert.equal(await button(row(ops, stay.id), "登记上门送达").count(), 0);
+  await direct(ops, "handoffStay", stay.id, 409, {
+    state: "away",
+    home_visit: true,
+    verified: true,
+    collar_online: true,
+  });
+  const paid = await member("payStay", stay.id, {
+    expected_total: request.expected_total,
+  });
+  assert.equal(paid.state, "ready");
+  await update(ops);
+  assert.ok(await button(row(ops, stay.id), "登记上门送达").isDisabled());
+  await direct(vet, "stayContact", stay.id, 403);
+  await direct(vet, "handoffStay", stay.id, 403, {
+    state: "away",
+    home_visit: true,
+    verified: true,
+    collar_online: true,
+  });
+  await Promise.all([setup.close(), vet.close(), ops.close()]);
+  // Advance the API clock across staff session boundaries. Every shift logs
+  // in again, just as a new keeper does in the field.
+  now = paid.starts_ms;
+  const field = await login("keeper", 390);
+  const pick = await enter(field);
+  assert.ok(
+    pick.items.every(
+      (r: { questionnaire: unknown }) => r.questionnaire === null,
+    ),
+  );
+  assert.equal(await button(field, "拒绝申请").count(), 0);
+  await direct(field, "reviewStay", stay.id, 403, {
+    decision: "declined",
+    reason: "测试",
+  });
+  await direct(field, "identityCheck", number, 403, { verified: true });
+  const active = row(field, stay.id);
+  const [view] = await Promise.all([
+    field.waitForResponse(
+      (r) => new URL(r.url()).pathname === path("stayContact", stay.id),
+    ),
+    button(active, "查看接送资料").click(),
+  ]);
+  assert.match(view.headers()["cache-control"] ?? "", /no-store/);
+  const hand = dialog(field, "上门接送资料");
+  await hand.getByText(address).waitFor();
+  await hand.getByText(phone).waitFor();
+  await field.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+  await hand.waitFor({ state: "detached" });
+  secretFree(await field.content());
+  await button(active, "登记上门送达").click();
+  const leave = dialog(field, "确认上门送达");
+  await check(leave, "工作人员已上门送达", "已核对住户");
+  assert.ok(await button(leave, "确认上门送达").isDisabled());
+  await check(leave, "已佩戴定位项圈");
+  await capture(field, "handoff-390", leave);
+  assert.equal(
+    (await act(field, "handoffStay", button(leave, "确认上门送达"), stay.id))
+      .state,
+    "away",
+  );
+  await active.getByText("定位项圈 · 在线").waitFor();
+  const health = async () => (await member("pet", "pip")).health;
+  assert.equal(await health(), "away");
+  await button(active, "更新定位项圈").click();
+  const collar = dialog(field, "更新定位项圈");
+  await collar.getByLabel("最新项圈状态").selectOption("offline");
+  await check(collar, "已核实设备反馈");
+  await act(field, "stayCollar", button(collar, "确认更新"), stay.id);
+  await active.getByText(/定位项圈离线/).waitFor();
+  await field.close();
+  now += 7 * 3_600_000;
+  const evening = await login("keeper", 390);
+  await enter(evening);
+  const follow = row(evening, stay.id);
+  await follow.getByText(/每日打卡已超时/).waitFor();
+  await button(evening, "需跟进 · 1").click();
+  await capture(evening, "follow-390");
+  const checked = await member("checkin", stay.id, {
+    request_id: uuid(),
+    body: "已按计划进餐，正休息。",
+    photo_base64: carePhoto,
+  });
+  const photo = checked.checkins[0];
+  assert.ok(photo.has_photo);
+  await member("stayPhoto", photo.id, undefined, stranger, 404);
+  await update(evening);
+  await follow.locator("summary").filter({ hasText: "每日打卡" }).click();
+  assert.equal(await evening.locator(".stay-photo").count(), 0);
+  const preview = dialog(evening, "私密打卡照片");
+  const image = await act(
+    evening,
+    "staffStayPhoto",
+    button(follow, "查看私密照片"),
+    photo.id,
+  );
+  assert.ok(image.image.length > 0);
+  await preview
+    .locator("img")
+    .evaluate(async (img: HTMLImageElement) => img.decode());
+  await fits(evening);
+  await button(preview, "关闭").click();
+  assert.ok(!(await evening.content()).includes(image.image));
+  await evening.close();
+  now = paid.ends_ms + 3_600_000;
+  const rescue = await login("operations", 390),
+    admin = await login("admin", 1280);
+  await enter(admin);
+  await button(admin, "管理开放条件").click();
+  const closeGate = dialog(admin, "小住开放条件");
+  await closeGate.getByLabel("开放状态").selectOption("off");
+  await check(closeGate, "确认停止接受新申请");
+  await act(admin, "stayAccess", button(closeGate, "保存开放条件"));
+  await enter(rescue);
+  const overdue = row(rescue, stay.id);
+  await overdue.getByText(/已超过预计接回时间/).waitFor();
+  await button(overdue, "登记上门接回").click();
+  const back = dialog(rescue, "确认上门接回");
+  await check(back, "工作人员已上门接回", "已核对住户");
+  const returned = await act(
+    rescue,
+    "handoffStay",
+    button(back, "确认上门接回"),
+    stay.id,
+  );
+  assert.equal(returned.refunded_minor, status.one_night.deposit_minor);
+  assert.equal(await health(), "resting");
+  await direct(rescue, "stayContact", stay.id, 409);
+  await button(overdue, "检查并结案").click();
+  const finish = dialog(rescue, "核对归还并结案");
+  await check(finish, "已完成归还后的健康");
+  await act(rescue, "handoffStay", button(finish, "核对归还并结案"), stay.id);
+  assert.equal((await member("getStay", stay.id)).state, "completed");
+  await button(rescue, "已结束 · 2").click();
+  await row(rescue, stay.id).getByText("已结案").waitFor();
+  await fits(rescue);
+  secretFree(await rescue.content());
+  const audits = await db.tx((sql) => sql("select action,detail from audit"));
+  secretFree(audits);
+  for (const name of [
+    "stayAccess",
+    "vetStay",
+    "identityCheck",
+    "reviewStay",
+    "stayContact",
+    "handoffStay",
+    "stayCollar",
+    "staffStayPhoto",
+  ]) {
+    assert.ok(
+      audits.some((r) => r.action === name),
+      "Missing audit for " + name,
+    );
+  }
+  assert.deepEqual(errors, []);
+  console.log(
+    "Weekend stays passed in isolated Chrome (390/1280): access, vet, identity, reviews, privacy, timed delivery, collar, photo, overdue return and deposit.",
+  );
+} finally {
+  await chrome?.close();
+  await app?.close();
+  await db.close();
+  await rm(root, { recursive: true, force: true });
+}

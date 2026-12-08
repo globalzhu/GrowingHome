@@ -1,0 +1,147 @@
+.farm-root .farm-banner .farm-main-kpis {
+  gap: 20px;
+}
+.farm-root .farm-main-kpis small {
+  display: block;
+  font-size: 13px;
+}
+.farm-root .farm-main-kpis div:first-child dd {
+  color: #e1f7ae;
+}
+.farm-root .farm-gradeboard {
+  background: #f2f6ee;
+  border-radius: 14px;
+  padding: 14px 18px;
+}
+.farm-root .farm-outcomes {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 12px;
+}
+.farm-outcomes div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.farm-outcomes span {
+  font-size: 14px;
+  color: var(--dim);
+}
+.farm-outcomes strong {
+  font-size: 18px;
+}
+.farm-stage-table {
+  font-size: 14px;
+  margin-bottom: 14px;
+}
+.farm-stage-table > div {
+  display: grid;
+  gap: 3px;
+  grid-template-columns: 1fr 0.82fr 1.5fr 1fr 0.65fr;
+  text-align: right;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+}
+.farm-stage-table > div > :first-child {
+  text-align: left;
+}
+.farm-root .farm-policy {
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.farm-policy > div {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.farm-policy small {
+  display: block;
+  margin-top: 3px;
+}
+.farm-root .farm-events {
+  padding-top: 10px;
+}
+.farm-root .farm-events:target {
+  outline: 2px solid var(--pine);
+  outline-offset: 3px;
+}
+.farm-root .farm-identity {
+  font-weight: 600;
+  font-size: 16px;
+}
+.farm-root .farm-grade-trace {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.farm-root .farm-grade-trace .pill.ai {
+  background: #ebe8fb;
+  color: #504095;
+}
+.farm-root .farm-muted {
+  color: var(--dim);
+}
+@media (max-width: 760px) {
+  .farm-root .farm-banner .farm-main-kpis {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+  .farm-root .farm-gradeboard {
+    padding: 12px;
+  }
+  .farm-root .farm-outcomes {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px 12px;
+  }
+  .farm-outcomes div {
+    justify-content: space-between;
+    gap: 4px;
+  }
+  .farm-stage-table {
+    font-size: 13px;
+  }
+  .farm-root .farm-policy {
+    gap: 6px;
+  }
+}
+
+.farm-stage-table .stage-detail {
+  grid-column: 1/-1;
+  text-align: left;
+  line-height: 1.7;
+  margin-top: 4px;
+  color: var(--dim);
+}
+.farm-root .farm-replay {
+  align-items: flex-end;
+}
+.farm-root .farm-replay label {
+  flex: 1 1 175px;
+  min-width: 0;
+}
+.farm-root .farm-replay input {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+.farm-root .farm-events a {
+  overflow-wrap: anywhere;
+}
+
+.farm-stage-table .stage-detail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 15px;
+}
+.farm-stage-table .stage-detail span {
+  white-space: nowrap;
+}
+@media (max-width: 530px) {
+  .farm-stage-table .stage-detail {
+    gap: 0 10px;
+  }
+  .farm-stage-table .stage-detail span:first-child {
+    flex-basis: 100%;
+  }
+}

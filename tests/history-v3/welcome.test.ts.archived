@@ -1,0 +1,319 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { database } from "../services/api/db";
+import { server } from "../services/api/server";
+import { DAY, day, nonce, sha, uuid } from "../services/api/base";
+import { operations } from "../packages/contracts/operations";
+import { Worker } from "../services/worker/worker";
+import { expireAccounts } from "../services/api/auth";
+
+test("installation-bound welcome treats, exact receipts and safe next-day reservations", async (t) => {
+  let now = Date.parse("2026-12-10T11:30:00Z");
+  const db = await database(),
+    env = {
+      now: () => now,
+      local: true,
+      secret: "welcome-test",
+      staffKeys: {},
+      mediaBase: "http://qa.invalid",
+      mail: async () => {},
+    };
+  const app = await server(db, env, ".local/media");
+  await app.listen(0, "127.0.0.1");
+  const origin = await app.getUrl();
+  t.after(async () => {
+    await app.close();
+    await db.close();
+  });
+  const members = [
+    "guest1",
+    "guest2",
+    "guest3",
+    "guest4",
+    "member1",
+    "member2",
+    "member3",
+    "member4",
+    "member5",
+  ];
+  await db.tx(async (sql) => {
+    for (const id of members) {
+      await sql(
+        "insert into users(id,nickname,guest,adult,created_ms) values($1,$1,$2,true,$3)",
+        [id, id.startsWith("guest"), now],
+      );
+      await sql(
+        "insert into sessions(id,user_id,access_hash,refresh_hash,access_until,refresh_until) values($1,$1,$2,$2,$3,$3)",
+        [id, sha(id), now + 7 * DAY],
+      );
+    }
+  });
+  async function call(
+    who: string,
+    op: keyof typeof operations,
+    id: string,
+    body?: object,
+    key = uuid(),
+  ) {
+    const spec = operations[op];
+    const response = await fetch(origin + spec.path.replace("{id}", id), {
+      method: spec.method,
+      headers: {
+        "content-type": "application/json",
+        ...(who ? { authorization: "Bearer " + who } : {}),
+        "idempotency-key": key,
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const v = await response.json();
+    return { s: response.status, v };
+  }
+  async function yes(...args: Parameters<typeof call>) {
+    const result = await call(...args);
+    assert.equal(result.s, 200, args[1] + " " + JSON.stringify(result.v));
+    return result.v;
+  }
+  const device = async (who: string, installation = nonce()) =>
+    (await yes(who, "welcomeDevice", "", { installation }))
+      .device_token as string;
+  const offer = (who: string, device_token: string, pet = "pip") =>
+    yes(who, "welcomeOffer", pet, { device_token });
+  const claim = (
+    who: string,
+    token: string,
+    c: any,
+    key = uuid(),
+    answer = c.left + c.right,
+  ) =>
+    call(
+      who,
+      "createOrder",
+      "",
+      {
+        slot_id: c.slot_id,
+        sponsored: true,
+        welcome: { device_token: token, challenge_id: c.challenge_id, answer },
+      },
+      key,
+    );
+  let deliveries = 0;
+  const worker = new Worker(
+    db,
+    env,
+    async () => {
+      deliveries++;
+      return { status: "served", units: 1 };
+    },
+    async (job) => ({
+      kind: "video",
+      media: {
+        landscape: job + "-landscape.mp4",
+        portrait: job + "-portrait.mp4",
+      },
+    }),
+  );
+  const installation = nonce(),
+    a = await device("guest1", installation),
+    b = await device("guest2", installation);
+  assert.equal(a, b);
+  assert.ok(!a.includes(installation));
+  const c = await offer("guest1", a),
+    other = await device("guest1");
+  assert.equal(c.state, "available");
+  assert.equal(c.tomorrow, false);
+  assert.equal(c.day, day(now));
+  assert.equal(c.slot_id, "pip-" + day(now) + "-snack");
+  assert.equal((await call("", "welcomeDevice", "", { installation })).s, 401);
+  assert.equal(
+    (await call("guest1", "welcomeDevice", "", { installation: "short" })).s,
+    422,
+  );
+  assert.equal(
+    (
+      await call("guest1", "welcomeOffer", "pip", {
+        device_token: a.slice(0, -1) + (a.endsWith("0") ? "1" : "0"),
+      })
+    ).s,
+    403,
+  );
+  assert.equal(
+    (
+      await call("guest1", "createOrder", "", {
+        sponsored: true,
+        slot_id: c.slot_id,
+      })
+    ).v.error.code,
+    "WELCOME_CHALLENGE_REQUIRED",
+  );
+  assert.equal((await claim("guest1", other, c)).s, 409);
+  assert.equal((await claim("guest2", a, c)).s, 409);
+  assert.equal(
+    (await claim("guest1", a, { ...c, slot_id: "moss-" + day(now) + "-snack" }))
+      .s,
+    409,
+  );
+  assert.equal(
+    (await claim("guest1", a, c, uuid(), 0)).v.error.code,
+    "WELCOME_ANSWER_INVALID",
+  );
+  assert.deepEqual(await offer("guest1", a), c);
+  assert.equal((await claim("guest1", a, c, uuid(), 0)).s, 422);
+  assert.equal((await claim("guest1", a, c, uuid(), 0)).s, 429);
+  assert.equal((await claim("guest1", a, c)).s, 429);
+  assert.equal(
+    (await call("guest1", "welcomeOffer", "pip", { device_token: a })).s,
+    429,
+  );
+  assert.equal((await db.tx((sql) => sql("select * from orders"))).length, 0);
+  now = c.expires_ms;
+  assert.equal(
+    (await claim("guest1", a, c)).v.error.code,
+    "WELCOME_CHALLENGE_EXPIRED",
+  );
+  const fresh = await offer("guest1", a),
+    alternate = await offer("guest2", a);
+  assert.notEqual(fresh.challenge_id, c.challenge_id);
+  await db.tx((sql) => sql("update pets set health='resting' where id='pip'"));
+  assert.equal((await claim("guest1", a, fresh)).s, 409);
+  assert.deepEqual(await offer("guest1", a), { state: "unavailable" });
+  await db.tx((sql) => sql("update pets set health='active' where id='pip'"));
+  const keys = [uuid(), uuid()],
+    proofs = [fresh, alternate];
+  const race = await Promise.all(
+    proofs.map((x, i) => claim("guest" + (i + 1), a, x, keys[i])),
+  );
+  assert.deepEqual(race.map((x) => x.s).sort(), [200, 409]);
+  const index = race.findIndex((x) => x.s === 200),
+    owner = "guest" + (index + 1),
+    stranger = index === 0 ? "guest2" : "guest1",
+    order = race[index].v;
+  assert.equal(order.amount_minor, 0);
+  assert.equal(order.state, "paid");
+  assert.equal(order.service_day, day(now));
+  assert.deepEqual(
+    (await claim(owner, a, proofs[index], keys[index])).v,
+    order,
+  );
+  assert.equal((await claim(owner, a, proofs[index], keys[index], 0)).s, 409);
+  assert.equal((await claim(owner, other, proofs[index], keys[index])).s, 409);
+  assert.equal((await offer(owner, other)).order_id, order.id);
+  assert.deepEqual(await offer(stranger, a), { state: "used" });
+  assert.deepEqual(await offer(owner, a, "moss"), { state: "used" });
+  assert.equal((await yes(owner, "order", order.id)).receipt_id, null);
+  await worker.tick();
+  assert.equal(deliveries, 1);
+  const exact = await yes(owner, "order", order.id);
+  assert.equal(
+    exact.receipt_id,
+    (await yes(owner, "receipts", "")).items[0].id,
+  );
+  assert.equal((await call(stranger, "order", order.id)).s, 404);
+  assert.equal(
+    (await db.tx((sql) => sql("select * from welcome_claims"))).length,
+    1,
+  );
+  await db.tx(async (sql) => {
+    await sql("update users set deletion_ms=$1 where id=$2", [now, owner]);
+    await expireAccounts(sql, now);
+  });
+  assert.deepEqual(
+    await offer(stranger, await device(stranger, installation)),
+    { state: "used" },
+  );
+
+  await t.test(
+    "today's last slot cannot be oversold and holds tomorrow's job until its service day",
+    async () => {
+      const d = await device("guest3"),
+        e = await device("guest4");
+      await db.tx((sql) =>
+        sql("update slots set capacity=1 where pet='moss' and kind='snack'"),
+      );
+      const early = await offer("guest3", d, "moss"),
+        waiting = await offer("guest4", e, "moss");
+      const first = await claim("guest3", d, early);
+      assert.equal(first.s, 200);
+      assert.equal(
+        (await claim("guest4", e, waiting)).v.error.code,
+        "MEAL_SLOT_FULL",
+      );
+      const next = await offer("guest4", e, "moss");
+      assert.equal(next.tomorrow, true);
+      assert.equal(next.day, day(now + DAY));
+      const tomorrow = await claim("guest4", e, next);
+      assert.equal(tomorrow.s, 200);
+      assert.equal(tomorrow.v.service_day, next.day);
+      assert.equal(
+        (await yes("guest4", "order", tomorrow.v.id)).service_day,
+        next.day,
+      );
+      const extra = await device("member1");
+      assert.deepEqual(await offer("member1", extra, "moss"), {
+        state: "full",
+      });
+      await worker.tick();
+      assert.equal((await yes("guest3", "order", first.v.id)).state, "served");
+      assert.equal((await yes("guest4", "order", tomorrow.v.id)).state, "paid");
+      assert.equal(deliveries, 2);
+      now = Date.parse(next.day + "T00:00:00Z");
+      await worker.tick();
+      assert.equal(
+        (await yes("guest4", "order", tomorrow.v.id)).state,
+        "served",
+      );
+      assert.equal(deliveries, 3);
+    },
+  );
+
+  await t.test(
+    "refunding a welcome order never unlocks the same account or installation",
+    async () => {
+      const d = await device("member2"),
+        c = await offer("member2", d);
+      const r = await claim("member2", d, c);
+      assert.equal(r.s, 200);
+      assert.equal(
+        (await yes("member2", "cancel", r.v.id, {})).state,
+        "refunded",
+      );
+      assert.deepEqual(await offer("member3", d), { state: "used" });
+      assert.equal(
+        (await offer("member2", await device("member2"))).order_state,
+        "refunded",
+      );
+      const independent = await yes("member2", "createOrder", "", {
+        slot_id: c.slot_id,
+        sponsored: false,
+      });
+      assert.equal(independent.state, "pending");
+      assert.ok(independent.amount_minor > 0);
+    },
+  );
+
+  await t.test(
+    "sandbox credential creation is throttled and closed outside local mode",
+    async () => {
+      for (let i = 0; i < 6; i++) await device("member5");
+      assert.equal(
+        (await call("member5", "welcomeDevice", "", { installation: nonce() }))
+          .s,
+        429,
+      );
+      env.local = false;
+      assert.equal(
+        (await call("member4", "welcomeDevice", "", { installation: nonce() }))
+          .s,
+        409,
+      );
+      assert.equal(
+        (await call("member4", "welcomeOffer", "pip", { device_token: a })).s,
+        409,
+      );
+      const stored = await db.tx((sql) =>
+        sql("select device_hash from welcome_devices"),
+      );
+      assert.ok(!JSON.stringify(stored).includes(installation));
+      assert.ok(!JSON.stringify(stored).includes(a));
+    },
+  );
+});

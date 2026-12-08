@@ -1,0 +1,25 @@
+
+"mine" = "My aquatic follows";
+"subjects" = "Choose who to follow";
+"fish_group" = "Fish group";
+"fish" = "Identified fish";
+"turtle" = "Individual turtle";
+"groupOnly" = "Group feeding records reflect the group as a whole. They cannot establish whether or how much any one fish ate.";
+"plan" = "Join a group observation for free. The care schedule and portion stay the same. The outcome is unknown until staff review it.";
+"proof" = "Group feeding observation";
+"demo" = "Simulation only. No live observation.";
+"guest" = "Sign in to follow a subject and receive reminders.";
+"split" = "The group has changed. Choose any new subjects you want to follow below.";
+"moved" = "The viewing location changed. Reminders are paused. Choose whether to follow at the new location.";
+"ended" = "This subject is no longer on view. Your authorized past records remain available.";
+"closed" = "There are no aquatic subjects on view right now.";
+"empty" = "No aquatic follows yet. Select a group or an identified animal in a viewing room.";
+"failure" = "Could not confirm your follows. Refresh and try again.";
+"unavailable" = "Unable to confirm this subject. Go back and refresh your follows.";
+"follow" = "Follow for free";
+"remove" = "Unfollow";
+"open" = "Watch now";
+"reload" = "Refresh follows";
+"revoke" = "Revoke my links for this receipt";
+"confirm" = "All links you created for this receipt will stop working immediately. Your personal record will stay available.";
+"revoked" = "Your share links have been revoked.";

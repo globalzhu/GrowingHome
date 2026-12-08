@@ -1,0 +1,1 @@
+const config={devIndicators:false,async rewrites(){return [{source:'/api/v1/public/:path*',destination:(process.env.GH_API_ORIGIN??'http://127.0.0.1:4100')+'/api/v1/public/:path*'}]}};export default config;

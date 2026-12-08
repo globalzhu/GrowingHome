@@ -1,0 +1,265 @@
+:root {
+  --ink: #28362f;
+  --soft: #f7f7f1;
+  --brand: #c4500f;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: #fffdf7;
+  color: var(--ink);
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+}
+a {
+  color: inherit;
+  text-decoration: none;
+}
+header,
+footer,
+main {
+  width: min(1140px, 90%);
+  margin: auto;
+}
+header,
+footer,
+nav,
+.brand,
+.buttons {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+}
+header,
+footer {
+  justify-content: space-between;
+  height: 86px;
+  border-bottom: 1px solid #d8dcd0;
+}
+.brand {
+  font-size: 23px;
+  font-weight: 800;
+  gap: 9px;
+  letter-spacing: -0.05em;
+}
+.brand b {
+  background: #f26b1d;
+  color: #271b12;
+  border-radius: 11px;
+  padding: 0 10px 3px;
+  font: 900 29px Georgia;
+}
+nav {
+  font-size: 14px;
+  font-weight: 600;
+}
+.mini,
+.secondary {
+  border: 1px solid #bec6b6;
+  border-radius: 24px;
+  padding: 10px 18px;
+}
+.hero {
+  display: grid;
+  grid-template-columns: 1fr 1.17fr;
+  gap: 6%;
+  align-items: center;
+  padding: 68px 0 56px;
+}
+.eyebrow,
+small {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+.eyebrow {
+  color: #66715d;
+}
+.hero h1 {
+  font-size: clamp(46px, 6.4vw, 90px);
+  line-height: 1.03;
+  letter-spacing: -0.07em;
+  margin: 16px 0 22px;
+}
+.hero h1 span {
+  color: var(--brand);
+}
+.lead,
+.card p,
+article p {
+  line-height: 1.85;
+  color: #536155;
+}
+.lead {
+  max-width: 390px;
+}
+.buttons {
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 24px;
+}
+.btn,
+button {
+  display: inline-block;
+  font: inherit;
+  font-weight: 700;
+  background: #f26b1d;
+  border: 0;
+  border-bottom: 4px solid #b94a10;
+  border-radius: 15px;
+  color: #291809;
+  padding: 13px 20px;
+  cursor: pointer;
+}
+.hero figure {
+  margin: 0;
+  border-radius: 26px;
+  overflow: hidden;
+  background: #ecf3d5;
+  border: 1px solid #cbd4bb;
+}
+.hero img {
+  width: 100%;
+  display: block;
+}
+figcaption {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 16px 20px;
+  background: #f6f7eb;
+  font-weight: 700;
+}
+figcaption i {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #51835b;
+}
+figcaption small {
+  margin-left: auto;
+  color: #647160;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+.section {
+  padding: 25px 0 60px;
+  border-top: 1px solid #c9d1c2;
+}
+h2 {
+  font-size: 36px;
+  margin: 8px 0 24px;
+  letter-spacing: -0.05em;
+}
+.grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
+}
+.card,
+article {
+  border: 1px solid #cbd1c3;
+  border-radius: 20px;
+  padding: 24px;
+  background: white;
+}
+.card small,
+.card strong {
+  color: #526b4d;
+}
+.card h3 {
+  font-size: 23px;
+  margin: 14px 0 8px;
+}
+.card p {
+  margin: 0 0 18px;
+}
+article {
+  max-width: 760px;
+  margin: 52px auto;
+}
+article h1 {
+  font-size: 38px;
+}
+article img,
+video {
+  width: 100%;
+  border-radius: 16px;
+}
+input,
+select {
+  padding: 12px;
+  font: inherit;
+  border: 1px solid #aab1a4;
+  border-radius: 8px;
+}
+footer {
+  border: 0;
+  border-top: 1px solid #d8dcd0;
+  font-size: 14px;
+}
+footer a {
+  margin-left: 16px;
+}
+:focus-visible {
+  outline: 3px solid #1c6483;
+  outline-offset: 3px;
+}
+@media (max-width: 720px) {
+  header {
+    height: 68px;
+  }
+  .brand {
+    font-size: 19px;
+  }
+  nav {
+    gap: 8px;
+  }
+  nav a:first-child {
+    display: none;
+  }
+  .mini {
+    padding: 7px 10px;
+  }
+  .hero {
+    grid-template-columns: 1fr;
+    padding: 32px 0;
+    gap: 24px;
+  }
+  .hero h1 br {
+    display: none;
+  }
+  .hero h1 {
+    font-size: 48px;
+  }
+  .grid {
+    grid-template-columns: 1fr;
+  }
+  .card {
+    padding: 18px;
+  }
+  footer {
+    height: auto;
+    min-height: 80px;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+}
+.questions {
+  max-width: 42rem;
+  margin: 2rem 0;
+  overflow-wrap: anywhere;
+}
+.questions details {
+  border-bottom: 1px solid #cbd7cc;
+  padding: 1rem 0;
+}
+.questions summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+.questions a {
+  color: #296548;
+  text-decoration: underline;
+}

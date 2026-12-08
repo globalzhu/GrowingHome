@@ -1,0 +1,183 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { dirname, join } from "node:path";
+import { promisify } from "node:util";
+import { operations } from "../../packages/contracts/operations";
+import { DAY, day, nonce, sha } from "../../services/api/base";
+import { database } from "../../services/api/db";
+import { server } from "../../services/api/server";
+import { seed } from "../../services/api/welfare";
+import { carePhoto } from "../../tests/care-photo-fixture";
+
+const db = await database(),
+  token = nonce(),
+  outsider = nonce(),
+  password = nonce();
+let now = Date.parse("2027-02-03T02:10:00Z");
+const app = await server(
+  db,
+  {
+    local: true,
+    secret: nonce(),
+    staffKeys: { admin: password },
+    now: () => now,
+    mail: async () => {},
+    mediaBase: "",
+  },
+  join(dirname(process.argv[2]), "empty-media"),
+);
+try {
+  await app.listen(0, "127.0.0.1");
+  const url = await app.getUrl();
+  await db.tx(async (sql) => {
+    await seed(sql, now);
+    for (const [id, key] of [
+      ["host", token],
+      ["other", outsider],
+    ]) {
+      await sql(
+        "insert into users(id,nickname,adult,guest,created_ms) values($1,$1,true,false,$2)",
+        [id, now - 90 * DAY],
+      );
+      await sql(
+        "insert into sessions(id,user_id,access_hash,refresh_hash,access_until,refresh_until) values($1,$1,$2,$3,$4,$4)",
+        [id, sha(key), sha(nonce()), now + 30 * DAY],
+      );
+    }
+    await sql(
+      "insert into adoptions(user_id,pet,active,certificate,started) values('host','pip',true,'stay-certificate',$1)",
+      [now - 61 * DAY],
+    );
+    await sql(
+      "insert into adoption_periods(certificate,user_id,pet,started,agreement_version) values('stay-certificate','host','pip',$1,'v3')",
+      [now - 61 * DAY],
+    );
+    await sql(
+      "insert into bond_events(user_id,pet,kind,ref,points,day,ts,was_family) values('host','pip','pat','earned',100,$1,$2,true)",
+      [day(now), now],
+    );
+  });
+  const headers: Record<string, string> = {
+    "content-type": "application/json",
+  };
+  async function staff(op: keyof typeof operations, id: string, body?: object) {
+    const spec = operations[op];
+    const response = await fetch(
+      url + spec.path.replace("{id}", encodeURIComponent(id)),
+      {
+        method: spec.method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+      },
+    );
+    const data = await response.json();
+    assert.equal(response.status, 200, op + " " + data.error?.code);
+    if (op === "staffLogin") {
+      headers.cookie = response.headers.get("set-cookie")!.split(";")[0];
+      headers["x-csrf-token"] = data.csrf;
+    }
+    return data;
+  }
+  const swift = async (stage: string, id = "") =>
+    (
+      await promisify(execFile)(process.argv[2], [], {
+        timeout: 45000,
+        env: {
+          GH_CHECK_ORIGIN: url,
+          GH_CHECK_TOKEN: token,
+          GH_CHECK_OTHER: outsider,
+          GH_CHECK_STAGE: stage,
+          GH_CHECK_STAY: id,
+          GH_CHECK_PHOTO: carePhoto,
+        },
+      })
+    ).stdout.trim();
+  await staff("staffLogin", "", { role: "admin", password });
+  await swift("closed");
+  await staff("identityCheck", "host", { verified: true });
+  await staff("stayAccess", "", {
+    enabled: true,
+    agreement: true,
+    transport: true,
+    accident: true,
+    liability: true,
+    rabbit_cases: false,
+    hotline: "DEMO-24H",
+  });
+  await staff("vetStay", "pip", {
+    approved: true,
+    adult: true,
+    stable: true,
+    individual: false,
+    monthly_limit: 2,
+  });
+  const approve = (id: string) =>
+    staff("reviewStay", id, {
+      decision: "approved",
+      household: true,
+      video: true,
+      accident_policy: "DEMO-ACCIDENT",
+      liability_policy: "DEMO-LIABILITY",
+    });
+  const first = await swift("short");
+  assert.match(first, /^[\da-f-]{36}$/i);
+  await approve(first);
+  await swift("cancel", first);
+  const second = await swift("long");
+  assert.notEqual(second, first);
+  const approved = await approve(second);
+  await swift("payment", second);
+  const contact = await staff("stayContact", second);
+  assert.deepEqual(contact, { address: "Simulation home", phone: "DEMO-ONLY" });
+  const login = async () => {
+    delete headers.cookie;
+    delete headers["x-csrf-token"];
+    await staff("staffLogin", "", { role: "admin", password });
+  };
+  now = approved.starts_ms;
+  await login();
+  await staff("handoffStay", second, {
+    state: "away",
+    home_visit: true,
+    verified: true,
+    collar_online: true,
+  });
+  await swift("away", second);
+  now += DAY;
+  await login();
+  await staff("stayCollar", second, { collar: "offline" });
+  await swift("day2", second);
+  now = approved.ends_ms - 60_000;
+  await login();
+  await staff("stayCollar", second, { collar: "online" });
+  await swift("day3", second);
+  now = approved.ends_ms;
+  await staff("handoffStay", second, {
+    state: "returned",
+    home_visit: true,
+    verified: true,
+  });
+  await swift("returned", second);
+  await staff("handoffStay", second, {
+    state: "completed",
+    welfare_checked: true,
+  });
+  await db.tx(async (sql) => {
+    assert.equal((await sql("select * from stay_finance_entries")).length, 4);
+    assert.equal((await sql("select * from stay_photos")).length, 3);
+    assert.deepEqual(
+      await sql("select address,phone from stay_plans where application=$1", [
+        second,
+      ]),
+      [{ address: null, phone: null }],
+    );
+    assert.doesNotMatch(
+      JSON.stringify(await sql("select detail from audit")),
+      /Simulation home|DEMO-ONLY|Private daily note|photo_base64/,
+    );
+  });
+  console.log(await swift("completed", second));
+} finally {
+  await app.close();
+  await db.close();
+}

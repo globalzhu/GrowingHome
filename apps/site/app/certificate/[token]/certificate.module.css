@@ -1,0 +1,114 @@
+.wrap {
+  display: grid;
+  gap: 24px;
+  justify-items: center;
+  margin: clamp(24px, 5vw, 60px) auto;
+  text-align: center;
+}
+.card {
+  --foil: #235456;
+  --paper: #edf7f5;
+  width: min(100%, 580px);
+  margin: 0;
+  border-radius: 28px;
+  background: var(--paper);
+  border: 1px solid var(--foil);
+  padding: 9px;
+  color: var(--foil);
+}
+.card[data-style="meadow"] {
+  --foil: #345c30;
+  --paper: #f0f6df;
+}
+.card[data-style="gold"] {
+  --foil: #82541d;
+  --paper: #fff2cf;
+}
+.inset {
+  border: 1px solid color-mix(in srgb, var(--foil) 40%, transparent);
+  border-radius: 20px;
+  padding: clamp(14px, 3.5vw, 36px);
+}
+.card .kicker {
+  font-size: clamp(10px, 2.1vw, 12px);
+  font-weight: 750;
+  letter-spacing: 0.15em;
+  color: inherit;
+  margin: 0;
+}
+.card h1 {
+  margin: 4px 0 22px;
+  font-size: clamp(26px, 5vw, 38px);
+  letter-spacing: 0.045em;
+}
+.photo img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 16px;
+  border: 4px solid white;
+}
+.card h2 {
+  margin: 18px 0 8px;
+  font:
+    bold clamp(36px, 7vw, 56px)/1.15 Georgia,
+    serif;
+  overflow-wrap: anywhere;
+}
+.card .date,
+.card .subtitle {
+  color: inherit;
+  line-height: 1.65;
+  margin: 0;
+}
+.card .date {
+  font-weight: 650;
+}
+.card .subtitle {
+  font-size: 14px;
+}
+.serial {
+  font-size: 12px;
+  display: flex;
+  justify-content: center;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 16px;
+  margin: 24px 0 0;
+  border-top: 1px dashed currentColor;
+}
+.serial bdi {
+  font:
+    600 14px ui-monospace,
+    monospace;
+  letter-spacing: 0.05em;
+  overflow-wrap: anywhere;
+}
+.info {
+  max-width: 510px;
+  color: #536155;
+  font-size: 15px;
+  line-height: 1.65;
+}
+.info p {
+  margin: 0 0 6px;
+}
+.info p[lang="en"] {
+  font-size: 14px;
+}
+.info a {
+  margin-top: 16px;
+}
+.missing {
+  max-width: 540px;
+  margin: 60px auto 80px;
+  padding: clamp(24px, 5vw, 54px);
+}
+.missing h1 {
+  font-size: clamp(25px, 5vw, 34px);
+  margin: 0;
+}
+.missing a {
+  margin-top: 14px;
+}

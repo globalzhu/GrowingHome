@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Optional Mandarin offline recognizer. No audio is sent to a model provider.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+py=".tools/py312/bin/python"
+[[ -x "$py" ]] || { echo "Run ./infra/dev once to bootstrap the local Python environment."; exit 1; }
+"$py" -m pip install -r infra/voice-cn.lock
+"$py" - <<'PY'
+import hashlib, os, tempfile, urllib.request, zipfile
+from pathlib import Path
+from shutil import copyfileobj
+name="vosk-model-small-cn-0.22"
+digest="3af8b0e7e0f835ae9d414ce5df580237a3cfb08d586c9fbbb0f7ff29ad5b14ba"
+root=Path(".tools/models")
+root.mkdir(parents=True,exist_ok=True)
+archive=Path(".tools/voice-cn.zip")
+def valid(path):
+    if not path.is_file():return False
+    with path.open("rb") as f:return hashlib.file_digest(f,"sha256").hexdigest()==digest
+if not valid(archive):
+    with tempfile.NamedTemporaryFile(dir=root,delete=False) as f:
+        tmp=Path(f.name)
+    try:
+        with urllib.request.urlopen(f"https://alphacephei.com/vosk/models/{name}.zip",timeout=60) as resp, tmp.open("wb") as out:
+            copyfileobj(resp,out)
+        if not valid(tmp):raise ValueError("Unexpected model checksum")
+        os.replace(tmp,archive)
+    finally:tmp.unlink(missing_ok=True)
+with zipfile.ZipFile(archive) as z:
+    z.extractall(root)
+print("Verified local Mandarin model:",root/name)
+PY
+"$py" infra/checks/transcription.py

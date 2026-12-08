@@ -1,0 +1,14 @@
+"orders" = "My shop orders";
+"empty" = "No shop orders yet";
+"listFailed" = "Unable to load your orders";
+"quantity" = "Quantity";
+"video" = "Unboxing video";
+"watch" = "Watch the unboxing";
+"ready" = "Unboxing available";
+"waiting" = "Thank you for contributing. We’ll let you know once the unboxing video has been approved.";
+"notReady" = "No unboxing video is available for this order yet.";
+"withdrawn" = "This video is no longer available.";
+"inactive" = "Playback paused. Return to the app while online to continue.";
+"expired" = "Playback access expired. Try again for a new link.";
+"videoFailed" = "Unable to play this video";
+"close" = "Close";

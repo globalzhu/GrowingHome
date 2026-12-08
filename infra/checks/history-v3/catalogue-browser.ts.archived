@@ -1,0 +1,397 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  chromium,
+  type Browser,
+  type Page,
+  type Locator,
+} from "playwright-core";
+import { operations } from "../../packages/contracts/operations";
+import { DAY, nonce, sha, uuid } from "../../services/api/base";
+import { database } from "../../services/api/db";
+import { server } from "../../services/api/server";
+
+const root = await mkdtemp(join(tmpdir(), "gh-catalogue-"));
+const db = await database(),
+  staffKeys = {
+    operations: nonce(),
+    admin: nonce(),
+    finance: nonce(),
+    keeper: nonce(),
+  };
+const now = Date.now();
+const app = await server(
+  db,
+  {
+    now: () => now,
+    local: true,
+    secret: nonce(),
+    staffKeys,
+    mediaBase: "",
+    mail: async () => {
+      throw Error("Unexpected outbound email");
+    },
+  },
+  root,
+);
+const shots = process.env.GH_CATALOGUE_SHOTS;
+let chrome: Browser | undefined;
+const errors: string[] = [];
+type Op = keyof typeof operations;
+
+try {
+  if (shots) await mkdir(shots, { recursive: true });
+  await app.listen(0, "127.0.0.1");
+  const host = await app.getUrl();
+
+  // Staff use the real UI. Only the sandbox customer's sign-in is seeded.
+  const token = nonce(),
+    csrf = new Map<Page, string>();
+  await db.tx(async (sql) => {
+    await sql(
+      "insert into users(id,nickname,guest,adult,created_ms) values('shopper','本地用户',false,true,$1)",
+      [now],
+    );
+    await sql(
+      "insert into sessions(id,user_id,access_hash,refresh_hash,access_until,refresh_until) values('phone','shopper',$1,$2,$3,$3)",
+      [sha(token), sha(nonce()), now + DAY],
+    );
+  });
+  async function member(op: Op, id = "", body?: object) {
+    const spec = operations[op],
+      response = await fetch(host + spec.path.replace("{id}", id), {
+        method: spec.method,
+        headers: {
+          authorization: "Bearer " + token,
+          "content-type": "application/json",
+          "idempotency-key": nonce(),
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    const value = await response.json();
+    assert.equal(response.status, 200, op + " " + JSON.stringify(value.error));
+    return value;
+  }
+  const browser = (chrome = await chromium.launch({
+    headless: true,
+    ...(process.platform === "darwin" ? { channel: "chrome" } : {}),
+  }));
+  const button = (scope: Page | Locator, name: string) =>
+    scope.getByRole("button", { name, exact: true });
+  const dialog = (page: Page, name: string) =>
+    page.getByRole("dialog", { name, exact: true });
+  const view = (page: Page) => page.locator(".catalogue");
+  const card = (page: Page, text: string) =>
+    view(page).locator("article").filter({ hasText: text });
+  async function act(page: Page, op: Op, trigger: Locator, id = "") {
+    const spec = operations[op];
+    const [res] = await Promise.all([
+      page.waitForResponse(
+        (r) =>
+          new URL(r.url()).pathname === spec.path.replace("{id}", id) &&
+          r.request().method() === spec.method,
+      ),
+      trigger.click(),
+    ]);
+    const data = await res.json();
+    assert.equal(res.status(), 200, op + " " + JSON.stringify(data.error));
+    return data;
+  }
+  async function open(page: Page, label: string, op: Op) {
+    const result = await act(page, op, button(page, label));
+    await view(page).waitFor();
+    await page.waitForFunction(() => {
+      const nav = document.querySelector("main>nav"),
+        tab = nav?.querySelector('button[aria-pressed="true"]');
+      if (!nav || !tab) return false;
+      const b = tab.getBoundingClientRect(),
+        n = nav.getBoundingClientRect();
+      return b.left >= n.left - 1 && b.right <= n.right + 1;
+    });
+    return result;
+  }
+  async function fits(page: Page, photo: string) {
+    const widths = await page.evaluate(async () => {
+      await document.fonts.ready;
+      return [
+        window.innerWidth,
+        document.documentElement.scrollWidth,
+        ...[...document.querySelectorAll("dialog[open]")].map(
+          (x) => x.scrollWidth - x.clientWidth,
+        ),
+      ];
+    });
+    assert.equal(widths[0], page.viewportSize()!.width);
+    assert.ok(
+      widths[1] <= widths[0] && widths.slice(2).every((n) => n === 0),
+      photo + " overflow " + widths,
+    );
+    assert.deepEqual(errors, []);
+    if (shots)
+      await page.screenshot({
+        path: join(shots, photo + ".png"),
+        caret: "hide",
+        animations: "disabled",
+        fullPage: false,
+      });
+  }
+  async function login(role: keyof typeof staffKeys, width = 390) {
+    const page = await browser.newPage({
+      locale: "zh-CN",
+      timezoneId: "UTC",
+      viewport: { width, height: width === 390 ? 844 : 900 },
+      hasTouch: width === 390,
+      isMobile: width === 390,
+      reducedMotion: "reduce",
+      acceptDownloads: true,
+    });
+    page.setDefaultTimeout(15000);
+    page.on("pageerror", (err) => errors.push(err.message));
+    await page.goto(host + "/staff/");
+    await page.getByLabel("当班角色").selectOption(role);
+    await page.getByLabel("本地开发密码").fill(staffKeys[role]);
+    const auth = await act(page, "staffLogin", button(page, "进入工作台"));
+    csrf.set(page, auth.csrf);
+    await button(page, "退出").waitFor();
+    return page;
+  }
+  const ops = await login("operations");
+  const itemId = "field-notebook",
+    wishId = "orchard-ball",
+    physical = "自然观察手册",
+    wish = "草地嗅闻球",
+    reason = "实物到库，已复点";
+  const catalogue = async (id: string) =>
+    (await member("catalogue")).items.find((r: { id: string }) => r.id === id);
+  const physicalCard = card(ops, itemId),
+    wishCard = card(ops, wishId);
+  await open(ops, "商品管理", "catalogueDesk");
+  async function create(isWish: boolean) {
+    const title = isWish ? "新增心愿" : "新增实物",
+      id = isWish ? wishId : itemId;
+    await button(ops, "＋ " + title).click();
+    const form = dialog(ops, title);
+    if (isWish) await form.getByLabel("所属住户").selectOption("pip");
+    await form
+      .getByLabel(isWish ? "心愿名称" : "商品名称")
+      .fill(isWish ? wish : physical);
+    const price = form.getByLabel(isWish ? "每份金额（美元）" : "单价（美元）");
+    await price.fill("0.001");
+    await form
+      .getByLabel(isWish ? "目标份数" : "初始库存（件）")
+      .fill(isWish ? "4" : "10");
+    await form.getByText(/自定义商品编号/).click();
+    await form.getByLabel("商品编号", { exact: true }).fill(id);
+    const save = button(form, "确认创建");
+    assert.ok(await save.isDisabled());
+    await price.fill(isWish ? "1.25" : "6.80");
+    if (isWish) {
+      await form.getByText("筹集目标 $5.00 · 共 4 份").waitFor();
+      await form.getByLabel("创建后立即上架").check();
+      await fits(ops, "catalogue-create");
+    }
+    const product = await act(ops, "saveGood", save, id);
+    assert.equal(product.listed, isWish);
+    await form.waitFor({ state: "hidden" });
+    await card(ops, id).waitFor();
+    return product;
+  }
+  await create(false);
+  assert.ok(!(await catalogue(itemId)));
+  await button(ops, "已下架").click();
+  await physicalCard.waitFor();
+  await button(physicalCard, "编辑与调价").click();
+  const edit = dialog(ops, "编辑实物");
+  await edit.getByLabel("单价（美元）").fill("7.25");
+  await edit.getByLabel("商品名称").fill(physical + " · 春季版");
+  assert.equal(
+    (await act(ops, "saveGood", button(edit, "保存修改"), itemId)).price,
+    725,
+  );
+  await physicalCard.getByText(physical + " · 春季版").waitFor();
+  async function listing(r: Locator, id: string, on: boolean) {
+    const label = on ? "上架" : "下架";
+    await button(r, label).click();
+    const box = dialog(ops, label + "确认");
+    const updated = await act(
+      ops,
+      "setGoodListing",
+      button(box, "确认" + label),
+      id,
+    );
+    assert.equal(updated.listed, on);
+    await box.waitFor({ state: "hidden" });
+    await r.waitFor();
+  }
+  await listing(physicalCard, itemId, true);
+  assert.equal((await catalogue(itemId)).price, 725);
+  await button(physicalCard, "调整库存").click();
+  const adjustment = dialog(ops, "调整库存");
+  await adjustment.getByLabel("调整方向").selectOption("-1");
+  const quantity = adjustment.getByLabel("调整数量（件）");
+  await quantity.fill("11");
+  const adjust = button(adjustment, "确认调整");
+  assert.ok(await adjust.isDisabled());
+  await adjustment.getByLabel("调整方向").selectOption("1");
+  await quantity.fill("2");
+  assert.ok(await adjust.isDisabled());
+  await adjustment.getByLabel("调整原因").fill(reason);
+  await adjustment.getByText(/调整后可用 12 件/).waitFor();
+  await fits(ops, "catalogue-adjust");
+  const restocked = await act(ops, "adjustStock", adjust, itemId);
+  assert.equal(restocked.stock, 12);
+  await physicalCard.waitFor();
+  const address = await member("address", "", {
+    recipient: "测试收件人",
+    delivery: "仅在本地测试订单使用的模拟地址",
+  });
+  const buy = async (quantity: number) =>
+    member("purchase", "", {
+      good: itemId,
+      quantity,
+      address: address.id,
+      expected_price: 725,
+    });
+  const cancelled = await buy(1);
+  await member("cancelRetail", cancelled.id, {});
+  const reserved = await buy(3);
+  assert.equal(reserved.amount, 2175);
+  await act(ops, "catalogueDesk", button(ops, "刷新"));
+  await physicalCard.getByText("3 件", { exact: true }).waitFor();
+  await listing(physicalCard, itemId, false);
+  assert.ok(!(await catalogue(itemId)));
+  assert.equal((await member("retailPay", reserved.id, {})).state, "paid");
+  await act(ops, "catalogueDesk", button(ops, "刷新"));
+  const history = dialog(ops, "库存流水");
+  const ledger = await act(
+    ops,
+    "stockHistory",
+    button(physicalCard, "库存流水"),
+    itemId,
+  );
+  for (const key of ["opening", "adjust", "reserve", "release", "sale"])
+    assert.ok(
+      ledger.items.some((x: { kind: string }) => x.kind === key),
+      key,
+    );
+  await history.getByText(reason, { exact: true }).waitFor();
+  await history.getByText("支付确认", { exact: true }).waitFor();
+  await history.getByText("用户取消订单", { exact: true }).waitFor();
+  await fits(ops, "catalogue-ledger");
+  await button(history, "关闭").click();
+  await listing(physicalCard, itemId, true);
+  assert.equal((await catalogue(itemId)).stock, 9);
+  await create(true);
+  await button(wishCard, "编辑与调价").click();
+  const revise = dialog(ops, "编辑心愿");
+  await revise.getByLabel("每份金额（美元）").fill("1.50");
+  assert.equal(
+    (await act(ops, "saveGood", button(revise, "保存修改"), wishId)).target,
+    600,
+  );
+  const wishlist = async () =>
+    (await member("wishlist", "pip")).items.find(
+      (r: { id: string }) => r.id === wishId,
+    );
+  assert.equal((await wishlist()).target, 600);
+  const pledge = await member("purchase", "", {
+    good: wishId,
+    quantity: 1,
+    expected_price: 150,
+  });
+  await act(ops, "catalogueDesk", button(ops, "刷新"));
+  await wishCard.getByText(/名称和价格已锁定/).waitFor();
+  assert.equal(await button(wishCard, "编辑与调价").count(), 0);
+  assert.equal(await button(wishCard, "调整库存").count(), 0);
+  await listing(wishCard, wishId, false);
+  assert.ok(!(await wishlist()));
+  assert.equal((await member("retailPay", pledge.id, {})).state, "contributed");
+  await act(ops, "catalogueDesk", button(ops, "刷新"));
+  await listing(wishCard, wishId, true);
+  await view(ops).getByRole("searchbox").fill("Pip");
+  await wishCard.getByText("已筹 $1.50").waitFor();
+  await fits(ops, "catalogue-wish");
+  const finish = await member("purchase", "", {
+    good: wishId,
+    quantity: 3,
+    expected_price: 150,
+  });
+  await member("retailPay", finish.id, {});
+  await act(ops, "catalogueDesk", button(ops, "刷新"));
+  await wishCard.getByText("已筹满", { exact: true }).waitFor();
+  for (const action of ["编辑与调价", "上架", "下架"])
+    assert.equal(await button(wishCard, action).count(), 0);
+  const finance = await login("finance");
+  const list = await open(finance, "商品管理", "catalogueDesk");
+  const f = card(finance, itemId);
+  await f.waitFor();
+  for (const label of [
+    "＋ 新增实物",
+    "＋ 新增心愿",
+    "实物履约",
+    "前往实物履约",
+    "前往心愿开箱",
+    "编辑与调价",
+    "下架",
+    "上架",
+    "调整库存",
+  ])
+    assert.equal(await button(finance, label).count(), 0, label);
+  await button(finance, "实物").click();
+  await view(finance).getByRole("searchbox").fill(physical);
+  await f.waitFor();
+  await fits(finance, "catalogue-finance");
+  await act(finance, "stockHistory", button(f, "库存流水"), itemId);
+  await dialog(finance, "库存流水").getByText(reason).waitFor();
+  const api = operations.adjustStock;
+  const denied = await finance.request.post(
+    host + api.path.replace("{id}", itemId),
+    {
+      headers: { "X-CSRF-Token": csrf.get(finance)! },
+      data: {
+        version: list.items.find((r: { id: string }) => r.id === itemId)
+          .version,
+        request_id: uuid(),
+        delta: 1,
+        reason: "财务账号验证",
+      },
+    },
+  );
+  assert.equal(denied.status(), 403);
+  assert.equal((await catalogue(itemId)).stock, 9);
+  const admin = await login("admin", 1280);
+  await open(admin, "商品管理", "catalogueDesk");
+  await button(card(admin, itemId), "调整库存").waitFor();
+  await fits(admin, "catalogue-desktop");
+  // An out-of-date form must not overwrite a newer price from another shift.
+  await button(card(admin, itemId), "编辑与调价").click();
+  const stale = dialog(admin, "编辑实物");
+  await stale.getByLabel("单价（美元）").fill("8.00");
+  await view(ops).getByRole("searchbox").fill(physical);
+  await button(physicalCard, "编辑与调价").click();
+  await edit.getByLabel("单价（美元）").fill("7.50");
+  await act(ops, "saveGood", button(edit, "保存修改"), itemId);
+  await button(stale, "保存修改").click();
+  await stale.getByText(/商品、库存或上架状态已变化/).waitFor();
+  assert.equal((await catalogue(itemId)).price, 750);
+  const keeper = await login("keeper");
+  assert.equal(await button(keeper, "商品管理").count(), 0);
+  const audit = await db.tx((sql) => sql("select action,detail from audit"));
+  for (const op of ["adjustStock", "saveGood", "setGoodListing"])
+    assert.ok(
+      audit.some((r) => r.action === op),
+      op,
+    );
+  assert.ok(!JSON.stringify(audit).includes(reason));
+  assert.deepEqual(errors, []);
+  console.log(
+    "Catalogue passed in mobile and desktop Chrome: physical and wish publishing, price conflicts, reservations and releases, sales and adjustments, stock history and access controls.",
+  );
+} finally {
+  await chrome?.close();
+  await app.close();
+  await db.close();
+  await rm(root, { recursive: true, force: true });
+}

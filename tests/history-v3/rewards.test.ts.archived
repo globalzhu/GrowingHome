@@ -1,0 +1,366 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import assert from "node:assert/strict";
+import { database } from "../services/api/db";
+import { DAY, day, nonce, sha, sign } from "../services/api/base";
+import { server } from "../services/api/server";
+import {
+  inventory,
+  issueSnack,
+  openChest,
+  sponsorLimit,
+} from "../services/api/rewards";
+import { Worker } from "../services/worker/worker";
+import { seed } from "../services/api/welfare";
+const start = Date.parse("2026-12-10T10:00:00Z");
+function secretFor(user: string, now: number, min: number, max: number) {
+  for (let i = 0; i < 10000; i++) {
+    const secret = "qa-" + i;
+    const draw =
+      Buffer.from(
+        sign(secret, JSON.stringify(["chest-v1", user, day(now)])),
+        "hex",
+      ).readUInt32BE(0) /
+      2 ** 32;
+    if (draw >= min && draw < max) return secret;
+  }
+  throw Error("No test key selected");
+}
+
+test("chests draw once, cap sponsorship, and redeem a private snack through the order worker", async (t) => {
+  const db = await database();
+  let now = start;
+  const env = {
+    local: true,
+    secret: "reward-fixture",
+    now: () => now,
+    mail: async () => {},
+    staffKeys: {},
+    mediaBase: "http://test/media",
+  };
+  const app = await server(db, env, ".local/media");
+  await app.listen(0, "127.0.0.1");
+  const base = await app.getUrl();
+  t.after(async () => {
+    await app.close();
+    await db.close();
+  });
+  await db.tx(async (sql) => {
+    for (const id of [
+      "alice",
+      "bob",
+      "carol",
+      "dave",
+      "erin",
+      "frank",
+      "guest",
+    ]) {
+      await sql(
+        "insert into users(id,nickname,guest,adult,created_ms) values($1,$1,$2,true,$3)",
+        [id, id === "guest", now],
+      );
+      await sql(
+        "insert into sessions(id,user_id,access_hash,refresh_hash,access_until,refresh_until) values($1,$1,$2,$2,$3,$3)",
+        [id, sha(id), now + 10 * DAY],
+      );
+    }
+  });
+  const owned = (user: string) => db.tx((sql) => inventory(sql, user));
+  const issue = (user: string) => db.tx((sql) => issueSnack(sql, user, now));
+  const chest = (user: string, key: string) =>
+    db.tx((sql) => openChest(sql, user, now, key));
+  const make = (
+    user: string,
+    id: string,
+    key: string,
+    slot = "pip-" + day(now) + "-snack",
+    sponsored = true,
+  ) =>
+    post(user, "/orders", key, {
+      slot_id: slot,
+      sponsored,
+      ...(id ? { reward_id: id } : {}),
+    });
+  async function post(user: string, path: string, key: string, b: object) {
+    const r = await fetch(base + "/api/v1" + path, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer " + user,
+        "content-type": "application/json",
+        "idempotency-key": key,
+      },
+      body: JSON.stringify(b),
+    });
+    return { s: r.status, v: await r.json() };
+  }
+  await t.test(
+    "one member-day draw even on concurrent requests, all outcomes covered",
+    async () => {
+      const k = secretFor("alice", now, 0, 0.05);
+      const [a, b] = await Promise.all([chest("alice", k), chest("alice", k)]);
+      assert.deepEqual(a, b);
+      assert.equal(a.kind, "snack");
+      assert.deepEqual(await chest("alice", "a-different-secret"), a);
+      assert.equal((await owned("alice")).length, 1);
+      const kinds = [
+        ["bob", "hearts", 0.05, 0.35],
+        ["carol", "sticker", 0.35, 0.6],
+        ["dave", "frame", 0.6, 0.85],
+        ["erin", "avatar_frame", 0.85, 1],
+      ] as const;
+      for (const [u, kind, min, max] of kinds) {
+        const r = await chest(u, secretFor(u, now, min, max));
+        assert.equal(r.kind, kind);
+        assert.equal(r.hearts, kind === "hearts" ? Number(r.value) : 0);
+      }
+      const sticker = (await owned("carol"))[0];
+      assert.equal(
+        (await make("carol", sticker.id, "invalid")).v.error.code,
+        "NOT_A_SNACK_VOUCHER",
+      );
+    },
+  );
+  await t.test(
+    "ownership, snack-only restrictions and animal welfare are enforced before redemption",
+    async () => {
+      const r = (await owned("alice"))[0];
+      assert.equal((await make("bob", r.id, "cross-account")).s, 404);
+      assert.equal((await make("guest", r.id, "guest")).s, 403);
+      assert.equal(
+        (await make("alice", r.id, "meal", "pip-" + day(now) + "-meal")).v.error
+          .code,
+        "SNACK_ONLY",
+      );
+      assert.equal(
+        (await make("alice", r.id, "paid", undefined, false)).s,
+        422,
+      );
+      await db.tx((sql) => sql("update pets set health='resting'"));
+      assert.equal(
+        (await make("alice", r.id, "resting")).v.error.code,
+        "PET_UNAVAILABLE",
+      );
+      assert.equal((await owned("alice"))[0].redeemed, false);
+      await assert.rejects(issue("carol"), { code: "NO_SPONSORED_SLOT" });
+      assert.equal(
+        (await chest("frank", secretFor("frank", now, 0, 0.05))).kind,
+        "hearts",
+      );
+      await db.tx((sql) => sql("update pets set health='active'"));
+    },
+  );
+  await t.test(
+    "one live order, idempotent replay, refund releases the voucher, service consumes it",
+    async () => {
+      const r = (await owned("alice"))[0];
+      const pair = await Promise.all([
+        make("alice", r.id, "first"),
+        make("alice", r.id, "second"),
+      ]);
+      assert.deepEqual(pair.map((x) => x.s).sort(), [200, 409]);
+      assert.equal(
+        pair.find((x) => x.s === 409)!.v.error.code,
+        "VOUCHER_ALREADY_USED",
+      );
+      const idx = pair.findIndex((x) => x.s === 200),
+        key = idx === 0 ? "first" : "second",
+        o = pair[idx].v;
+      assert.equal(o.state, "paid");
+      assert.equal(o.amount_minor, 0);
+      assert.equal((await owned("alice"))[0].redeemed, true);
+      assert.deepEqual((await make("alice", r.id, key)).v, o);
+      assert.equal(
+        (await make("alice", "", key)).v.error.code,
+        "IDEMPOTENCY_CONFLICT",
+      );
+      assert.equal(
+        (await post("alice", "/orders/" + o.id + "/cancel", "cancel", {})).v
+          .state,
+        "refunded",
+      );
+      assert.equal((await owned("alice"))[0].redeemed, false);
+      const again = (await make("alice", r.id, "new-attempt")).v;
+      assert.equal(again.state, "paid");
+      let dispatches = 0;
+      const worker = new Worker(
+        db,
+        env,
+        async () => {
+          dispatches++;
+          return { status: "served", units: 1 };
+        },
+        async () => ({ kind: "video", media: { landscape: "sample.mp4" } }),
+      );
+      await worker.tick();
+      await worker.tick();
+      assert.equal(dispatches, 1);
+      assert.equal(
+        (await make("alice", r.id, "new-attempt")).v.state,
+        "served",
+      );
+      assert.equal(
+        (await make("alice", r.id, "after-service")).v.error.code,
+        "VOUCHER_ALREADY_USED",
+      );
+      assert.equal(
+        (await post("alice", "/orders/" + again.id + "/cancel", "cancel2", {}))
+          .v.error.code,
+        "ALREADY_SERVED",
+      );
+      assert.equal((await owned("alice"))[0].redeemed, true);
+    },
+  );
+  await t.test(
+    "same-day exchange and welcome grants share the issuance limit without blocking later dates",
+    async () => {
+      const offer = async (user: string, pet: string, installation: string) => {
+        const { device_token } = (
+          await post(user, "/welcome/device", "device", { installation })
+        ).v;
+        const result = await post(
+          user,
+          "/pets/" + pet + "/welcome-offer",
+          "offer",
+          { device_token },
+        );
+        assert.equal(result.s, 200);
+        const c = result.v;
+        assert.equal(c.state, "available");
+        return {
+          slot_id: c.slot_id,
+          sponsored: true,
+          welcome: {
+            device_token,
+            challenge_id: c.challenge_id,
+            answer: c.left + c.right,
+          },
+        };
+      };
+      const first = await offer("alice", "moss", nonce()),
+        guestKey = nonce();
+      assert.equal(first.slot_id, "moss-" + day(now) + "-snack");
+      assert.equal(
+        (await post("alice", "/orders", "welcome", first)).v.state,
+        "paid",
+      );
+      assert.equal(
+        (await post("alice", "/orders", "welcome-repeat", first)).v.error.code,
+        "SPONSOR_ALREADY_USED",
+      );
+      const today = await offer("guest", "pip", guestKey);
+      assert.equal(today.slot_id, "pip-" + day(now) + "-snack");
+      const e = await issue("alice");
+      assert.equal((await owned("alice")).length, 2);
+      assert.equal(e.kind, "snack");
+      await assert.rejects(issue("alice"), { code: "SNACK_EXCHANGE_LIMIT" });
+      await issue("bob");
+      await issue("carol");
+      assert.equal(sponsorLimit, 5);
+      await assert.rejects(issue("dave"), { code: "SPONSOR_DAILY_LIMIT" });
+      assert.equal(
+        (await post("guest", "/orders", "daily-welcome", today)).v.error.code,
+        "SPONSOR_DAILY_LIMIT",
+      );
+      const tomorrow = await offer("guest", "pip", guestKey);
+      assert.equal(tomorrow.slot_id, "pip-" + day(now + DAY) + "-snack");
+      now += DAY;
+      await db.tx((sql) => seed(sql, now));
+      assert.equal((await issue("dave")).kind, "snack");
+      const next = await offer("guest", "pip", guestKey);
+      assert.equal(next.slot_id, tomorrow.slot_id);
+      assert.equal(
+        (await post("guest", "/orders", "next-day", next)).v.state,
+        "paid",
+      );
+      assert.equal(
+        (await chest("alice", secretFor("alice", now, 0, 0.05))).kind,
+        "snack",
+      );
+    },
+  );
+  await t.test(
+    "a saved voucher cannot exceed the service-day global cap when other animals still have room",
+    async () => {
+      const vouchers = (
+        await Promise.all(["alice", "bob", "carol", "dave"].map(owned))
+      )
+        .flat()
+        .filter((r) => r.kind === "snack" && !r.redeemed);
+      assert.equal(vouchers.length, 5);
+      let i = 0;
+      for (const user of ["alice", "bob", "carol", "dave"]) {
+        const r = (await owned(user)).find(
+          (x) => x.kind === "snack" && !x.redeemed,
+        )!;
+        assert.equal(
+          (
+            await make(
+              user,
+              r.id,
+              "booked" + i,
+              (i++ < 2 ? "moss-" : "clover-") + day(now) + "-snack",
+            )
+          ).s,
+          200,
+        );
+      }
+      const spare = (await owned("alice")).find(
+        (x) => x.kind === "snack" && !x.redeemed,
+      )!;
+      assert.equal(
+        (await make("alice", spare.id, "over-cap")).v.error.code,
+        "SPONSOR_DAILY_LIMIT",
+      );
+      assert.equal(
+        (
+          await make(
+            "alice",
+            spare.id,
+            "deferred",
+            "pip-" + day(now + DAY) + "-snack",
+          )
+        ).s,
+        200,
+      );
+      assert.equal(
+        (await chest("erin", secretFor("erin", now, 0, 0.05))).kind,
+        "hearts",
+      );
+    },
+  );
+});
+
+test("legacy chests keep the original balance across two database restarts", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "gh-reward-migration-"));
+  let db = await database(dir);
+  t.after(async () => {
+    await db.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  await db.tx(async (sql) => {
+    await sql(
+      "insert into users(id,nickname,guest,created_ms) values('old','Old',false,0)",
+    );
+    await sql(
+      "insert into awards values('old',$1,'chest',3),('old',$1,'adopt',1)",
+      [day(start)],
+    );
+  });
+  for (let i = 0; i < 2; i++) {
+    await db.close();
+    db = await database(dir);
+    await db.tx(async (sql) => {
+      assert.equal((await inventory(sql, "old")).length, 1);
+      assert.equal(
+        (await openChest(sql, "old", start, "unrelated-key")).hearts,
+        3,
+      );
+      assert.deepEqual(
+        await sql("select kind,points from awards where owner_id='old'"),
+        [{ kind: "adopt", points: 1 }],
+      );
+    });
+  }
+});

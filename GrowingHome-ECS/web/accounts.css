@@ -1,0 +1,57 @@
+.gh-login-page { padding: 0; }
+#gh-login {
+  min-height: 100vh;
+  min-height: 100svh;
+  max-width: 448px;
+  display: grid;
+  align-items: center;
+  padding: max(20px, env(safe-area-inset-top)) 16px max(20px, env(safe-area-inset-bottom));
+}
+#gh-login .card { margin: 0; padding: clamp(20px, 6vw, 32px); }
+#gh-login .brand { gap: 10px; font-size: 18px; }
+#gh-login h1 { margin: 24px 0 6px; font-size: 24px; }
+#gh-login .gh-form { margin-top: 24px; gap: 16px; }
+#gh-login .btn { min-height: 46px; font-size: 16px; }
+#gh-login .muted, #gh-account .muted { font-size: 14px; line-height: 1.6; }
+
+.gh-form:not([hidden]) { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.gh-form label { display: grid; gap: 6px; font-size: 14px; }
+.gh-form input, #gh-account textarea { min-width: 0; font-size: 16px; line-height: 1.5; }
+.gh-form .muted { margin-top: -6px; }
+#gh-account-entry { align-self: flex-start; }
+#gh-account {
+  width: min(94vw, 460px);
+  max-height: 90vh;
+  max-height: 90dvh;
+  padding: 0 20px 20px;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+#gh-account::backdrop { background: #142b2b70; }
+#gh-account .card-head:first-child {
+  position: sticky;
+  top: 0;
+  background: var(--card);
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 12px;
+}
+#gh-account h2 { margin: 0; font-size: 19px; }
+#gh-account h3 { margin: 0; font-size: 16px; }
+#gh-account .btn { min-height: 40px; flex-shrink: 0; }
+#gh-account .row { flex-wrap: wrap; margin: 0; }
+#gh-account .row .btn { flex-grow: 1; }
+#gh-account details, #gh-account section { margin-top: 14px; border-top: 1px solid var(--line); }
+#gh-account section { padding-top: 18px; }
+#gh-account summary { padding: 14px 0; font-size: 15px; font-weight: 600; cursor: pointer; }
+#gh-account .list { margin-top: 4px; }
+#gh-account #gh-invite { display: grid; gap: 10px; font-size: 14px; }
+#gh-account [hidden] { display: none !important; }
+#gh-login [role=status], #gh-account [role=status] { font-size: 14px; line-height: 1.5; color: var(--moss); }
+#gh-login [role=status]:empty, #gh-account [role=status]:empty { display: none; }
+#gh-account .btn.gh-remove, #gh-login .gh-error, #gh-account .gh-error { color: #a03828; border-color: currentColor; }
+@media (prefers-color-scheme: dark) {
+  #gh-login .brand, #gh-account-entry, #gh-account .btn.ghost,
+  #gh-login [role=status], #gh-account [role=status] { color: #a8d8b6; border-color: currentColor; }
+  #gh-account .btn.gh-remove, #gh-login .gh-error, #gh-account .gh-error { color: #ffab9b; }
+}

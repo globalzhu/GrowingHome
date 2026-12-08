@@ -1,0 +1,439 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { operations } from "../packages/contracts/operations";
+import { database, type Row } from "../services/api/db";
+import { server } from "../services/api/server";
+import { nonce, uuid, day, sha, DAY } from "../services/api/base";
+import { seed } from "../services/api/welfare";
+import { readFile } from "node:fs/promises";
+
+const start = Date.parse("2027-02-11T11:30:00Z"),
+  minute = 60000;
+async function setup(t: test.TestContext) {
+  const db = await database(),
+    clock = { now: start };
+  const staffKeys = {
+    operations: nonce(),
+    admin: nonce(),
+    keeper: nonce(),
+    support: nonce(),
+    vet: nonce(),
+    finance: nonce(),
+  };
+  const app = await server(
+    db,
+    {
+      staffKeys,
+      local: true,
+      secret: nonce(),
+      now: () => clock.now,
+      mail: async () => {},
+      mediaBase: "",
+    },
+    ".",
+  );
+  await app.listen(0, "127.0.0.1");
+  t.after(async () => {
+    await app.close();
+    await db.close();
+  });
+  const host = await app.getUrl(),
+    headers: Record<string, Record<string, string>> = {};
+  const q = (s: string, ...args: unknown[]) => db.tx((sql) => sql(s, args));
+  await db.tx((sql) => seed(sql, start));
+  for (const who of ["family", "reader", "friend", "guest"]) {
+    await q(
+      "insert into users(id,nickname,adult,guest,created_ms) values($1,'Never on a roster',true,$2,$3)",
+      who,
+      who === "guest",
+      start,
+    );
+    await q(
+      "insert into sessions(id,user_id,access_hash,refresh_hash,access_until,refresh_until) values($1,$1,$2,$2,$3,$3)",
+      who,
+      sha(who),
+      start + 2 * DAY,
+    );
+    headers[who] = { authorization: "Bearer " + who };
+  }
+  async function call(
+    who: string,
+    op: keyof typeof operations,
+    id = "",
+    body?: Row,
+    expected = 200,
+  ) {
+    const spec = operations[op];
+    const res = await fetch(host + spec.path.replace("{id}", id), {
+      method: spec.method,
+      headers: { ...headers[who], "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const v = await res.json();
+    if (expected)
+      assert.equal(res.status, expected, op + " " + JSON.stringify(v.error));
+    if (op === "staffLogin")
+      headers[who] = {
+        cookie: res.headers.get("set-cookie")!.split(";")[0],
+        "x-csrf-token": v.csrf,
+      };
+    if (res.ok && spec.path.includes("/visits/"))
+      assert.match(res.headers.get("cache-control")!, /no-store/);
+    return v;
+  }
+  for (const [role, password] of Object.entries(staffKeys))
+    await call(role, "staffLogin", "", { role, password });
+  const offer = (extra: Row = {}) => ({
+    site_id: "garden",
+    site_name: "Orchard",
+    capacity: 1,
+    guide: "Meet your keeper at the gate",
+    duration_minutes: 30,
+    starts_at: new Date(start + 20 * minute).toISOString(),
+    public_at: new Date(start).toISOString(),
+    price_minor: 250,
+    request_id: uuid(),
+    ...extra,
+  });
+  const schedule = (extra?: Row) =>
+    call("operations", "createVisit", "", offer(extra));
+  const reserve = (s: Row) => ({
+    slot_id: s.id,
+    expected_price: s.price_minor,
+    rules_accepted: true,
+    request_id: uuid(),
+  });
+  const toggle = (enabled: boolean) =>
+    call("admin", "flag", "visits", { enabled });
+  const admit = (s: Row, code: string, expected = 200, role = "keeper") =>
+    call(
+      role,
+      "redeemVisit",
+      s.id,
+      { code, hygiene: true, briefed: true },
+      expected,
+    );
+  const wallet = async (who: string) =>
+    (await call(who, "myVisits")).items as Row[];
+  return { clock, q, call, offer, schedule, reserve, toggle, admit, wallet };
+}
+
+test("guided tours enforce priority on the server, reopen withdrawn seats and serialize the last reservation", async (t) => {
+  const { clock, q, call, offer, reserve, toggle, wallet } = await setup(t);
+  const config = offer({ public_at: new Date(start + minute).toISOString() });
+  const s = await call("operations", "createVisit", "", config);
+  assert.equal((await call("admin", "createVisit", "", config)).id, s.id);
+  await call("operations", "createVisit", "", { ...config, capacity: 5 }, 409);
+  await call("operations", "createVisit", "", offer(), 409);
+  await call(
+    "operations",
+    "createVisit",
+    "",
+    offer({ starts_at: new Date(start).toISOString() }),
+    422,
+  );
+  await call(
+    "operations",
+    "createVisit",
+    "",
+    offer({ public_at: new Date(start + DAY).toISOString() }),
+    422,
+  );
+  assert.deepEqual((await call("reader", "visitSlots")).items, []);
+  const first = reserve(s);
+  assert.equal(
+    (await call("family", "bookVisit", "", first, 409)).error.code,
+    "FEATURE_CLOSED",
+  );
+  await toggle(true);
+  await call("guest", "bookVisit", "", first, 403);
+  await call(
+    "reader",
+    "bookVisit",
+    "",
+    { ...first, rules_accepted: false },
+    422,
+  );
+  await q(
+    "insert into adoptions(user_id,pet,active,certificate,started) values('family','pip',true,'guardian',$1)",
+    start,
+  );
+  await q(
+    "insert into bond_events values('family','pip','pat','a',99,$1,$2)",
+    day(start),
+    start,
+  );
+  assert.equal(
+    (await call("family", "bookVisit", "", first, 403)).error.code,
+    "VISIT_PRIORITY",
+  );
+  await q("update bond_events set points=100 where user_id='family'");
+  assert.equal((await call("family", "visitSlots")).items[0].bookable, true);
+  await q("update adoptions set active=false where user_id='family'");
+  await call("family", "bookVisit", "", first, 403);
+  await q("update adoptions set active=true where user_id='family'");
+  await call("family", "bookVisit", "", { ...first, expected_price: 0 }, 409);
+  const [a, b] = await Promise.all(
+    [1, 2].map(() => call("family", "bookVisit", "", first)),
+  );
+  assert.equal(a.id, b.id);
+  assert.equal(a.code, b.code);
+  assert.equal(a.slot.remaining, 0);
+  assert.equal(
+    (await call("family", "bookVisit", "", reserve(s), 409)).error.code,
+    "VISIT_ALREADY_BOOKED",
+  );
+  await call("friend", "cancelVisit", a.id, {}, 404);
+  assert.deepEqual(await wallet("reader"), []);
+  assert.equal(
+    (await call("family", "cancelVisit", a.id, {})).refunded_minor,
+    250,
+  );
+  const second = await call("family", "bookVisit", "", reserve(s));
+  assert.notEqual(second.code, a.code);
+  assert.equal(
+    (await call("family", "bookVisit", "", first)).state,
+    "declined",
+  );
+  await call("family", "cancelVisit", second.id, {});
+  clock.now += minute;
+  const choices = await Promise.all(
+    ["reader", "friend"].map((who) =>
+      call(who, "bookVisit", "", reserve(s), 0),
+    ),
+  );
+  assert.equal(choices.filter((c) => c.state === "approved").length, 1);
+  assert.equal(choices.find((c) => c.error).error.code, "VISIT_FULL");
+  assert.equal((await call("reader", "visitSlots")).items[0].remaining, 0);
+  assert.equal(
+    (await q("select 1 from visit_finance_entries where kind='payment'"))
+      .length,
+    3,
+  );
+  assert.equal(
+    (await q("select 1 from visit_finance_entries where kind='refund'")).length,
+    2,
+  );
+});
+
+test("an admission requires the holder's pass, the right venue, hygiene and briefing, exactly once in the entry window", async (t) => {
+  const { clock, q, call, schedule, reserve, toggle, admit, wallet, offer } =
+    await setup(t);
+  await toggle(true);
+  const slot = await schedule({ capacity: 2 }),
+    other = await schedule({ site_id: "pond" });
+  const ticket = await call("reader", "bookVisit", "", reserve(slot));
+  const noShow = await call("family", "bookVisit", "", reserve(slot));
+  assert.match(ticket.code, /^[A-Z0-9]{10}$/);
+  for (const role of ["support", "vet", "finance"])
+    await call(role, "visitRoster", slot.id, undefined, 403);
+  await call("keeper", "createVisit", "", offer(), 403);
+  await call("keeper", "cancelVisitSlot", slot.id, { confirm: true }, 403);
+  const roster = await call("keeper", "visitRoster", slot.id);
+  assert.equal(roster.items.length, 2);
+  assert.ok(roster.items.every((x: Row) => x.code === null));
+  assert.doesNotMatch(
+    JSON.stringify(roster),
+    /Never on a roster|owner_id|nickname|email/,
+  );
+  assert.deepEqual((await call("keeper", "applications")).items, []);
+  await call(
+    "admin",
+    "moveApplication",
+    ticket.id,
+    { state: "completed" },
+    409,
+  );
+  clock.now += 5 * minute - 1;
+  assert.equal(
+    (await admit(slot, ticket.code, 409)).error.code,
+    "VISIT_TOO_EARLY",
+  );
+  clock.now++;
+  await call(
+    "keeper",
+    "redeemVisit",
+    slot.id,
+    { code: ticket.code, hygiene: true, briefed: false },
+    422,
+  );
+  await call(
+    "keeper",
+    "redeemVisit",
+    slot.id,
+    { code: ticket.code, briefed: true },
+    422,
+  );
+  await admit(other, ticket.code, 404);
+  const attempts = await Promise.all([
+    admit(slot, ticket.code, 0),
+    admit(slot, ticket.code, 0, "operations"),
+  ]);
+  assert.equal(
+    attempts.filter((a) => a.state === "completed" && a.code === null).length,
+    1,
+  );
+  assert.equal(attempts.find((a) => a.error).error.code, "VISIT_REDEEMED");
+  const [used] = await wallet("reader");
+  assert.equal(used.redeemed_ms, clock.now);
+  assert.equal(used.code, null);
+  assert.equal(used.can_cancel, false);
+  await call("reader", "cancelVisit", ticket.id, {}, 409);
+  assert.equal(
+    (await call("admin", "cancelVisitSlot", slot.id, { confirm: true }, 409))
+      .error.code,
+    "VISIT_HAS_ADMISSIONS",
+  );
+  assert.equal(
+    (
+      await q(
+        "select * from notices where kind='visit.redeemed' and ref=$1",
+        ticket.id,
+      )
+    ).length,
+    1,
+  );
+  assert.equal(
+    JSON.stringify(await q("select * from audit")).includes(ticket.code),
+    false,
+  );
+  assert.equal(
+    JSON.stringify(await q("select * from notices")).includes(ticket.code),
+    false,
+  );
+  clock.now = slot.ends_ms;
+  assert.equal((await wallet("family"))[0].state, "expired");
+  await admit(slot, noShow.code, 409);
+  await toggle(false);
+  assert.equal(
+    (await q("select 1 from visit_finance_entries where kind='refund'")).length,
+    0,
+  );
+});
+
+test("cancellation, closure and check-in races settle the correct ticket, and old codes cannot be reused", async (t) => {
+  const { clock, q, call, schedule, reserve, toggle, admit, wallet } =
+    await setup(t);
+  await toggle(true);
+  const closed = await schedule(),
+    slot = await schedule({ site_id: "pond", capacity: 2 });
+  const book = (s: Row, who = "reader") =>
+    call(who, "bookVisit", "", reserve(s));
+  const withdrawn = await book(closed);
+  await call("operations", "cancelVisitSlot", closed.id, { confirm: true });
+  await call("operations", "cancelVisitSlot", closed.id, { confirm: true });
+  await call("reader", "bookVisit", "", reserve(closed), 409);
+  assert.equal((await wallet("reader"))[0].refunded_minor, 250);
+  const old = await book(slot);
+  await toggle(false);
+  assert.equal(
+    (await wallet("reader")).find((x) => x.id === old.id)?.state,
+    "declined",
+  );
+  await toggle(true);
+  const active = await book(slot);
+  const other = await book(slot, "friend");
+  clock.now += 5 * minute;
+  await admit(closed, withdrawn.code, 409);
+  await admit(slot, old.code, 404);
+  const [cancellation, entry] = await Promise.all([
+    call("reader", "cancelVisit", active.id, {}, 0),
+    admit(slot, active.code, 0),
+  ]);
+  assert.notEqual(!!cancellation.error, !!entry.error);
+  const winner = (await wallet("reader")).find((x) => x.id === active.id)!;
+  assert.equal(winner.refunded_minor, winner.state === "completed" ? 0 : 250);
+  await toggle(false);
+  assert.equal((await wallet("friend"))[0].refunded_minor, 250);
+  await admit(slot, other.code, 409);
+  assert.equal(
+    (await q("select * from visit_finance_entries where kind='refund'")).length,
+    winner.state === "completed" ? 3 : 4,
+  );
+});
+
+test("legacy free passes remain valid without invented scan times and migration replay preserves rebookings", async (t) => {
+  const { clock, q, call, toggle, wallet, admit, reserve } = await setup(t);
+  await toggle(true);
+  await q(
+    "insert into visit_slots(id,starts_ms,capacity) values('legacy',$1,2)",
+    clock.now + minute,
+  );
+  await q(
+    "insert into applications(id,owner_id,kind,state,slot,ts) values('old','reader','visits','approved','legacy',$1),('scanned','friend','visits','completed','legacy',$1)",
+    start,
+  );
+  const migration = await readFile(
+    "services/api/migrations/062_visits.sql",
+    "utf8",
+  );
+  const replay = async () => {
+    for (const part of migration
+      .replace(/^--.*$/gm, "")
+      .split(/;\s*\n(?=(?:ALTER|CREATE|INSERT|DO)|\s*$)/)) {
+      if (part.trim()) await q(part);
+    }
+  };
+  await replay();
+  assert.equal((await wallet("friend"))[0].redeemed_ms, null);
+  const [old] = await wallet("reader");
+  assert.equal(old.slot.price_minor, 0);
+  await call("reader", "cancelVisit", old.id, {});
+  const fresh = await call("reader", "bookVisit", "", reserve(old.slot));
+  await replay();
+  await admit(old.slot, old.code, 404);
+  await admit(old.slot, fresh.code);
+  assert.equal((await q("select * from visit_finance_entries")).length, 0);
+});
+
+test("repeated wrong admission codes slow only that session at that venue, with no plaintext stored", async (t) => {
+  const { clock, q, call, schedule, reserve, toggle, admit } = await setup(t);
+  await toggle(true);
+  const a = await schedule(),
+    b = await schedule({ site_id: "pond" });
+  const one = await call("reader", "bookVisit", "", reserve(a)),
+    two = await call("friend", "bookVisit", "", reserve(b));
+  clock.now += 5 * minute;
+  for (let i = 0; i < 10; i++) await admit(a, "XXXXXXXXXX", 404);
+  await admit(a, one.code, 429);
+  await admit(b, two.code);
+  const rows = await q("select subject from attempts where kind='admission'");
+  assert.equal(rows.length, 10);
+  assert.ok(rows.every((row) => /^[0-9a-f]{64}$/.test(row.subject)));
+  assert.doesNotMatch(
+    JSON.stringify(await q("select * from audit")),
+    /XXXXXXXXXX/,
+  );
+  clock.now += minute;
+  await admit(a, one.code);
+  assert.equal(
+    (await q("select subject from attempts where kind='admission'")).length,
+    0,
+  );
+});
+
+test("a level-five keeper qualifies across residents without borrowing the active family badge", async (t) => {
+  const { call, q, toggle, schedule, reserve } = await setup(t);
+  await toggle(true);
+  const tour = await schedule({
+    public_at: new Date(start + minute).toISOString(),
+  });
+  await q(
+    "insert into bond_events values ('reader','moss','pat','1',500,$1,$2),('reader','pip','pat','2',249,$1,$2)",
+    day(start),
+    start,
+  );
+  const request = reserve(tour);
+  await call("reader", "bookVisit", "", request, 403);
+  await q(
+    "update bond_events set points=250 where user_id='reader' and pet='pip'",
+  );
+  const scheduleForReader = await call("reader", "visitSlots");
+  assert.equal(scheduleForReader.guardian, false);
+  assert.equal(scheduleForReader.keeper_priority, true);
+  assert.equal(scheduleForReader.items[0].bookable, true);
+  assert.equal(
+    (await call("reader", "bookVisit", "", request)).state,
+    "approved",
+  );
+});

@@ -1,0 +1,61 @@
+import Foundation
+
+@main struct SpendingHTTP {
+    static func main() async throws {
+        for cents in [0,1,10,105,1999,1_000_000] {
+            precondition(SpendingDraft.parseUSD(SpendingDraft.displayUSD(cents))==cents)
+        }
+        precondition(SpendingDraft.parseUSD(" 1,5 ")==150)
+        for invalid in ["", "-1", "1,000.00", "10.999", "10000.01", "1e5", "1..2"] {
+            precondition(SpendingDraft.parseUSD(invalid)==nil)
+        }
+        let env=ProcessInfo.processInfo.environment, owner="guard"
+        let client=Client(testOrigin:URL(string:env["GH_CHECK_ORIGIN"]!)!,testIdentity:Tokens(access_token:env["GH_CHECK_TOKEN"]!,refresh_token:"unused",user_id:owner,device_token:nil))
+        let status:SpendingStatus=try await client.request(.spendingStatus,owner:owner)
+        switch env["GH_CHECK_STAGE"] {
+        case "buy":
+            precondition(status.daily_reminder_minor==2000 && status.daily_cap_minor==nil && status.remaining==nil)
+            var draft=SpendingDraft(status:status,anonymous:false)
+            draft.limited=true;draft.cap=600;draft.reminder=150
+            let _:Empty=try await client.request(.updateSettings,body:draft.body(),owner:owner)
+            for pet in ["pip","clover"] {
+                let hold:Order=try await client.request(.createOrder,body:payload(["slot_id":pet+"-2027-02-03-snack"]),key:pet,owner:owner)
+                let _:Order=try await client.request(.pay,id:hold.id,body:payload(),key:hold.id,owner:owner)
+            }
+            struct Address:Decodable { let id:String }
+            let address:Address=try await client.request(.address,body:payload(["recipient":"Test","delivery":"Local address"]),owner:owner)
+            let _:Empty=try await client.request(.cartCheckout,body:payload(["address":address.id,"items":[["good":"park-postcards","quantity":1,"expected_price":400]]]),key:"cart",owner:owner)
+            print("Swift saved a daily reminder and limit, paid for two treats and reserved the balance in a cart.")
+        case "confirm":
+            precondition(status.night_confirmation && status.spent_minor==200 && status.reserved_minor==400 && status.remaining==0)
+            struct Cart: Decodable {let id:String;let amount:Int}
+            let carts:Items<Cart>=try await client.request(.cartOrders,owner:owner)
+            let order=carts.items[0]
+            let intent=PaymentIntent(kind:.cart,id:order.id,owner:owner,amount:order.amount)
+            do {
+                let _:Empty=try await client.request(.cartPay,id:order.id,body:intent.body(client:client,confirmed:false),key:order.id,owner:owner)
+                fatalError("Unconfirmed payment accepted")
+            } catch let e as APIError { precondition(e.error.code=="NIGHT_CONFIRMATION_REQUIRED") }
+            let body=try await intent.body(client:client,confirmed:true)
+            for _ in 0..<2 {
+                let _:Empty=try await client.request(.cartPay,id:order.id,body:body,key:order.id,owner:owner)
+            }
+            print("Swift verified that the third late payment required explicit confirmation and a retry did not charge twice.")
+        case "check":
+            precondition(!status.night_confirmation && status.spent_minor==600 && status.reserved_minor==0 && status.remaining==0)
+            let notes:Items<Note>=try await client.request(.notices,owner:owner)
+            precondition(notes.items.filter{$0.kind=="spending.reminder" && $0.category=="transaction" && $0.ref==status.day}.count==1)
+            do {
+                let _:Order=try await client.request(.createOrder,body:payload(["slot_id":"moss-2027-02-03-snack"]),key:"over",owner:owner)
+                fatalError("Cap exceeded")
+            } catch let e as APIError { precondition(e.error.code=="SPENDING_LIMIT") }
+            var draft=SpendingDraft(status:status,anonymous:true)
+            draft.limited=false
+            let _:Empty=try await client.request(.updateSettings,body:draft.body(),owner:owner)
+            let after:SpendingStatus=try await client.request(.spendingStatus,owner:owner)
+            precondition(after.daily_cap_minor==nil && after.daily_reminder_minor==150)
+            print("Swift saw exactly one reminder and verified the hard cap across categories before disabling it.")
+        default:fatalError("Invalid test stage")
+        }
+    }
+}

@@ -1,0 +1,639 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { operations } from "../packages/contracts/operations";
+import { database, type Row } from "../services/api/db";
+import { DAY, nonce, one, sha, sign, uuid } from "../services/api/base";
+import { server } from "../services/api/server";
+import { PGlite } from "@electric-sql/pglite";
+import { readFile } from "node:fs/promises";
+import {
+  postRetailRefund,
+  retailPaymentTick,
+} from "../services/api/retail-payments";
+import { openStock } from "../services/api/retail";
+import { hash } from "../services/api/password";
+import { expireAccounts } from "../services/api/auth";
+
+const start = Date.parse("2026-12-08T12:00:00Z");
+const cards = { good: "park-postcards", quantity: 2, expected_price: 400 },
+  tote = { good: "tote", quantity: 1, expected_price: 650 };
+const contents = [cards, tote];
+async function setup(t: test.TestContext) {
+  const db = await database(),
+    clock = { now: start };
+  const env = {
+    now: () => clock.now,
+    local: true,
+    secret: nonce(),
+    staffKeys: { operations: nonce(), finance: nonce() },
+    mail: async () => {},
+    mediaBase: "",
+  };
+  const app = await server(db, env, ".local/media");
+  await app.listen(0, "127.0.0.1");
+  const url = await app.getUrl();
+  t.after(async () => {
+    await app.close();
+    await db.close();
+  });
+  const headers: Record<string, Record<string, string>> = {};
+  await db.tx(async (sql) => {
+    for (const user of ["alice", "bob", "teen", "guest"]) {
+      await sql(
+        "insert into users(id,nickname,adult,guest,created_ms) values($1,$1,$2,$3,$4)",
+        [user, user !== "teen", user === "guest", start],
+      );
+      await sql(
+        "insert into sessions(id,user_id,access_hash,refresh_hash,access_until,refresh_until) values($1,$1,$2,$2,$3,$3)",
+        [user, sha(user), start + 7 * DAY],
+      );
+      headers[user] = { authorization: "Bearer " + user };
+    }
+    await sql(
+      "insert into goods(id,kind,name,price,stock,state) values('tote','physical','周末帆布袋',650,10,'open')",
+    );
+    await openStock(sql, start);
+  });
+  async function api(
+    role: string,
+    op: keyof typeof operations,
+    id = "",
+    body?: Row,
+    status: number | number[] = 200,
+    key: string | null = nonce(),
+    signature?: string,
+  ) {
+    const route = operations[op];
+    const r = await fetch(
+      url + route.path.replace("{id}", encodeURIComponent(id)),
+      {
+        method: route.method,
+        headers: {
+          "content-type": "application/json",
+          ...headers[role],
+          ...(signature ? { "x-signature": signature } : {}),
+          ...(key ? { "idempotency-key": key } : {}),
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      },
+    );
+    const value = await r.json();
+    assert.ok(
+      [status].flat().includes(r.status),
+      op + " " + r.status + " " + JSON.stringify(value.error),
+    );
+    if (op === "staffLogin")
+      headers[role] = {
+        cookie: r.headers.get("set-cookie")!.split(";")[0],
+        "x-csrf-token": value.csrf,
+      };
+    if (r.ok && ["cartOrders", "cartOrder"].includes(op))
+      assert.match(r.headers.get("cache-control") ?? "", /no-store/);
+    return value;
+  }
+  const addresses: Record<string, string> = {};
+  for (const user of ["alice", "bob", "teen"]) {
+    addresses[user] = (
+      await api(user, "address", "", {
+        recipient: user,
+        delivery: user + " private delivery",
+      })
+    ).id;
+  }
+  const draft = (user = "alice", items: Row[] = contents) => ({
+    address: addresses[user],
+    items,
+  });
+  const stock = () =>
+    db.tx(async (sql) =>
+      Object.fromEntries(
+        (
+          await sql(
+            "select id,stock from goods where kind='physical' and id in ('tote','park-postcards')",
+          )
+        ).map((r) => [r.id, r.stock]),
+      ),
+    );
+  const single = () =>
+    api("alice", "purchase", "", { ...cards, address: addresses.alice });
+  const cart = () => api("alice", "cartCheckout", "", draft());
+  const webhook = (payload: Row, status = 200, signature?: string) =>
+    api(
+      "provider",
+      "retailWebhook",
+      "",
+      payload,
+      status,
+      null,
+      signature ??
+        sign(env.secret, "retail-payment:" + JSON.stringify(payload)),
+    );
+  const tick = (when: number) =>
+    db.tx((sql) => retailPaymentTick(sql, env, when));
+  const refund = (id: string, amount_minor?: number, reviewId = uuid()) =>
+    db.tx((sql) =>
+      postRetailRefund(
+        sql,
+        id,
+        clock.now,
+        "support-refund",
+        amount_minor === undefined ? undefined : { id: reviewId, amount_minor },
+      ),
+    );
+  const line = async (id: string) =>
+    (await api("alice", "retailOrders")).items.find((r: Row) => r.id === id);
+  await api("operations", "staffLogin", "", {
+    role: "operations",
+    password: env.staffKeys.operations,
+  });
+  return {
+    api,
+    db,
+    stock,
+    clock,
+    env,
+    single,
+    cart,
+    webhook,
+    tick,
+    refund,
+    line,
+  };
+}
+
+function event(o: Row, result = "succeeded", event_id = nonce()) {
+  return {
+    order_id: o.id,
+    amount_minor: o.amount,
+    currency: "USD",
+    event_id,
+    result,
+  };
+}
+
+test("one authorized cart charge has immutable line allocations and a delayed callback is recovered exactly once", async (t) => {
+  const { api, db, stock, env, cart, single, tick, webhook } = await setup(t);
+  const group = await cart(),
+    item = await single(),
+    key = nonce();
+  const before = await stock();
+  assert.equal(group.fulfillment, "pending");
+  await api("bob", "retailCapture", group.id, {}, 404);
+  await api("alice", "retailCapture", group.id, {}, 400, null);
+  await api("alice", "retailCapture", group.items[0].id, {}, 409);
+  const captured = await api("alice", "retailCapture", group.id, {}, 200, key);
+  assert.equal(captured.amount_minor, 1450);
+  assert.deepEqual(
+    await api("alice", "retailCapture", group.id, {}, 200, key),
+    captured,
+  );
+  assert.deepEqual(await api("alice", "retailCapture", group.id, {}), captured);
+  assert.equal(
+    (await api("alice", "retailCapture", item.id, {}, 409, key)).error.code,
+    "IDEMPOTENCY_CONFLICT",
+  );
+  await webhook(event(group, "failed", captured.event_id), 409);
+  await webhook(event(item, "succeeded", captured.event_id), 409);
+  await tick(start + 299999);
+  assert.equal((await api("alice", "cartOrder", group.id)).state, "pending");
+  await db.tx(async (sql) => {
+    assert.equal((await sql("select * from retail_captures")).length, 1);
+    assert.equal((await sql("select * from retail_finance_entries")).length, 0);
+    assert.deepEqual(
+      (
+        await sql(
+          "select amount_minor from retail_sandbox_transactions order by amount_minor",
+        )
+      ).map((r) => r.amount_minor),
+      [650, 800],
+    );
+    await sql("update retail_captures set amount_minor=1449");
+    assert.equal(
+      Number(
+        (
+          await one(
+            sql,
+            "select sum(amount_minor) total from retail_sandbox_transactions",
+          )
+        ).total,
+      ),
+      1449,
+    );
+  });
+  env.local = false;
+  await tick(start + 300000);
+  await api("alice", "retailCapture", group.id, {}, 404);
+  await webhook(event(group), 404);
+  env.local = true;
+  await tick(start + 300000);
+  assert.equal((await api("alice", "cartOrder", group.id)).state, "pending");
+  await db.tx((sql) => sql("update retail_captures set amount_minor=1450"));
+  await Promise.all([tick(start + 600000), tick(start + 600000)]);
+  const paid = await api("alice", "cartOrder", group.id);
+  assert.deepEqual(
+    [paid.state, paid.fulfillment, paid.refunded_minor],
+    ["paid", "unfulfilled", 0],
+  );
+  await webhook(event(group, "succeeded", captured.event_id));
+  await api("alice", "cartPay", group.id, {});
+  assert.deepEqual(await stock(), before);
+  await db.tx(async (sql) => {
+    const provider = await sql(
+      "select id,order_id,amount_minor,ts from retail_sandbox_transactions order by id",
+    );
+    assert.deepEqual(
+      await sql(
+        "select id,order_id,amount_minor,ts from retail_finance_entries order by id",
+      ),
+      provider,
+    );
+    assert.deepEqual(
+      provider.map((e) => e.order_id).sort(),
+      group.items.map((r: Row) => r.id).sort(),
+    );
+    assert.equal((await sql("select * from retail_payment_events")).length, 2);
+    assert.equal((await sql("select * from cart_payments")).length, 1);
+    assert.equal(
+      (await sql("select * from stock_events where kind='sale'")).length,
+      2,
+    );
+    assert.equal(
+      (
+        await sql("select * from notices where kind='shop.paid' and ref=$1", [
+          group.id,
+        ])
+      ).length,
+      1,
+    );
+  });
+});
+
+test("a large provider shortage spans cart lines without negative charges or a broken statement", async (t) => {
+  const { api, db, env, cart } = await setup(t);
+  const group = await cart();
+  await api("alice", "cartPay", group.id, {});
+  await api("finance", "staffLogin", "", {
+    role: "finance",
+    password: env.staffKeys.finance,
+  });
+  const lines = [...group.items].sort((a, b) => (a.id < b.id ? -1 : 1));
+  for (const [total, expected] of [
+    [100, [0, 100]],
+    [lines[1].amount, [0, lines[1].amount]],
+    [group.amount + 75, [lines[0].amount + 75, lines[1].amount]],
+    [group.amount, [lines[0].amount, lines[1].amount]],
+  ] as const) {
+    await db.tx((sql) =>
+      sql("update retail_captures set amount_minor=$1 where subject_id=$2", [
+        total,
+        group.id,
+      ]),
+    );
+    const report = await api("finance", "financeReconciliation");
+    assert.equal(report.net_minor, group.amount);
+    assert.equal(report.provider_net_minor, total);
+    assert.equal(
+      report.discrepancies,
+      lines.filter((line, i) => line.amount !== expected[i]).length,
+    );
+    assert.deepEqual(
+      lines.map(
+        (line) =>
+          report.items.find((r: Row) => r.order_id === line.id).provider_minor,
+      ),
+      expected,
+    );
+  }
+});
+
+test("single payments validate the raw callback, bind event IDs across orders and share settlement with the old pay endpoint", async (t) => {
+  const { api, db, webhook, single, line, stock } = await setup(t);
+  const a = await single(),
+    b = await single(),
+    paid = event(a);
+  await webhook(paid, 401, "unsigned");
+  await webhook({ ...paid, amount_minor: 799 }, 422);
+  await webhook({ ...paid, currency: "CNY" }, 422);
+  assert.equal((await line(a.id)).state, "pending");
+  const before = await stock();
+  await Promise.all([
+    webhook(paid),
+    webhook(paid),
+    api("alice", "retailPay", a.id, {}),
+  ]);
+  const retry = event(a);
+  await webhook(retry);
+  await webhook({ ...paid, result: "failed" }, 409);
+  await webhook({ ...paid, order_id: b.id }, 409);
+  await webhook({ ...retry, order_id: b.id }, 409);
+  const key = nonce();
+  assert.equal(
+    (await api("alice", "retailPay", a.id, {}, 200, key)).state,
+    "paid",
+  );
+  assert.equal(
+    (await api("alice", "retailPay", b.id, {}, 409, key)).error.code,
+    "IDEMPOTENCY_CONFLICT",
+  );
+  assert.deepEqual(await stock(), before);
+  const failure = event(b, "failed");
+  await webhook(failure);
+  await webhook(failure);
+  assert.equal((await line(b.id)).state, "cancelled");
+  assert.equal((await stock())["park-postcards"], 13);
+  const wish = await api("alice", "purchase", "", {
+    good: "pond-hide",
+    quantity: 1,
+  });
+  await api("alice", "retailCapture", wish.id, {}, 409);
+  await webhook(event(wish), 409);
+  await db.tx(async (sql) => {
+    for (const table of [
+      "retail_captures",
+      "retail_finance_entries",
+      "retail_sandbox_transactions",
+    ])
+      assert.equal((await sql("select * from " + table)).length, 1, table);
+    assert.equal(
+      (await sql("select * from notices where kind='shop.paid'")).length,
+      1,
+    );
+  });
+});
+
+test("at the exact expiry and after cancellation, later successful payments refund each line without reserving stock again", async (t) => {
+  const { api, db, clock, cart, single, stock, webhook, tick, line } =
+    await setup(t);
+  const before = await stock(),
+    a = await single(),
+    g = await cart(),
+    b = await single();
+  const pending = await api("alice", "retailCapture", g.id, {});
+  await api("alice", "cartCancel", g.id, {});
+  await api("alice", "cancelRetail", b.id, {});
+  await webhook(event(b));
+  const late = event(a);
+  clock.now = start + 900000;
+  await Promise.all([webhook(late), webhook(late), tick(clock.now)]);
+  await webhook(event(g, "succeeded", pending.event_id));
+  const order = await api("alice", "cartOrder", g.id);
+  assert.deepEqual(
+    [order.state, order.fulfillment, order.refunded_minor],
+    ["cancelled", "cancelled", 1450],
+  );
+  for (const id of [a.id, b.id, ...g.items.map((i: Row) => i.id)]) {
+    const r = await line(id);
+    assert.deepEqual(
+      [r.state, r.refund_state, r.refunded_minor],
+      ["refunded", "full", r.amount],
+    );
+  }
+  assert.deepEqual(await stock(), before);
+  await db.tx(async (sql) => {
+    assert.equal((await sql("select * from retail_captures")).length, 3);
+    assert.equal(
+      (
+        await sql(
+          "select * from retail_finance_entries where kind='refund' and reason='late-payment'",
+        )
+      ).length,
+      4,
+    );
+    assert.equal(
+      (await sql("select * from retail_sandbox_transactions")).length,
+      8,
+    );
+    assert.equal(
+      (await sql("select * from stock_events where kind='release'")).length,
+      4,
+    );
+    assert.equal(
+      (await sql("select * from stock_events where kind='sale'")).length,
+      0,
+    );
+    assert.equal(
+      (await sql("select * from notices where kind='shop.refund'")).length,
+      4,
+    );
+    assert.equal(
+      (await sql("select * from notices where kind='shop.paid'")).length,
+      0,
+    );
+    assert.equal((await sql("select * from cart_payments")).length, 0);
+  });
+});
+
+test("partial merchandise refunds never duplicate money or physical stock and shipped parcels keep their timeline", async (t) => {
+  const { api, db, cart, refund, stock, line } = await setup(t);
+  const g = await cart(),
+    [a, b] = g.items;
+  await api("alice", "cartPay", g.id, {});
+  const before = await stock(),
+    first = uuid();
+  await Promise.all([refund(a.id, 100, first), refund(a.id, 100, first)]);
+  await assert.rejects(refund(a.id, 200, first), /IDEMPOTENCY_CONFLICT/);
+  await assert.rejects(refund(a.id, a.amount), /REFUND_EXCEEDS_REMAINING/);
+  assert.equal((await line(a.id)).refund_state, "partial");
+  assert.deepEqual(await stock(), before);
+  await refund(a.id);
+  await refund(a.id);
+  assert.equal((await line(a.id)).state, "refunded");
+  assert.equal((await stock())[a.good], before[a.good] + a.qty);
+  await api("operations", "ship", a.id, { tracking: "REFUNDED-1" }, 409);
+  await api("operations", "ship", b.id, {
+    tracking: "SIM-001",
+    carrier: "Mock",
+  });
+  assert.equal((await api("alice", "cartOrder", g.id)).fulfillment, "partial");
+  const after = await stock();
+  await refund(b.id, 50);
+  assert.equal((await line(b.id)).state, "shipped");
+  await api("operations", "deliver", b.id, {});
+  await refund(b.id);
+  const done = await api("alice", "cartOrder", g.id);
+  assert.deepEqual(
+    [done.state, done.refunded_minor, done.fulfillment],
+    ["paid", g.amount, "fulfilled"],
+  );
+  assert.equal((await line(b.id)).state, "delivered");
+  assert.equal((await api("alice", "shipment", b.id)).tracking, "SIM-001");
+  assert.deepEqual(await stock(), after);
+  await db.tx(async (sql) => {
+    assert.equal(
+      (await sql("select * from stock_events where kind='release'")).length,
+      1,
+    );
+    const notes = await sql(
+      "select ref,event_key from notices where kind='shop.refund'",
+    );
+    assert.equal(notes.length, 4);
+    assert.equal(new Set(notes.map((r) => r.event_key)).size, 4);
+    assert.deepEqual(
+      notes.map((r) => r.event_key).sort(),
+      (await sql("select id from retail_provider_refunds order by id")).map(
+        (r) => r.id,
+      ),
+    );
+    assert.equal(
+      (await sql("select * from retail_postings where refund_id=$1", [first]))
+        .length,
+      1,
+    );
+    assert.equal(
+      (
+        await sql(
+          "select * from retail_sandbox_transactions where kind='refund'",
+        )
+      ).length,
+      4,
+    );
+  });
+});
+
+test("a ban or account erasure between capture and confirmation compensates safely without reviving a shipment or erased notices", async (t) => {
+  const { db, api, stock, cart, single, tick, webhook, clock } = await setup(t);
+  const before = await stock(),
+    held = await cart();
+  await api("alice", "retailCapture", held.id, {});
+  const password = "merchandise-demo-ONLY";
+  await db.tx(async (sql) => {
+    await sql(
+      "insert into customer_bans values('alice',$1,'admin','testing a held payment')",
+      [start],
+    );
+    await sql(
+      "update users set email='alice@example.test',password_hash=$1 where id='alice'",
+      [await hash(password)],
+    );
+  });
+  await tick(start + 300000);
+  await db.tx(async (sql) => {
+    assert.equal(
+      (
+        await sql(
+          "select * from retail where state='refunded' and refunded_minor=amount",
+        )
+      ).length,
+      2,
+    );
+    assert.deepEqual(await sql("select * from cart_payments"), []);
+    await sql("delete from customer_bans where user_id='alice'");
+  });
+  assert.deepEqual(await stock(), before);
+  clock.now += 310000;
+  const old = await single(),
+    later = await single();
+  await api("alice", "retailCapture", old.id, {});
+  await api("alice", "deletion", "", { password });
+  assert.deepEqual(await stock(), before);
+  await tick(clock.now + 300000);
+  await db.tx((sql) => expireAccounts(sql, clock.now + 14 * DAY));
+  clock.now += 14 * DAY + 1;
+  await webhook(event(later));
+  await db.tx(async (sql) => {
+    assert.equal(
+      (
+        await sql(
+          "select * from retail where state='refunded' and refunded_minor=amount and address is null",
+        )
+      ).length,
+      4,
+    );
+    assert.deepEqual(
+      await sql("select * from notices where user_id='alice'"),
+      [],
+    );
+    assert.deepEqual(await sql("select * from shipments"), []);
+    assert.equal(
+      (await sql("select * from stock_events where kind='release'")).length,
+      4,
+    );
+    assert.equal(
+      (await sql("select * from retail_postings where kind='refund'")).length,
+      4,
+    );
+  });
+  assert.deepEqual(await stock(), before);
+});
+
+test("a legacy payment migration keeps local evidence separate from confirmed cart money and never invents a bank record", async (t) => {
+  const d = new PGlite();
+  t.after(() => d.close());
+  const apply = async (file: string) =>
+    d.exec(
+      await readFile(
+        new URL("../services/api/migrations/" + file + ".sql", import.meta.url),
+        "utf8",
+      ),
+    );
+  for (const name of [
+    "001_core",
+    "004_market",
+    "045_tickets",
+    "046_finance",
+    "050_catalogue",
+    "051_cart",
+  ])
+    await apply(name);
+  await d.exec(`insert into users(id,nickname,adult,guest,created_ms) values('buyer','shop',true,false,1);
+ insert into goods(id,kind,name,stock,price,state) values('a','physical','test',0,10,'open'),('gift','wish','test',0,20,'open');
+ insert into retail(id,owner_id,good,qty,amount,idem,state,ts) values
+ ('legacy','buyer','a',1,10,'a','shipped',1),
+ ('left','buyer','a',2,20,'b','paid',3),
+ ('right','buyer','a',3,30,'c','delivered',3),
+ ('waiting','buyer','a',1,10,'d','pending',4),
+ ('wish','buyer','gift',1,20,'e','contributed',5);
+ insert into stock_events(good,kind,delta,balance,quantity,order_id,actor,ts) values('a','sale',0,0,1,'legacy','member',2);
+ insert into cart_orders values('group','buyer',3,900003,50);
+ insert into cart_lines values('group','left',0),('group','right',1);
+ insert into cart_payments values('group','original-bank-reference',50,15);`);
+  await apply("058_retail_payments");
+  await apply("058_retail_payments");
+  const rows = async (q: string) => (await d.query(q)).rows;
+  assert.deepEqual(
+    await rows("select id,amount_minor,event_id from retail_captures"),
+    [{ id: "original-bank-reference", amount_minor: 50, event_id: null }],
+  );
+  assert.deepEqual(
+    await rows(
+      "select order_id,amount_minor,ts::int,reason from retail_finance_entries order by order_id",
+    ),
+    [
+      { order_id: "left", amount_minor: 20, ts: 15, reason: "legacy" },
+      { order_id: "legacy", amount_minor: 10, ts: 2, reason: "legacy" },
+      { order_id: "right", amount_minor: 30, ts: 15, reason: "legacy" },
+    ],
+  );
+  assert.deepEqual(
+    await rows(
+      "select order_id,amount_minor from retail_sandbox_transactions order by order_id",
+    ),
+    [
+      { order_id: "left", amount_minor: 20 },
+      { order_id: "right", amount_minor: 30 },
+    ],
+  );
+  assert.deepEqual(
+    await rows(
+      "select subject_id,next_ms::int from retail_intents where next_ms is not null",
+    ),
+    [{ subject_id: "waiting", next_ms: 300004 }],
+  );
+  assert.deepEqual(await rows("select * from retail_payment_events"), []);
+  assert.deepEqual(
+    await rows(
+      "select l.order_id from retail_finance_entries l left join retail_sandbox_transactions p using(id) where p.id is null",
+    ),
+    [{ order_id: "legacy" }],
+  );
+  await d.exec("update retail_captures set amount_minor=45");
+  assert.deepEqual(
+    await rows(
+      "select order_id,amount_minor from retail_sandbox_transactions order by order_id",
+    ),
+    [
+      { order_id: "left", amount_minor: 15 },
+      { order_id: "right", amount_minor: 30 },
+    ],
+  );
+});

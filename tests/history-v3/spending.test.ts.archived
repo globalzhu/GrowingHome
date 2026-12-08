@@ -1,0 +1,451 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { operations } from "../packages/contracts/operations";
+import { DAY, day, nonce, sha, sign, uuid } from "../services/api/base";
+import { database, type Row } from "../services/api/db";
+import {
+  postRetailRefund,
+  retailPaymentTick,
+} from "../services/api/retail-payments";
+import { server } from "../services/api/server";
+import { spendingTick } from "../services/api/spending";
+
+const minute = 60_000;
+const caps = (
+  daily_cap_minor: number | null,
+  daily_reminder_minor?: number,
+) => ({ daily_cap_minor, daily_reminder_minor, anonymous: false });
+const postcard = { good: "park-postcards", quantity: 1, expected_price: 400 };
+const tote = { good: "tote", quantity: 1, expected_price: 650 };
+const wish = { good: "pond-hide", quantity: 1, expected_price: 100 };
+const night = "NIGHT_CONFIRMATION_REQUIRED";
+const limit = "SPENDING_LIMIT";
+
+async function setup(t: test.TestContext, when: string) {
+  const db = await database(),
+    clock = { now: Date.parse(when) };
+  const env = {
+    now: () => clock.now,
+    local: true,
+    secret: nonce(),
+    staffKeys: {},
+    mail: async () => {},
+    mediaBase: "",
+  };
+  const app = await server(db, env, ".");
+  await app.listen(0, "127.0.0.1");
+  const url = await app.getUrl();
+  t.after(async () => {
+    await app.close();
+    await db.close();
+  });
+  await db.tx(async (sql) => {
+    for (const id of ["member", "other", "guest", "minor"]) {
+      await sql(
+        "insert into users(id,nickname,adult,guest,created_ms) values($1,$1,$2,$3,$4)",
+        [id, id !== "minor", id === "guest", clock.now],
+      );
+      await sql(
+        "insert into sessions(id,user_id,access_hash,refresh_hash,access_until,refresh_until) values($1,$1,$2,$2,$3,$3)",
+        [id, sha(id), clock.now + 7 * DAY],
+      );
+    }
+    await sql(
+      "insert into goods(id,kind,name,price,stock,state) values('tote','physical','Tote bag',650,20,'open')",
+    );
+  });
+  async function api(
+    op: keyof typeof operations,
+    id = "",
+    body?: Row,
+    status: number | number[] = 200,
+    who = "member",
+    signature?: string,
+  ) {
+    const route = operations[op];
+    const res = await fetch(
+      url + route.path.replace("{id}", encodeURIComponent(id)),
+      {
+        method: route.method,
+        headers: {
+          "content-type": "application/json",
+          "idempotency-key": uuid(),
+          authorization: "Bearer " + who,
+          ...(signature ? { "x-signature": signature } : {}),
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      },
+    );
+    const value = await res.json();
+    assert.ok(
+      [status].flat().includes(res.status),
+      op + " " + res.status + " " + JSON.stringify(value),
+    );
+    if (op === "spendingStatus" || op === "confirmNightPayment")
+      assert.match(res.headers.get("cache-control") ?? "", /no-store/);
+    return value;
+  }
+  const address = (
+    await api("address", "", {
+      recipient: "Buyer",
+      delivery: "Demo delivery address",
+    })
+  ).id;
+  const status = () => api("spendingStatus");
+  const balance = async (spent: number, reserved: number) => {
+    const r = await status();
+    assert.deepEqual([r.spent_minor, r.reserved_minor], [spent, reserved]);
+  };
+  const single = (quantity = 1) =>
+    api("purchase", "", { ...postcard, quantity, address });
+  const cart = () =>
+    api("cartCheckout", "", { address, items: [postcard, tote] });
+  const feed = (pet = "pip") =>
+    api("createOrder", "", {
+      slot_id: pet + "-" + day(clock.now + DAY) + "-meal",
+      sponsored: false,
+    });
+  const confirm = (
+    kind: string,
+    id: string,
+    amount_minor: number,
+    code = 200,
+    who = "member",
+  ) => api("confirmNightPayment", "", { kind, id, amount_minor }, code, who);
+  const tick = () => db.tx((sql) => spendingTick(sql, clock.now));
+  const reminders = () =>
+    db.tx((sql) =>
+      sql(
+        "select ref,category from notices where user_id='member' and kind='spending.reminder' order by ref",
+      ),
+    );
+  const zone = async (time_zone: string) =>
+    api("updateNotificationSettings", "", {
+      ...(await api("notificationSettings")),
+      time_zone,
+    });
+  return {
+    db,
+    env,
+    clock,
+    api,
+    status,
+    balance,
+    single,
+    cart,
+    feed,
+    confirm,
+    tick,
+    reminders,
+    zone,
+    address,
+  };
+}
+
+test("one daily cap covers reservations, actual net payments, cart lines and wishes", async (t) => {
+  const {
+    db,
+    clock,
+    api,
+    status,
+    balance,
+    single,
+    cart,
+    feed,
+    tick,
+    reminders,
+    address,
+  } = await setup(t, "2027-03-15T12:00:00Z");
+  assert.deepEqual(await status(), {
+    day: day(clock.now),
+    currency: "USD",
+    spent_minor: 0,
+    reserved_minor: 0,
+    daily_cap_minor: null,
+    daily_reminder_minor: 2000,
+    night_confirmation: false,
+  });
+  await api("spendingStatus", "", undefined, 403, "guest");
+  await api("updateSettings", "", caps(1300, 1200));
+  const basket = await cart(),
+    meal = await feed(),
+    gift = await api("purchase", "", wish);
+  await balance(0, 1300);
+  assert.equal(
+    (await api("purchase", "", { ...postcard, address }, 409)).error.code,
+    limit,
+  );
+  assert.equal(
+    (
+      await api(
+        "createOrder",
+        "",
+        {
+          slot_id: "clover-" + day(clock.now + DAY) + "-meal",
+          sponsored: false,
+        },
+        409,
+      )
+    ).error.code,
+    limit,
+  );
+  await api("updateSettings", "", caps(1299));
+  assert.equal((await status()).daily_reminder_minor, 1200);
+  for (const [op, id] of [
+    ["cartPay", basket.id],
+    ["retailCapture", basket.id],
+    ["pay", meal.id],
+    ["simulateMissingCallback", meal.id],
+    ["retailPay", gift.id],
+  ] as const)
+    assert.equal((await api(op, id, {}, 409)).error.code, limit);
+  await api("updateSettings", "", caps(1300));
+  await api("cartPay", basket.id, {});
+  await api("pay", meal.id, {});
+  await balance(1200, 100);
+  await tick();
+  assert.deepEqual(await reminders(), []);
+  await api("retailPay", gift.id, {});
+  await balance(1300, 0);
+  await Promise.all([tick(), tick()]);
+  assert.deepEqual(await reminders(), [
+    { ref: day(clock.now), category: "transaction" },
+  ]);
+  const line = basket.items.find((i: Row) => i.good === "tote");
+  await db.tx((sql) =>
+    postRetailRefund(sql, line.id, clock.now, "support-refund", {
+      id: uuid(),
+      amount_minor: 50,
+    }),
+  );
+  await balance(1250, 0);
+  await db.tx((sql) =>
+    postRetailRefund(sql, line.id, clock.now, "support-refund"),
+  );
+  await balance(650, 0);
+  await api("cancel", meal.id, {});
+  await balance(500, 0);
+  const next = await single(2);
+  await balance(500, 800);
+  await api("retailPay", next.id, {});
+  await tick();
+  assert.equal((await reminders()).length, 1);
+  await api("updateSettings", "", caps(0));
+  await api("cartPay", basket.id, {});
+  await api("retailPay", next.id, {});
+  await api("pay", meal.id, {});
+  await balance(1300, 0);
+  assert.equal(
+    (await api("spendingStatus", "", undefined, 200, "other")).spent_minor,
+    0,
+  );
+});
+
+test("UTC midnight carries live reservations, counts missing callbacks once, and backfills each payment day's alert", async (t) => {
+  const {
+    db,
+    env,
+    clock,
+    api,
+    status,
+    balance,
+    single,
+    cart,
+    feed,
+    tick,
+    reminders,
+    zone,
+  } = await setup(t, "2027-04-09T23:59:00Z");
+  await zone("America/Los_Angeles");
+  const old = await single(5);
+  await api("retailPay", old.id, {});
+  await tick();
+  assert.deepEqual(await reminders(), []); // the default is strictly over $20
+  const captured = await single();
+  await api("retailCapture", captured.id, {});
+  const basket = await cart(),
+    meal = await feed(),
+    gift = await api("purchase", "", wish);
+  await balance(2400, 1300);
+  clock.now += minute;
+  await balance(0, 1300);
+  assert.equal((await status()).day, "2027-04-10");
+  await api("updateSettings", "", caps(1300, 99));
+  await api("retailCapture", basket.id, {});
+  await balance(1050, 250);
+  await api("simulateMissingCallback", meal.id, {});
+  await api("retailPay", gift.id, {});
+  await balance(1300, 0);
+  await tick();
+  const expected = ["2027-04-09", "2027-04-10"].map((ref) => ({
+    ref,
+    category: "transaction",
+  }));
+  assert.deepEqual(await reminders(), expected);
+  clock.now += 5 * minute;
+  await db.tx((sql) => retailPaymentTick(sql, env, clock.now));
+  await api("pay", meal.id, {});
+  await balance(1300, 0);
+  await tick();
+  assert.deepEqual(await reminders(), expected);
+  await api("updateSettings", "", caps(null));
+  const held = await single();
+  await balance(1300, 400);
+  clock.now += 15 * minute;
+  await balance(1300, 0);
+  assert.equal(
+    (await api("retailPay", held.id, {}, 409)).error.code,
+    "ORDER_EXPIRED",
+  );
+});
+
+test("night protection covers every checkout and capture, ties approval to a specific amount and starts only with an actual payment", async (t) => {
+  const { db, clock, api, status, single, cart, feed, confirm, zone } =
+    await setup(t, "2027-01-05T04:59:00Z");
+  await zone("America/Chicago"); // 22:59 local
+  const first = await cart();
+  await api("cartPay", first.id, {});
+  clock.now += minute;
+  assert.equal((await status()).night_confirmation, false); // a two-line cart is one charge
+  const gift = await api("purchase", "", wish);
+  await api("retailPay", gift.id, {});
+  assert.equal((await status()).night_confirmation, true);
+  const a = await single(),
+    b = await single(),
+    c = await cart(),
+    meal = await feed();
+  for (const [op, id] of [
+    ["cartPay", c.id],
+    ["retailCapture", c.id],
+    ["retailCapture", a.id],
+    ["retailPay", a.id],
+    ["pay", meal.id],
+    ["simulateMissingCallback", meal.id],
+  ] as const)
+    assert.equal((await api(op, id, {}, 409)).error.code, night);
+  await confirm("retail", a.id, a.amount, 404, "other");
+  await confirm("retail", a.id, a.amount, 403, "minor");
+  await confirm("retail", a.id, a.amount, 403, "guest");
+  assert.equal(
+    (await confirm("retail", a.id, a.amount + 1, 422)).error.code,
+    "PAYMENT_MISMATCH",
+  );
+  assert.equal(
+    (await confirm("cart", first.id, first.amount, 409)).error.code,
+    "ORDER_NOT_PENDING",
+  );
+  assert.equal(
+    (await confirm("retail", c.items[0].id, c.items[0].amount, 409)).error.code,
+    "CART_ORDER_REQUIRED",
+  );
+  const proof = await confirm("retail", a.id, a.amount);
+  assert.match(proof.confirmation, /^[a-f0-9]{64}$/);
+  assert.equal((await status()).night_confirmation, true);
+  assert.equal((await api("retailPay", b.id, proof, 409)).error.code, night);
+  assert.equal((await api("cartPay", c.id, proof, 409)).error.code, night);
+  assert.equal(
+    (await api("retailPay", a.id, { confirmation: "0".repeat(64) }, 409)).error
+      .code,
+    night,
+  );
+  clock.now += 5 * minute;
+  assert.equal((await api("retailPay", a.id, proof, 409)).error.code, night);
+  const fresh = await confirm("cart", c.id, c.amount);
+  await api("updateSettings", "", caps(0));
+  assert.equal((await api("cartPay", c.id, fresh, 409)).error.code, limit);
+  assert.equal((await status()).night_confirmation, true);
+  await api("updateSettings", "", caps(null));
+  await api("retailCapture", c.id, fresh);
+  assert.equal((await status()).night_confirmation, false);
+  await api("cartPay", c.id, {});
+  await api("retailPay", b.id, {});
+  clock.now += 29 * minute;
+  for (const _ of [1, 2]) await api("retailPay", (await single()).id, {});
+  assert.equal((await status()).night_confirmation, false);
+  clock.now += minute;
+  assert.equal((await status()).night_confirmation, true);
+  await db.tx((sql) => spendingTick(sql, clock.now));
+  assert.equal(
+    (await db.tx((sql) => sql("select 1 from spending_confirmations"))).length,
+    0,
+  );
+});
+
+test("expired feeding holds require fresh budget and fresh consent but remain eligible for rescheduling", async (t) => {
+  const { api, clock, status, confirm, feed, single, balance } = await setup(
+    t,
+    "2027-01-07T05:50:00Z",
+  );
+  const meal = await feed();
+  for (const _ of [1, 2]) await api("retailPay", (await single()).id, {});
+  const old = await confirm("feeding", meal.id, meal.amount_minor);
+  clock.now += 5 * minute;
+  await balance(800, 0);
+  await api("updateSettings", "", caps(949));
+  assert.equal((await api("pay", meal.id, old, 409)).error.code, limit);
+  await api("updateSettings", "", caps(950));
+  assert.equal((await api("pay", meal.id, old, 409)).error.code, night);
+  const fresh = await confirm("feeding", meal.id, 150);
+  assert.equal((await api("pay", meal.id, fresh)).state, "paid");
+  await balance(950, 0);
+  await api("updateSettings", "", caps(null));
+  assert.equal((await status()).night_confirmation, false);
+});
+
+test("concurrent reservations share one limit, signed callbacks bypass night checks, and UTC 06:00 ends them", async (t) => {
+  const {
+    clock,
+    env,
+    api,
+    feed,
+    address,
+    balance,
+    single,
+    status,
+    tick,
+    reminders,
+  } = await setup(t, "2027-01-07T05:59:59Z");
+  await api("updateSettings", "", caps(400));
+  const race = await Promise.all(
+    [1, 2].map(() => api("purchase", "", { ...postcard, address }, [200, 409])),
+  );
+  assert.equal(race.filter((r) => r.error?.code === limit).length, 1);
+  const won = race.find((r) => r.id);
+  await balance(0, 400);
+  await api("retailPay", won.id, {});
+  await api("updateSettings", "", caps(null));
+  await api("retailPay", (await single(4)).id, {});
+  await tick();
+  assert.deepEqual(await reminders(), []);
+  const meal = await feed();
+  assert.equal((await status()).night_confirmation, true);
+  assert.equal((await api("pay", meal.id, {}, 409)).error.code, night);
+  const event = {
+    event_id: uuid(),
+    order_id: meal.id,
+    result: "succeeded",
+    amount_minor: 150,
+    currency: "USD",
+  };
+  const callback = () =>
+    api(
+      "webhook",
+      "",
+      event,
+      200,
+      "member",
+      sign(env.secret, "payment:" + JSON.stringify(event)),
+    );
+  await Promise.all([callback(), callback()]);
+  await tick();
+  await balance(2150, 0);
+  assert.deepEqual(await reminders(), [
+    { ref: day(clock.now), category: "transaction" },
+  ]);
+  const next = await single();
+  assert.equal((await api("retailPay", next.id, {}, 409)).error.code, night);
+  clock.now += 1000;
+  assert.equal((await status()).night_confirmation, false);
+  await api("retailPay", next.id, {});
+  await balance(2550, 0);
+});

@@ -1,0 +1,468 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import sharp from "sharp";
+import { database, type Row } from "../services/api/db";
+import { server } from "../services/api/server";
+import { day, DAY, nonce, sha, uuid } from "../services/api/base";
+import { operations } from "../packages/contracts/operations";
+import { Worker } from "../services/worker/worker";
+import { access, clearance, stayDraft } from "./stay-fixture";
+import { HOUR } from "../services/api/stay-data";
+
+const start = Date.parse("2027-03-30T09:00:00Z");
+const approval = {
+  decision: "approved",
+  household: true,
+  video: true,
+  liability_policy: "demo-liability",
+  accident_policy: "demo-accident",
+};
+const leave = {
+  state: "away",
+  home_visit: true,
+  verified: true,
+  collar_online: true,
+};
+const back = { state: "returned", home_visit: true, verified: true };
+async function setup(t: test.TestContext) {
+  const clock = { now: start },
+    db = await database();
+  const staffKeys: Record<string, string> = {
+    admin: nonce(),
+    operations: nonce(),
+    vet: nonce(),
+    keeper: nonce(),
+    support: nonce(),
+    finance: nonce(),
+  };
+  const env = {
+    now: () => clock.now,
+    local: true,
+    secret: nonce(),
+    staffKeys,
+    mediaBase: "",
+    mail: async () => {},
+  };
+  const app = await server(db, env, ".");
+  await app.listen(0, "127.0.0.1");
+  t.after(async () => {
+    await app.close();
+    await db.close();
+  });
+  const host = await app.getUrl(),
+    headers: Record<string, Record<string, string>> = {};
+  const q = (s: string, ...params: unknown[]) => db.tx((sql) => sql(s, params));
+  const worker = new Worker(
+    db,
+    env,
+    async () => ({ status: "served", units: 1 }),
+    async () => ({ kind: "video", media: { portrait: "demo.mp4" } }),
+  );
+  async function call(
+    who: string,
+    op: keyof typeof operations,
+    id = "",
+    body?: Row,
+    status = 200,
+  ) {
+    const spec = operations[op];
+    const res = await fetch(host + spec.path.replace("{id}", id), {
+      method: spec.method,
+      headers: { ...headers[who], "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const data = await res.json();
+    if (status)
+      assert.equal(
+        res.status,
+        status,
+        op + " " + res.status + " " + JSON.stringify(data.error),
+      );
+    if (res.ok && spec.path.includes("/sleepovers"))
+      assert.match(res.headers.get("cache-control") ?? "", /no-store/);
+    if (op === "staffLogin")
+      headers[who] = {
+        cookie: res.headers.get("set-cookie")!.split(";")[0],
+        "x-csrf-token": data.csrf,
+      };
+    return data;
+  }
+  async function login(...roles: string[]) {
+    for (const role of roles)
+      await call(role, "staffLogin", "", { role, password: staffKeys[role] });
+  }
+  await login(...Object.keys(staffKeys));
+  await q(
+    "insert into pets(id,name,habitat,zone,species,policy)select 'fern','Fern','loft',zone,'cat',policy from pets where id='pip'",
+  );
+  for (const who of ["alice", "second"]) {
+    await q(
+      "insert into users(id,nickname,adult,guest,created_ms,identity_checked) values($1,'Test host',true,false,$2,true)",
+      who,
+      start - 80 * DAY,
+    );
+    await q(
+      "insert into sessions(id,user_id,access_hash,refresh_hash,access_until,refresh_until) values($1,$1,$2,$2,$3,$3)",
+      who,
+      sha(who),
+      start + 120 * DAY,
+    );
+    headers[who] = { authorization: "Bearer " + who };
+    for (const pet of ["pip", "clover", "fern"]) {
+      await call(who, "adopt", pet, { agreement: true });
+      await q(
+        "update adoptions set started=$3 where user_id=$1 and pet=$2",
+        who,
+        pet,
+        start - 60 * DAY,
+      );
+      await q(
+        "insert into bond_events(user_id,pet,kind,ref,points,day,ts) values($1,$2,'pat',$2,100,$3,$4)",
+        who,
+        pet,
+        day(start),
+        start,
+      );
+    }
+  }
+  const open = async () => {
+    await call("admin", "stayAccess", "", access);
+    await call("vet", "vetStay", "pip", clearance);
+  };
+  const draft = (nights = 1) => stayDraft("pip", start, nights);
+  const apply = (b: Row = draft(), status = 200, who = "alice") =>
+    call(who, "applyStay", "", b, status);
+  const read = (id: string) => call("alice", "getStay", id);
+  async function ready(b: Row = draft()) {
+    const r = await apply(b);
+    await call("operations", "reviewStay", r.id, approval);
+    return call("alice", "payStay", r.id, {
+      expected_total: r.fees.total_minor,
+    });
+  }
+  return {
+    db,
+    env,
+    q,
+    clock,
+    worker,
+    call,
+    login,
+    open,
+    draft,
+    apply,
+    read,
+    ready,
+  };
+}
+
+test("opening a weekend stay requires the local safeguards, a current family and species-specific clearance at every decision", async (t) => {
+  const { call, env, open, apply, draft, q, read } = await setup(t);
+  assert.equal((await call("alice", "stayStatus")).enabled, false);
+  assert.equal((await apply(draft(), 409)).error.code, "FEATURE_CLOSED");
+  await call("operations", "stayAccess", "", access, 403);
+  await call("admin", "flag", "sleepovers", { enabled: true }, 409);
+  for (const field of [
+    "accident",
+    "liability",
+    "agreement",
+    "transport",
+    "hotline",
+  ])
+    await call(
+      "admin",
+      "stayAccess",
+      "",
+      { ...access, [field]: field === "hotline" ? "" : false },
+      409,
+    );
+  env.local = false;
+  await call("admin", "stayAccess", "", access, 409);
+  env.local = true;
+  await open();
+  await call("operations", "vetStay", "pip", clearance, 403);
+  for (const field of ["adult", "stable"])
+    await call("vet", "vetStay", "pip", { ...clearance, [field]: false }, 409);
+  await call("vet", "vetStay", "moss", { ...clearance, individual: true }, 409);
+  await call("vet", "vetStay", "fern", clearance, 409);
+  await call("vet", "vetStay", "fern", { ...clearance, individual: true });
+  await call(
+    "vet",
+    "vetStay",
+    "clover",
+    { ...clearance, individual: true },
+    409,
+  );
+  await call("admin", "stayAccess", "", { ...access, rabbit_cases: true });
+  await call("vet", "vetStay", "clover", clearance, 409);
+  await call("vet", "vetStay", "clover", { ...clearance, individual: true });
+  const choice = await call("alice", "stayStatus");
+  assert.equal(choice.items.filter((x: Row) => x.eligible).length, 3);
+  const rabbit = await apply({ ...draft(), pet: "clover" });
+  await call("admin", "stayAccess", "", access);
+  assert.equal((await read(rabbit.id)).state, "declined");
+  const a = await apply();
+  await call("admin", "moveApplication", a.id, { state: "approved" }, 409);
+  await call("keeper", "reviewStay", a.id, approval, 403);
+  await call(
+    "operations",
+    "reviewStay",
+    a.id,
+    { ...approval, video: false },
+    422,
+  );
+  await call(
+    "operations",
+    "reviewStay",
+    a.id,
+    { ...approval, liability_policy: "" },
+    422,
+  );
+  // Simulate a pre-existing request tied to a previous family period.
+  await q(
+    "update stay_plans set certificate='expired-certificate' where application=$1",
+    a.id,
+  );
+  assert.equal(
+    (await call("operations", "reviewStay", a.id, approval, 409)).error.code,
+    "GUARDIAN_REQUIRED",
+  );
+  await call("alice", "cancelStay", a.id, {});
+  const b = await apply();
+  await call("operations", "reviewStay", b.id, approval);
+  await q("update pets set maintenance=true where id='pip'");
+  await call("alice", "payStay", b.id, { expected_total: 7000 }, 409);
+  assert.equal((await read(b.id)).paid_minor, 0);
+  await q("update pets set maintenance=false where id='pip'");
+  await call("alice", "payStay", b.id, { expected_total: 7000 });
+  await call("operations", "identityCheck", "alice", { verified: false });
+  assert.equal((await read(b.id)).refunded_minor, 7000);
+  await call("operations", "identityCheck", "alice", { verified: true });
+  const c = await apply();
+  await call("alice", "unadopt", "pip");
+  assert.equal((await read(c.id)).state, "declined");
+});
+
+test("the weekend calendar rejects malformed, overlapping and over-frequency plans, preserving the first paid date if a vet lowers the monthly cap", async (t) => {
+  const { open, draft, call, apply, read, ready } = await setup(t);
+  await open();
+  for (const start_day of ["2027-03-27", "2027-04-05", "2027-07-09"])
+    assert.equal(
+      (await apply({ ...draft(), start_day }, 422)).error.code,
+      "STAY_DATES",
+    );
+  for (const nights of [0, 3, 1.5]) await apply({ ...draft(), nights }, 422);
+  await apply({ ...draft(), expected_total: 1200 }, 409);
+  await apply({ ...draft(), agreement_version: "old" }, 409);
+  await apply(
+    { ...draft(), questionnaire: { ...draft().questionnaire, secure: false } },
+    422,
+  );
+  const req = draft(2);
+  const r = await Promise.all([apply(req), apply(req)]);
+  assert.equal(r[0].id, r[1].id);
+  await apply({ ...req, address: "changed" }, 409);
+  await call("vet", "vetStay", "fern", { ...clearance, individual: true });
+  assert.equal(
+    (await apply({ ...draft(), pet: "fern", start_day: "2027-04-03" }, 409))
+      .error.code,
+    "STAY_CONFLICT",
+  );
+  await call("alice", "cancelStay", r[0].id, {});
+  const racers = await Promise.all(
+    ["alice", "second"].map((who) => apply(draft(), 0, who)),
+  );
+  assert.equal(racers.filter((x) => x.state === "submitted").length, 1);
+  assert.equal(racers.find((x) => x.error).error.code, "STAY_CONFLICT");
+  const winner = racers.findIndex((x) => x.state === "submitted");
+  await call(["alice", "second"][winner], "cancelStay", racers[winner].id, {});
+  const a = await ready();
+  assert.equal(
+    (await apply({ ...draft(), start_day: "2027-04-09" }, 409)).error.code,
+    "STAY_COOLDOWN",
+  );
+  const b = await ready({ ...draft(), start_day: "2027-04-16" });
+  assert.equal(
+    (await apply({ ...draft(), start_day: "2027-04-30" }, 409)).error.code,
+    "STAY_MONTHLY_LIMIT",
+  );
+  await call("vet", "vetStay", "pip", { ...clearance, monthly_limit: 1 });
+  assert.equal((await read(a.id)).state, "ready");
+  assert.equal((await read(b.id)).refunded_minor, 7000);
+  await call("vet", "vetStay", "pip", {
+    ...clearance,
+    approved: false,
+    monthly_limit: 0,
+  });
+  assert.equal((await read(a.id)).refunded_minor, 7000);
+});
+
+test("a two-night handoff freezes service, keeps daily photos private, surfaces overdue care and returns the deposit once even while closed", async (t) => {
+  const { call, q, open, ready, draft, clock, login, read, worker } =
+    await setup(t);
+  await open();
+  const r = await ready(draft(2)),
+    id = r.id;
+  assert.equal(r.paid_minor, 7300);
+  assert.equal(r.ends_ms - r.starts_ms, 2 * DAY);
+  const go = (body: Row, status = 200) =>
+    call("keeper", "handoffStay", id, body, status);
+  await go({ ...leave, home_visit: false }, 422);
+  await go({ ...leave, verified: false }, 422);
+  await go({ ...leave, collar_online: false }, 422);
+  clock.now = r.starts_ms - 1;
+  await login("keeper", "vet", "admin", "operations");
+  assert.equal((await go(leave, 409)).error.code, "STAY_HANDOFF_WINDOW");
+  clock.now++;
+  await q("update users set identity_checked=false where id='alice'");
+  assert.equal((await go(leave, 409)).error.code, "IDENTITY_REQUIRED");
+  await q("update users set identity_checked=true where id='alice'");
+  assert.equal((await go(leave)).state, "away");
+  assert.equal((await go(leave)).departure_ms, clock.now);
+  assert.deepEqual(
+    await q("select health,return_ms::float8 from pets where id='pip'"),
+    [{ health: "away", return_ms: r.ends_ms }],
+  );
+  await call("vet", "health", "pip", { health: "active" }, 409);
+  await call("alice", "cancelStay", id, {}, 409);
+  await call("admin", "stayAccess", "", {
+    ...access,
+    enabled: false,
+    hotline: "",
+  });
+  const host = await read(id);
+  assert.equal(host.hotline, access.hotline);
+  assert.equal(host.can_checkin, true);
+  await call("keeper", "stayCollar", id, { collar: "offline" });
+  assert.equal((await read(id)).collar, "offline");
+  const image = await sharp({
+    create: { width: 32, height: 24, channels: 3, background: "#127744" },
+  })
+    .withMetadata({ orientation: 6 })
+    .jpeg()
+    .toBuffer();
+  const check = {
+    request_id: uuid(),
+    body: "Quiet evening",
+    photo_base64: image.toString("base64"),
+  };
+  await call(
+    "alice",
+    "checkin",
+    id,
+    { ...check, photo_base64: "dGVzdA==" },
+    422,
+  );
+  const notices = (kind: string) =>
+    q("select 1 from notices where ref=$1 and kind=$2", id, "stay." + kind);
+  clock.now += 6 * HOUR;
+  await worker.tick();
+  await worker.tick();
+  assert.equal((await notices("checkin_due")).length, 1);
+  assert.equal((await read(id)).missing_checkin, true);
+  let today = await call("alice", "checkin", id, check);
+  assert.equal(today.checkins.length, 1);
+  assert.equal(today.can_checkin, false);
+  await call("alice", "checkin", id, { ...check, request_id: uuid() }, 409);
+  assert.equal((await call("alice", "checkin", id, check)).checkins.length, 1);
+  await call("alice", "checkin", id, { ...check, body: "other" }, 409);
+  const pic = today.checkins[0].id;
+  const photo = await call("alice", "stayPhoto", pic);
+  const meta = await sharp(Buffer.from(photo.image, "base64")).metadata();
+  assert.equal(meta.orientation, undefined);
+  assert.equal(meta.exif, undefined);
+  assert.equal(meta.width, 24);
+  await call("second", "stayPhoto", pic, undefined, 404);
+  clock.now += DAY;
+  await worker.tick();
+  assert.equal((await notices("checkin_due")).length, 2);
+  today = await call("alice", "checkin", id, { ...check, request_id: uuid() });
+  assert.equal(today.checkins.length, 2);
+  clock.now = r.ends_ms;
+  await worker.tick();
+  await worker.tick();
+  assert.equal((await notices("overdue")).length, 1);
+  assert.equal((await read(id)).overdue, true);
+  await login("keeper", "operations", "vet");
+  const desk = await call("keeper", "stayDesk");
+  assert.equal(desk.items[0].overdue, true);
+  assert.equal(desk.items[0].questionnaire, null);
+  assert.equal(
+    (await call("keeper", "staffStayPhoto", pic)).image,
+    photo.image,
+  );
+  const result = await Promise.all([go(back), go(back)]);
+  assert.ok(
+    result.every(
+      (x) => x.refunded_minor === 5000 && x.returned_ms === clock.now,
+    ),
+  );
+  assert.equal(
+    (
+      await q(
+        "select 1 from stay_finance_entries where order_id=$1 and kind='refund'",
+        id,
+      )
+    ).length,
+    1,
+  );
+  await call("keeper", "stayContact", id, undefined, 409);
+  await call("alice", "checkin", id, { ...check, request_id: uuid() }, 409);
+  await go({ state: "completed", welfare_checked: true });
+  assert.deepEqual(
+    await q("select health,return_ms from pets where id='pip'"),
+    [{ health: "resting", return_ms: null }],
+  );
+  assert.equal((await read(id)).state, "completed");
+});
+
+test("a future reservation exactly two weeks away never blocks the first handoff, and the second waits until the full interval elapses", async (t) => {
+  const { call, ready, open, draft, clock, login, read } = await setup(t);
+  await open();
+  const first = await ready(),
+    second = await ready({ ...draft(), start_day: "2027-04-16" });
+  clock.now = first.starts_ms + 1;
+  await login("keeper");
+  await call("keeper", "handoffStay", first.id, leave);
+  clock.now = first.ends_ms;
+  await login("keeper", "vet");
+  await call("keeper", "handoffStay", first.id, back);
+  await call("keeper", "handoffStay", first.id, {
+    state: "completed",
+    welfare_checked: true,
+  });
+  await call("vet", "health", "pip", { health: "active" });
+  clock.now = second.starts_ms;
+  await login("keeper");
+  assert.equal((await read(second.id)).can_depart, false);
+  assert.equal(
+    (await call("keeper", "handoffStay", second.id, leave, 409)).error.code,
+    "STAY_COOLDOWN",
+  );
+  clock.now++;
+  assert.equal((await read(second.id)).can_depart, true);
+  assert.equal(
+    (await call("keeper", "handoffStay", second.id, leave)).departure_ms,
+    clock.now,
+  );
+});
+
+test("the contact expires at the handoff cutoff before the worker can refund a missed delivery", async (t) => {
+  const { call, ready, open, clock, login, worker, read } = await setup(t);
+  await open();
+  const a = await ready();
+  clock.now = a.starts_ms + 2 * HOUR - 1;
+  await login("keeper");
+  assert.equal(
+    (await call("keeper", "stayContact", a.id)).address,
+    "Test home",
+  );
+  clock.now++;
+  assert.equal(
+    (await call("keeper", "stayContact", a.id, undefined, 409)).error.code,
+    "STAY_CONTACT_UNAVAILABLE",
+  );
+  await call("keeper", "handoffStay", a.id, leave, 409);
+  await worker.tick();
+  assert.equal((await read(a.id)).refunded_minor, 7000);
+});

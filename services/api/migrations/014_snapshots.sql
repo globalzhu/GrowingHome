@@ -1,0 +1,2 @@
+CREATE TABLE IF NOT EXISTS snapshots(id text primary key,user_id text not null references users,pet text not null references pets,camera text not null,frame text not null,sticker text not null,capture_ms bigint not null,created_ms bigint not null,idem text not null,request_ms bigint,image text not null,unique(user_id,idem));
+CREATE INDEX IF NOT EXISTS snapshots_album ON snapshots(user_id,created_ms);

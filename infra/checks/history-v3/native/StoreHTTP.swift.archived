@@ -1,0 +1,106 @@
+import Foundation
+
+@main
+struct StoreHTTP {
+    static func main() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let owner = "shopper"
+        let token = Tokens(access_token:env["GH_CHECK_TOKEN"]!,refresh_token:"unused",user_id:owner,device_token:nil)
+        let client = Client(testOrigin:URL(string:env["GH_CHECK_ORIGIN"]!)!,testIdentity:token)
+        let data = try await StoreSnapshot.load(client:client,owner:owner)
+        if env["GH_CHECK_STAGE"] == "reserve" {
+            let bag = data.goods.first { $0.id == "bag" }!
+            let card = data.goods.first { $0.id == "park-postcards" }!
+            let wish = data.goods.first { $0.id == "pond-hide" }!
+            var basket=StoreBasket()
+            precondition(!basket.set(wish,quantity:1))
+            precondition(!basket.set(bag,quantity:7))
+            precondition(basket.set(bag,quantity:2) && basket.set(card,quantity:1))
+            precondition(basket.checkout(data.goods) == nil && basket.count == 3 && basket.total == 1400)
+            let address: ShippingAddress = try await client.request(.address,
+                body:payload(["recipient":"Test","delivery":"Demo address"]), owner:owner)
+            basket.select(address.id)
+            let oldKey=basket.key
+            let edited = Merchandise(id:bag.id,kind:"physical",name:bag.name,state:"open",pet:nil,price:530,stock:2,target:0,funded:0)
+            precondition(basket.checkout([edited,card]) == nil && !basket.set(edited,quantity:1))
+            precondition(basket.set(edited,quantity:2,acceptingPrice:true))
+            precondition(basket.key != oldKey && basket.total == 1460)
+            basket.reserved(key:oldKey)
+            precondition(basket.count == 3 && basket.checkout([card]) == nil)
+            precondition(basket.set(bag,quantity:2,acceptingPrice:true))
+            let body=try JSONEncoder().encode(basket.checkout(data.goods)!)
+            let key=basket.key
+            do {
+                let _: CartOrder = try await client.request(.cartCheckout,body:body,key:key,owner:"other")
+                fatalError("wrong-account checkout")
+            } catch is CancellationError {}
+            let cart: CartOrder = try await client.request(.cartCheckout,body:body,key:key,owner:owner)
+            let replay: CartOrder = try await client.request(.cartCheckout,body:body,key:key,owner:owner)
+            precondition(replay.id == cart.id && cart.amount == basket.total && cart.state == "pending")
+            precondition(cart.expires_ms-cart.created_ms == 900000)
+            basket.reserved(key:key)
+            precondition(basket.lines.isEmpty && basket.address == address.id)
+            let _: Empty = try await client.request(.purchase,body:payload(["good":wish.id,"quantity":2,"expected_price":wish.price]),key:"wish",owner:owner)
+            print("Swift cart blocked stale prices, changed stock, missing address and wrong owner. Checkout retry preserved one hold.")
+        } else if env["GH_CHECK_STAGE"] == "resume" {
+            precondition(data.groups.count == 1 && data.single.count == 1)
+            precondition(!data.goods.contains { $0.id == "bag" })
+            let cart=data.groups[0], wish=data.single[0]
+            precondition(cart.items.count == 2 && cart.address == data.addresses.first?.id)
+            precondition(cart.items.contains { $0.name == "Canvas bag" && $0.qty == 2 && $0.unit_price == 500 })
+            precondition(wish.kind == "wish" && wish.amount == 200 && wish.qty == 2)
+            let _: Empty = try await client.request(.cancelRetail,id:wish.id,body:payload(),key:wish.id,owner:owner)
+            let paid: CartOrder = try await client.request(.cartPay,id:cart.id,body:payload(),key:cart.id,owner:owner)
+            precondition(paid.amount == 1400 && paid.items.allSatisfy { $0.state == "paid" })
+            let orders: Items<ShopPurchase> = try await client.request(.retailOrders,owner:owner)
+            let notices: Items<Note> = try await client.request(.notices,owner:owner)
+            precondition(orders.items.filter { $0.cart_id == cart.id }.count == 2)
+            precondition(notices.items.filter { $0.kind == "shop.paid" && $0.ref == cart.id }.count == 1)
+            let done=try await StoreSnapshot.load(client:client,owner:owner)
+            precondition(done.groups.isEmpty && done.single.isEmpty)
+            print("Swift recovered both pending orders after restart, cancelled a wish and paid a two-item cart at the original price after delisting.")
+        } else {
+            let orders: Items<ShopPurchase> = try await client.request(.retailOrders,owner:owner)
+            let bag=orders.items.first { $0.good == "bag" }!
+            let shipment: ShipmentStatus = try await client.request(.shipment,id:bag.id,owner:owner)
+            precondition(bag.state == "delivered" && shipment.state == bag.state)
+            precondition(shipment.carrier == "Demo Carrier" && shipment.tracking == "DEMO-BAG-01")
+            precondition(shipment.shipped_ms != nil && shipment.delivered_ms != nil)
+            let notices: Items<Note> = try await client.request(.notices,owner:owner)
+            for kind in ["shop.shipped","shop.delivered"] {
+                precondition(notices.items.filter { $0.kind == kind && $0.ref == bag.id && $0.category == "transaction" }.count == 1)
+            }
+            let card=orders.items.first { $0.good=="park-postcards" }!
+            let group:CartOrder=try await client.request(.cartOrder,id:bag.cart_id!,owner:owner)
+            precondition(card.cart_id==bag.cart_id)
+            if env["GH_CHECK_STAGE"]=="delivery" {
+                precondition(group.fulfillment=="partial" && card.state=="paid")
+                for line in [bag,card] {
+                    var draft=SupportDraft()
+                    draft.text="Please review this merchandise line."
+                    let submit=draft.submit(owner:owner,ticket:nil,category:"order",order:nil,retail:line.id)!
+                    let context:TicketSummary=try await client.request(.createTicket,body:JSONEncoder().encode(submit),owner:owner)
+                    precondition(context.retail?.id==line.id && context.retail?.cart_id==group.id)
+                }
+                print("Swift opened separate support tickets for a delivered item and an item awaiting shipment.")
+            } else if env["GH_CHECK_STAGE"]=="pending" {
+                precondition(card.pending_refund_minor==400 && bag.pending_refund_minor==75 && group.refunded_minor==0)
+                for line in [bag,card] {
+                    let thread:TicketConversation=try await client.request(.ticketDetail,id:line.ticket_id!,owner:owner)
+                    precondition(thread.refunds.first?.state=="pending" && thread.retail_id==line.id)
+                }
+                print("Swift resolved the two claims to their original lines and verified pending amounts.")
+            } else {
+                precondition(group.refunded_minor==475 && group.fulfillment=="fulfilled")
+                precondition(bag.refunded==75 && bag.netPaid==925 && bag.refund_state=="partial" && bag.pending_refund_minor==nil)
+                precondition(card.refunded==400 && card.netPaid==0 && card.state=="refunded")
+                for line in [bag,card] {
+                    let thread:TicketConversation=try await client.request(.ticketDetail,id:line.ticket_id!,owner:owner)
+                    precondition(thread.refunds.first?.state=="approved" && thread.retail?.refunded_minor==line.refunded)
+                    precondition(notices.items.filter { $0.kind=="shop.refund" && $0.ref==line.id && $0.category=="transaction" }.count==1)
+                }
+                print("Swift confirmed two refund notices, an unchanged delivery, a partial refund and a fully refunded unshipped line.")
+            }
+        }
+    }
+}

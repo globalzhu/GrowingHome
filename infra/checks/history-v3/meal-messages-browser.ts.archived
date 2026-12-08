@@ -1,0 +1,371 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  chromium,
+  type Browser,
+  type Page,
+  type Locator,
+} from "playwright-core";
+import { operations } from "../../packages/contracts/operations";
+import { DAY, day, nonce, sha, uuid } from "../../services/api/base";
+import { database } from "../../services/api/db";
+import { server } from "../../services/api/server";
+
+const root = await mkdtemp(join(tmpdir(), "gh-meal-messages-"));
+const db = await database(),
+  staffKeys = {
+    operations: nonce(),
+    admin: nonce(),
+    vet: nonce(),
+    support: nonce(),
+    keeper: nonce(),
+  };
+const now = Date.parse(day(Date.now()) + "T09:15:00Z");
+const env = {
+  now: () => now,
+  local: true,
+  secret: nonce(),
+  staffKeys,
+  mediaBase: "",
+  mail: async () => {
+    throw Error("Unexpected outbound email");
+  },
+};
+const app = await server(db, env, root);
+const shots = process.env.GH_MEAL_MESSAGE_SHOTS;
+let chrome: Browser | undefined;
+const errors: string[] = [];
+type Op = keyof typeof operations;
+
+try {
+  if (shots) await mkdir(shots, { recursive: true });
+  await app.listen(0, "127.0.0.1");
+  const host = await app.getUrl();
+
+  // Only seed an adult test account. The sandbox order flow below creates
+  // every message, including the unpaid, refunded and paginated cases.
+  const csrf = new Map<Page, string>();
+  const token = nonce(),
+    nickname = "仅会员可见的测试昵称",
+    email = "meal-owner@example.test";
+  await db.tx(async (sql) => {
+    await sql(
+      "insert into users(id,nickname,email,adult,guest,created_ms) values('meal-owner',$1,$2,true,false,$3)",
+      [nickname, email, now],
+    );
+    await sql(
+      "insert into sessions(id,user_id,access_hash,refresh_hash,access_until,refresh_until) values('meal-session','meal-owner',$1,$2,$3,$3)",
+      [sha(token), sha(nonce()), now + DAY],
+    );
+  });
+  async function member(op: Op, body?: object, id = "") {
+    const spec = operations[op];
+    const response = await fetch(host + spec.path.replace("{id}", id), {
+      method: spec.method,
+      headers: {
+        authorization: "Bearer " + token,
+        "content-type": "application/json",
+        "idempotency-key": uuid(),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const data = await response.json();
+    assert.equal(response.status, 200, op + " " + JSON.stringify(data.error));
+    return data;
+  }
+  async function order(
+    pet: string,
+    message: string,
+    anonymous: boolean,
+    offset = 1,
+    paid = true,
+  ) {
+    const row = await member("createOrder", {
+      slot_id: pet + "-" + day(now + offset * DAY) + "-meal",
+      message,
+      anonymous,
+    });
+    if (paid) assert.equal((await member("pay", {}, row.id)).state, "paid");
+    return row.id as string;
+  }
+  const greeting = "愿你慢慢享用这顿晚餐，明天也晒到暖暖的太阳。",
+    other = "请在我的主页看看新品，大家多多支持。",
+    held = "还没付款的寄语不该出现",
+    withdrawn = "已经退款的寄语不该出现",
+    reason = "带有引流意图，与给住户的祝福无关。";
+  const first = await order("moss", greeting, true),
+    second = await order("pip", other, false);
+  await order("clover", held, true, 1, false);
+  const removed = await order("clover", withdrawn, true);
+  assert.equal((await member("cancel", {}, removed)).state, "refunded");
+  const browser = (chrome = await chromium.launch({
+    headless: true,
+    ...(process.platform === "darwin" ? { channel: "chrome" } : {}),
+  }));
+  const button = (scope: Page | Locator, name: string) =>
+    scope.getByRole("button", { name, exact: true });
+  const dialog = (page: Page, name: string) =>
+    page.getByRole("dialog", { name, exact: true });
+  const view = (page: Page) => page.locator(".meal-messages");
+  const card = (page: Page, text: string) =>
+    view(page).locator("article").filter({ hasText: text });
+  async function act(
+    page: Page,
+    op: Op,
+    trigger: Locator,
+    id = "",
+    expected = 200,
+  ) {
+    const spec = operations[op];
+    const [res] = await Promise.all([
+      page.waitForResponse(
+        (r) =>
+          new URL(r.url()).pathname === spec.path.replace("{id}", id) &&
+          r.request().method() === spec.method,
+      ),
+      trigger.click(),
+    ]);
+    const data = await res.json();
+    assert.equal(res.status(), expected, op + " " + JSON.stringify(data.error));
+    return data;
+  }
+  async function open(page: Page, label: string, op: Op) {
+    const result = await act(page, op, button(page, label));
+    await view(page).waitFor();
+    const serialized = JSON.stringify(result);
+    for (const secret of [nickname, email, "meal-owner", held, withdrawn])
+      assert.ok(!serialized.includes(secret));
+    for (const item of result.items) {
+      for (const field of [
+        "user_id",
+        "nickname",
+        "email",
+        "order_id",
+        "amount_minor",
+        "slot",
+        "device",
+        "avatar",
+      ])
+        assert.ok(!(field in item));
+    }
+    assert.deepEqual(result.totals, { pending: 2, approved: 0, rejected: 0 });
+    await page.waitForFunction(() => {
+      const nav = document.querySelector("main>nav"),
+        tab = nav?.querySelector('button[aria-pressed="true"]');
+      if (!nav || !tab) return false;
+      const b = tab.getBoundingClientRect(),
+        n = nav.getBoundingClientRect();
+      return b.left >= n.left - 1 && b.right <= n.right + 1;
+    });
+    return result;
+  }
+  async function fits(page: Page, photo: string) {
+    const widths = await page.evaluate(async () => {
+      await document.fonts.ready;
+      return [
+        window.innerWidth,
+        document.documentElement.scrollWidth,
+        ...[...document.querySelectorAll("dialog[open]")].map(
+          (x) => x.scrollWidth - x.clientWidth,
+        ),
+      ];
+    });
+    assert.equal(widths[0], page.viewportSize()!.width);
+    assert.ok(
+      widths[1] <= widths[0] && widths.slice(2).every((n) => n === 0),
+      photo + " overflow " + widths,
+    );
+    const pageText = await page.locator("body").innerText();
+    for (const secret of [
+      nickname,
+      email,
+      "meal-owner",
+      first,
+      second,
+      held,
+      withdrawn,
+    ])
+      assert.ok(!pageText.includes(secret));
+    assert.deepEqual(errors, []);
+    if (shots)
+      await page.screenshot({
+        path: join(shots, photo + ".png"),
+        caret: "hide",
+        animations: "disabled",
+        fullPage: false,
+      });
+  }
+  async function login(role: keyof typeof staffKeys, width = 390) {
+    const page = await browser.newPage({
+      locale: "zh-CN",
+      timezoneId: "UTC",
+      viewport: { width, height: width === 390 ? 844 : 900 },
+      hasTouch: width === 390,
+      isMobile: width === 390,
+      reducedMotion: "reduce",
+      acceptDownloads: true,
+    });
+    page.setDefaultTimeout(15000);
+    page.on("pageerror", (err) => errors.push(err.message));
+    await page.goto(host + "/staff/");
+    await page.getByLabel("当班角色").selectOption(role);
+    await page.getByLabel("本地开发密码").fill(staffKeys[role]);
+    const auth = await act(page, "staffLogin", button(page, "进入工作台"));
+    csrf.set(page, auth.csrf);
+    await button(page, "退出").waitFor();
+    return page;
+  }
+  const ops = await login("operations");
+  await act(ops, "moderation", button(ops, "内容审核"));
+  await button(ops, "查看寄语审核").waitFor();
+  await fits(ops, "meal-messages-entry");
+  const inbox = await open(ops, "查看寄语审核", "mealMessageDesk");
+  const find = (text: string) =>
+    inbox.items.find((item: { message: string }) => item.message === text).id;
+  const a = find(greeting),
+    b = find(other);
+  await card(ops, greeting)
+    .getByText(/匿名认领/)
+    .waitFor();
+  await card(ops, other)
+    .getByText(/署名认领/)
+    .waitFor();
+  await fits(ops, "meal-messages-mobile");
+  const admin = await login("admin", 1280);
+  await open(admin, "寄语审核", "mealMessageDesk");
+  await card(admin, greeting).waitFor();
+  await fits(admin, "meal-messages-desktop");
+  await button(card(admin, greeting), "驳回").click();
+  const stale = dialog(admin, "驳回寄语");
+  await stale.getByLabel("驳回理由").fill(reason);
+  await button(card(ops, greeting), "通过").click();
+  const pass = dialog(ops, "通过寄语");
+  await pass.getByText(greeting, { exact: true }).waitFor();
+  await fits(ops, "meal-messages-approve");
+  await act(ops, "reviewMealMessage", button(pass, "确认通过"), a);
+  await card(ops, other).waitFor();
+  assert.equal(await card(ops, greeting).count(), 0);
+  const collision = await act(
+    admin,
+    "reviewMealMessage",
+    button(stale, "确认驳回"),
+    a,
+    409,
+  );
+  assert.equal(collision.error.code, "MEAL_MESSAGE_REVIEWED");
+  await admin
+    .getByRole("alert")
+    .filter({ hasText: "已由其他人处理" })
+    .waitFor();
+  await button(card(admin, other), "驳回").click();
+  const reject = dialog(admin, "驳回寄语");
+  const submit = button(reject, "确认驳回");
+  await reject.getByLabel("驳回理由").fill("   ");
+  assert.ok(await submit.isDisabled());
+  await reject.getByLabel("驳回理由").fill(reason);
+  await fits(admin, "meal-messages-reject");
+  await act(admin, "reviewMealMessage", submit, b);
+  await admin.getByText("暂时没有待审核的正餐寄语。").waitFor();
+  const filter = (page: Page, label: string) =>
+    view(page)
+      .getByRole("group", { name: "审核状态" })
+      .getByRole("button", { name: new RegExp("^" + label) });
+  await filter(ops, "已驳回").click();
+  await card(ops, other).getByText(new RegExp(reason)).waitFor();
+  await fits(ops, "meal-messages-history");
+  await filter(ops, "已通过").click();
+  await card(ops, greeting).waitFor();
+  assert.equal(await view(ops).locator("article button").count(), 0);
+  // A dropped read can be retried without accidentally replaying a decision.
+  await ops.route(
+    "**" + operations.mealMessageDesk.path + "?state=all",
+    (route) => route.abort("failed"),
+    { times: 1 },
+  );
+  await filter(ops, "全部").click();
+  await act(ops, "mealMessageDesk", button(ops, "重试"));
+  await card(ops, other).waitFor();
+  assert.equal(await view(ops).locator("article").count(), 2);
+  const accepted = await member("order", undefined, first),
+    declined = await member("order", undefined, second);
+  assert.deepEqual(
+    [
+      accepted.state,
+      accepted.message_state,
+      declined.state,
+      declined.message_state,
+    ],
+    ["paid", "approved", "paid", "rejected"],
+  );
+  assert.ok(!JSON.stringify(declined).includes(reason));
+  const denied = await login("support");
+  assert.equal(await button(denied, "寄语审核").count(), 0);
+  assert.equal(
+    (await denied.request.get(host + operations.mealMessageDesk.path)).status(),
+    403,
+  );
+  assert.equal(
+    (
+      await denied.request.post(
+        host + operations.reviewMealMessage.path.replace("{id}", b),
+        {
+          headers: { "X-CSRF-Token": csrf.get(denied)! },
+          data: { decision: "approved" },
+        },
+      )
+    ).status(),
+    403,
+  );
+  // A paid message may disappear while the reviewer has the card open.
+  const undo = "这条寄语即将被撤回";
+  const undoOrder = await order("clover", undo, true);
+  const active = await act(ops, "mealMessageDesk", filter(ops, "待审核"));
+  assert.equal(active.items.length, 1);
+  await button(card(ops, undo), "通过").click();
+  await member("cancel", {}, undoOrder);
+  await act(
+    ops,
+    "reviewMealMessage",
+    button(pass, "确认通过"),
+    active.items[0].id,
+    404,
+  );
+  await ops.getByRole("alert").filter({ hasText: "寄语已失效" }).waitFor();
+  await ops.getByText("暂时没有待审核的正餐寄语。").waitFor();
+  for (let n = 0; n < 31; n++) {
+    await order(
+      ["pip", "moss", "clover"][n % 3],
+      "每天都平安快乐 " + (n + 1),
+      n % 2 === 0,
+      2 + Math.floor(n / 6),
+    );
+  }
+  const pageOne = await act(ops, "mealMessageDesk", button(ops, "刷新"));
+  assert.equal(pageOne.items.length, 30);
+  assert.ok(pageOne.next_cursor);
+  const more = button(ops, "加载更多");
+  await more.waitFor();
+  await ops.route(
+    "**" + operations.mealMessageDesk.path + "?state=pending&cursor=*",
+    (route) => route.abort("failed"),
+    { times: 1 },
+  );
+  await more.click();
+  await button(ops, "重试").waitFor();
+  assert.equal(await view(ops).locator("article").count(), 30);
+  const pageTwo = await act(ops, "mealMessageDesk", button(ops, "重试"));
+  assert.equal(pageTwo.items.length, 1);
+  await view(ops).locator("article").nth(30).waitFor();
+  assert.equal(await more.count(), 0);
+  assert.deepEqual(errors, []);
+  console.log(
+    "Meal messages passed in mobile and desktop Chrome: queue visibility, privacy, conflicts, refunds, pagination and staff roles.",
+  );
+} finally {
+  await chrome?.close();
+  await app.close();
+  await db.close();
+  await rm(root, { recursive: true, force: true });
+}

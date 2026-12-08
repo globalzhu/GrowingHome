@@ -1,0 +1,1 @@
+{"name": "GrowingHome 智能龟缸", "short_name": "GrowingHome", "start_url": "/hub/", "display": "standalone", "background_color": "#F4EFE6", "theme_color": "#3F6B4F", "icons": [{"src": "/hub/static/icon.svg", "sizes": "any", "type": "image/svg+xml"}], "scope": "/hub/"}

@@ -1,0 +1,463 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { operations } from "../packages/contracts/operations";
+import { DAY, nonce, sha, uuid } from "../services/api/base";
+import { database, type Row } from "../services/api/db";
+import { server } from "../services/api/server";
+import { expireAccounts } from "../services/api/auth";
+import { exportSupport } from "../services/api/ticket-data";
+
+const now = Date.parse("2027-02-16T14:00:00Z");
+const label = {
+  recipient: "Hidden Recipient",
+  delivery: "Test-only postal address",
+};
+const parcel = { carrier: "Parcel Demo", tracking: "TRACK-901200" };
+const message = "Please check this item";
+const concern = (retail_id: string) => ({
+  category: "order",
+  retail_id,
+  request_id: uuid(),
+  body: message,
+});
+const refund = (amount_minor: number) => ({
+  amount_minor,
+  reason: "Operator private reason",
+  request_id: uuid(),
+});
+const resolution = () => ({
+  action: "resolve",
+  request_id: uuid(),
+  body: "Support response",
+});
+const review = { decision: "approved", note: "Finance private comments" };
+function safe(value: unknown) {
+  const encoded = JSON.stringify(value);
+  for (const needle of [
+    label.recipient,
+    label.delivery,
+    parcel.carrier,
+    parcel.tracking,
+    "Operator private reason",
+    review.note,
+    "Hidden buyer email",
+    "buyer@example.test",
+    '"owner_id"',
+    '"address"',
+    '"tracking"',
+    '"recipient"',
+    '"delivery"',
+    '"claim_session"',
+    '"requester_session"',
+    '"reviewer_session"',
+    '"payment_id"',
+    '"subject_id"',
+  ])
+    assert.ok(!encoded.includes(needle), "Leaked " + needle);
+}
+
+async function setup(t: test.TestContext) {
+  const db = await database();
+  const staffKeys = {
+    admin: nonce(),
+    support: nonce(),
+    finance: nonce(),
+    operations: nonce(),
+    keeper: nonce(),
+  };
+  const exports: Row[] = [];
+  const app = await server(
+    db,
+    {
+      now: () => now,
+      secret: nonce(),
+      mediaBase: "",
+      local: true,
+      staffKeys,
+      mail: async (_to, kind, text) => {
+        if (kind === "account-export") exports.push(JSON.parse(text));
+      },
+    },
+    ".",
+  );
+  await app.listen(0, "127.0.0.1");
+  const host = await app.getUrl();
+  t.after(async () => {
+    await app.close();
+    await db.close();
+  });
+  const query = (q: string, ...params: unknown[]) =>
+    db.tx((sql) => sql(q, params));
+  const auth: Record<string, Record<string, string>> = {};
+  await db.tx(async (sql) => {
+    for (const id of ["buyer", "other", "guest"]) {
+      await sql(
+        "insert into users(id,nickname,email,adult,guest,created_ms) values($1,$1,$2,true,$3,$4)",
+        [id, id + "@example.test", id === "guest", now],
+      );
+      await sql(
+        "insert into sessions(id,user_id,access_hash,refresh_hash,access_until,refresh_until) values($1,$1,$2,$3,$4,$4)",
+        [id, sha(id), sha(nonce()), now + 30 * DAY],
+      );
+      auth[id] = { authorization: "Bearer " + id };
+    }
+    await sql(
+      "insert into goods(id,name,kind,price,stock,state) values('test-tote','Canvas tote','physical',650,15,'open')",
+    );
+  });
+  async function api(
+    who: string,
+    op: keyof typeof operations,
+    id = "",
+    body?: Row,
+    status = 200,
+  ) {
+    const spec = operations[op];
+    const res = await fetch(
+      host + spec.path.replace("{id}", encodeURIComponent(id)),
+      {
+        method: spec.method,
+        headers: {
+          "content-type": "application/json",
+          "idempotency-key": nonce(),
+          ...auth[who],
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      },
+    );
+    const value = await res.json();
+    assert.equal(res.status, status, op + " " + JSON.stringify(value.error));
+    if (op === "staffLogin")
+      auth[who] = {
+        cookie: res.headers.get("set-cookie")!.split(";")[0],
+        "x-csrf-token": value.csrf,
+      };
+    if (
+      [
+        "ticketDesk",
+        "staffTicket",
+        "myTickets",
+        "ticketDetail",
+        "createTicket",
+        "ticketReply",
+        "claimTicket",
+        "handleTicket",
+      ].includes(op)
+    ) {
+      assert.match(res.headers.get("cache-control") ?? "", /no-store/);
+      safe(value);
+      if (["buyer", "other"].includes(who))
+        assert.doesNotMatch(
+          JSON.stringify(value),
+          /"user_id"|"nickname"|"claim_until_ms"|"mine"/,
+        );
+    }
+    return value;
+  }
+  for (const [role, password] of Object.entries(staffKeys))
+    await api(role, "staffLogin", "", { role, password });
+  const address = (await api("buyer", "address", "", label)).id;
+  const cart = async () => {
+    const pending = await api("buyer", "cartCheckout", "", {
+      address,
+      items: [
+        { good: "test-tote", quantity: 2, expected_price: 650 },
+        { good: "park-postcards", quantity: 1, expected_price: 400 },
+      ],
+    });
+    const paid = await api("buyer", "cartPay", pending.id, {});
+    assert.equal(paid.state, "paid");
+    return paid;
+  };
+  return { api, query, db, exports, address, cart };
+}
+
+test("support links a historical item snapshot to its owner, never a wish, cart header or other account", async (t) => {
+  const { api, query, address, cart } = await setup(t);
+  await query(
+    `insert into retail(id,owner_id,good,qty,amount,idem,address,state,ts,tracking) values
+   ('historic','buyer','test-tote',3,1200,'legacy',$1,'shipped',$2,$3)`,
+    address,
+    now - 120 * DAY,
+    parcel.tracking,
+  );
+  const group = await cart();
+  await query(
+    "update goods set name='Changed label',price=820 where id='test-tote'",
+  );
+  const wish = await api("buyer", "purchase", "", {
+    good: "pond-hide",
+    quantity: 1,
+  });
+  const b = concern("historic");
+  await api("guest", "createTicket", "", b, 403);
+  await api("other", "createTicket", "", b, 404);
+  for (const id of [wish.id, group.id, "unknown"])
+    await api("buyer", "createTicket", "", concern(id), 404);
+  await api("buyer", "createTicket", "", { ...b, order_id: "meal" }, 422);
+  await api("buyer", "createTicket", "", { ...b, category: "feeding" }, 422);
+  await api("buyer", "createTicket", "", { ...b, retail_id: "" }, 422);
+  const [first, retry] = await Promise.all(
+    [1, 2].map(() => api("buyer", "createTicket", "", b)),
+  );
+  assert.deepEqual(first, retry);
+  assert.equal(first.order_id, null);
+  assert.equal(first.retail_id, "historic");
+  assert.deepEqual(first.retail, {
+    id: "historic",
+    name: "Canvas tote",
+    qty: 3,
+    state: "shipped",
+    amount_minor: 1200,
+    refunded_minor: 0,
+    refund_state: "none",
+    cart_id: null,
+  });
+  const detail = await api("buyer", "ticketDetail", first.id);
+  assert.deepEqual(detail.retail, first.retail);
+  assert.equal(detail.order, null);
+  assert.equal(detail.messages.length, 1);
+  await api("other", "ticketDetail", first.id, undefined, 404);
+  await api(
+    "other",
+    "ticketReply",
+    first.id,
+    { body: "Other account", request_id: uuid() },
+    404,
+  );
+  await api("finance", "staffTicket", first.id, undefined, 403);
+  await api("operations", "staffTicket", first.id, undefined, 403);
+  await api("keeper", "ticketDesk", "", undefined, 403);
+  await api(
+    "buyer",
+    "createTicket",
+    "",
+    { ...b, retail_id: group.items[0].id },
+    409,
+  );
+  await api(
+    "buyer",
+    "createTicket",
+    "",
+    { ...b, body: "A different issue" },
+    409,
+  );
+  const separate = await api("buyer", "createTicket", "", concern("historic"));
+  assert.notEqual(first.id, separate.id);
+  assert.equal((await api("buyer", "myTickets")).items.length, 2);
+  assert.deepEqual((await api("other", "myTickets")).items, []);
+  assert.deepEqual(
+    (await api("support", "ticketDesk")).items.map((x: Row) => x.retail),
+    [first.retail, first.retail],
+  );
+  const meal = await api("buyer", "createOrder", "", {
+    slot_id: "moss-2027-02-16-meal",
+  });
+  const feeding = await api("buyer", "createTicket", "", {
+    category: "order",
+    request_id: uuid(),
+    body: message,
+    order_id: meal.id,
+  });
+  assert.equal(feeding.retail_id, null);
+  assert.equal(feeding.retail, null);
+  assert.equal(
+    (await api("support", "staffTicket", feeding.id)).order.id,
+    meal.id,
+  );
+  await assert.rejects(
+    query("update tickets set order_id=$1 where id=$2", meal.id, first.id),
+    /ticket_one_order/,
+  );
+  await assert.rejects(
+    query("update tickets set retail_id='absent' where id=$1", first.id),
+    /foreign key/,
+  );
+  // An inconsistent owner on old imported rows must not disclose the item.
+  await query("update retail set owner_id='other' where id='historic'");
+  const unlinked = await api("buyer", "ticketDetail", first.id);
+  assert.equal(unlinked.retail_id, null);
+  assert.equal(unlinked.retail, null);
+});
+
+test("a single cart line has distinct ticket histories and amounts; pending refunds block resolution", async (t) => {
+  const { api, cart, query, exports } = await setup(t);
+  const paid = await cart();
+  const [line, sibling] = paid.items as Row[];
+  await api("operations", "ship", line.id, parcel);
+  const first = await api("buyer", "createTicket", "", concern(line.id));
+  const another = await api("buyer", "createTicket", "", {
+    ...concern(line.id),
+    body: "Separate issue",
+  });
+  const otherItem = await api("buyer", "createTicket", "", concern(sibling.id));
+  assert.equal(first.retail.cart_id, paid.id);
+  assert.equal(first.retail.id, line.id);
+  assert.equal(first.retail.qty, 2);
+  assert.equal(first.retail.amount_minor, 1300);
+  assert.equal(first.retail.state, "shipped");
+  assert.notEqual(otherItem.retail.id, line.id);
+  const claim = await api("support", "claimTicket", first.id, {});
+  assert.deepEqual(claim.retail, first.retail);
+  await api("support", "claimTicket", another.id, {});
+  const request = await api("support", "requestRefund", first.id, refund(60));
+  assert.equal(request.state, "pending");
+  assert.equal(
+    (await api("support", "requestRefund", another.id, refund(30), 409)).error
+      .code,
+    "REFUND_PENDING",
+  );
+  assert.equal(
+    (await api("support", "handleTicket", first.id, resolution(), 409)).error
+      .code,
+    "REFUND_PENDING",
+  );
+  assert.equal(
+    (await api("buyer", "ticketDetail", first.id)).refunds[0].id,
+    request.id,
+  );
+  await api("finance", "reviewRefund", request.id, review);
+  const partial = await api("buyer", "ticketDetail", first.id);
+  assert.equal(partial.retail.state, "shipped");
+  assert.equal(partial.retail.refunded_minor, 60);
+  assert.equal(partial.retail.refund_state, "partial");
+  assert.equal(partial.refunds[0].state, "approved");
+  assert.deepEqual(
+    (await api("buyer", "ticketDetail", another.id)).refunds,
+    [],
+  );
+  assert.deepEqual(
+    (await api("buyer", "ticketDetail", another.id)).retail,
+    partial.retail,
+  );
+  assert.equal(
+    (await api("buyer", "ticketDetail", otherItem.id)).retail.refunded_minor,
+    0,
+  );
+  await api("support", "handleTicket", first.id, resolution());
+  const rest = await api("support", "requestRefund", another.id, refund(1240));
+  await api("admin", "reviewRefund", rest.id, review);
+  const after = await api("support", "staffTicket", first.id);
+  assert.equal(after.retail.refunded_minor, 1300);
+  assert.equal(after.retail.refund_state, "full");
+  assert.equal(after.retail.state, "shipped");
+  assert.deepEqual(
+    after.refunds.map((x: Row) => x.id),
+    [request.id],
+  );
+  const list = await api("buyer", "myTickets");
+  assert.equal(
+    list.items.find((x: Row) => x.id === first.id).retail.refund_state,
+    "full",
+  );
+  await api("buyer", "exportMe", "", {});
+  const history = exports[0].tickets as Row[];
+  assert.equal(history.length, 3);
+  safe(history);
+  assert.deepEqual(
+    history.find((x) => x.id === first.id)?.retail,
+    after.retail,
+  );
+  assert.equal(history.find((x) => x.id === first.id)?.refunds.length, 1);
+  const audits = await query(
+    "select detail from audit where action in ('staffTicket','ticketDesk','handleTicket','requestRefund','reviewRefund')",
+  );
+  assert.ok(audits.length);
+  safe(audits);
+  assert.ok(!JSON.stringify(audits).includes("Support response"));
+});
+
+test("permanent erasure detaches the merchandise, scrubs messages and invalidates pending reviews", async (t) => {
+  const { db, api, query, address } = await setup(t);
+  const held = await api("buyer", "purchase", "", {
+    good: "test-tote",
+    quantity: 1,
+    address,
+  });
+  const initial = await api("buyer", "createTicket", "", concern(held.id));
+  assert.equal(initial.retail.state, "pending");
+  assert.equal(initial.retail.cart_id, null);
+  await api("buyer", "retailPay", held.id, {});
+  assert.equal(
+    (await api("support", "claimTicket", initial.id, {})).retail.state,
+    "paid",
+  );
+  const approved = await api(
+    "support",
+    "requestRefund",
+    initial.id,
+    refund(50),
+  );
+  await api("finance", "reviewRefund", approved.id, review);
+  const pending = await api("support", "requestRefund", initial.id, refund(70));
+  await api("support", "handleTicket", initial.id, {
+    ...resolution(),
+    action: "reply",
+  });
+  await query("update users set deletion_ms=$1 where id='buyer'", now);
+  await db.tx((sql) => expireAccounts(sql, now, "buyer"));
+  await db.tx((sql) => expireAccounts(sql, now + DAY, "buyer"));
+  await api("admin", "staffTicket", initial.id, undefined, 404);
+  assert.deepEqual((await api("support", "ticketDesk")).items, []);
+  assert.deepEqual(await db.tx((sql) => exportSupport(sql, "buyer", now)), []);
+  assert.deepEqual(
+    await query(
+      "select retail_id,state,erased_ms::float8 from tickets where id=$1",
+      initial.id,
+    ),
+    [{ retail_id: null, state: "resolved", erased_ms: now }],
+  );
+  for (const table of ["ticket_messages", "ticket_requests"])
+    assert.deepEqual(
+      await query("select 1 from " + table + " where ticket_id=$1", initial.id),
+      [],
+    );
+  const [r] = await query(
+    "select * from refund_requests where id=$1",
+    pending.id,
+  );
+  assert.equal(r.state, "superseded");
+  assert.equal(r.requester_session, null);
+  assert.equal(r.reviewer_session, null);
+  assert.equal(r.reason, "已匿名化");
+  await api(
+    "finance",
+    "reviewRefund",
+    pending.id,
+    { decision: "approved", note: "Already closed" },
+    409,
+  );
+  const [closing] = await query(
+    "select amount,refunded_minor,state from retail where id=$1",
+    held.id,
+  );
+  assert.equal(closing.refunded_minor, held.amount);
+  assert.equal(closing.state, "refunded");
+  assert.deepEqual(
+    await query(
+      "select amount_minor,reason,refund_id from retail_postings where kind='refund' and order_id=$1 order by amount_minor",
+      held.id,
+    ),
+    [
+      { amount_minor: 50, reason: "support-refund", refund_id: approved.id },
+      {
+        amount_minor: held.amount - 50,
+        reason: "account-erasure",
+        refund_id: null,
+      },
+    ],
+  );
+  assert.deepEqual(
+    await query("select stock from goods where id='test-tote'"),
+    [{ stock: 15 }],
+  );
+  assert.equal(
+    (
+      await query(
+        "select 1 from stock_events where order_id=$1 and kind='release'",
+        held.id,
+      )
+    ).length,
+    1,
+  );
+});

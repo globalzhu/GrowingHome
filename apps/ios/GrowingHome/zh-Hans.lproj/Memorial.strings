@@ -1,0 +1,11 @@
+"heading" = "在乐园的时光";
+"reason.died" = "它已离世。谢谢你曾陪它走过这段时光。";
+"reason.retired" = "它已退休，小屋的日记留在这里。";
+"reason.adopted" = "它已和新家人一起回家了。";
+"reason.unknown" = "它已离开乐园。";
+"arrival" = "入园日期";
+"departure" = "离园日期";
+"diaries" = "我们一起留下了 %d 篇日记。";
+"simulation" = "本地模拟资料 · 日期按 UTC 显示";
+"unavailable" = "暂时无法打开纪念页。";
+"reason.sold" = "它已售出并离开乐园。谢谢你陪它长大。";

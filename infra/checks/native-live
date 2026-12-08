@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+tmp="$(mktemp -d)"
+trap 'rm -f "$tmp/smoke"; rmdir "$tmp"' EXIT
+swiftc -target "$(uname -m)-apple-macos15.0" -D DEBUG apps/ios/GrowingHome/{Client,Operations,OfflineLibrary,ShareRoute}.swift infra/checks/native/Smoke.swift -o "$tmp/smoke"
+"$tmp/smoke"

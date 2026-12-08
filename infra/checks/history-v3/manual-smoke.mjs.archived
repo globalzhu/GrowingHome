@@ -1,0 +1,186 @@
+import { execFileSync } from "node:child_process";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+const base = process.env.GH_API_ORIGIN ?? "http://127.0.0.1:4100",
+  root = process.env.GH_DATA ?? ".local";
+if (new URL(base).hostname !== "127.0.0.1") throw Error("Local sandbox only");
+const keys = JSON.parse(
+  await readFile(root + "/development-keys.json", "utf8"),
+);
+const role = async (name) => {
+  const r = await fetch(base + "/admin/v1/auth/login", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ role: name, password: keys.staff[name] }),
+  });
+  assert.equal(r.status, 200);
+  return {
+    cookie: r.headers.get("set-cookie").split(";")[0],
+    "x-csrf-token": (await r.json()).csrf,
+  };
+};
+const admin = await role("admin"),
+  keeper = await role("keeper");
+async function api(path, method = "GET", body, head = {}) {
+  const r = await fetch(base + path, {
+    method,
+    headers: { "content-type": "application/json", ...head },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const json = await r.json();
+  assert.equal(r.status, 200, JSON.stringify(json));
+  return json;
+}
+const guest = await api("/api/v1/auth/guest", "POST", {});
+const auth = { authorization: "Bearer " + guest.access_token };
+const pet = "pip";
+const slot = (await api("/api/v1/pets/" + pet + "/meals")).items.find(
+  (s) => s.kind === "snack" && s.remaining > 0,
+);
+assert.ok(slot);
+const installation = Buffer.from(
+  crypto.getRandomValues(new Uint8Array(32)),
+).toString("base64url");
+const { device_token } = await api(
+  "/api/v1/welcome/device",
+  "POST",
+  { installation },
+  auth,
+);
+const proof = await api(
+  "/api/v1/pets/" + pet + "/welcome-offer",
+  "POST",
+  { device_token },
+  auth,
+);
+assert.equal(proof.slot_id, slot.id);
+const welcome = {
+  device_token,
+  challenge_id: proof.challenge_id,
+  answer: proof.left + proof.right,
+};
+const o = await api(
+  "/api/v1/orders",
+  "POST",
+  { slot_id: slot.id, sponsored: true, welcome },
+  { ...auth, "idempotency-key": crypto.randomUUID() },
+);
+try {
+  await api(
+    "/admin/v1/pets/" + pet + "/simulation",
+    "PUT",
+    { fault: "jam" },
+    admin,
+  );
+  let job;
+  const start = Date.now();
+  while (Date.now() - start < 15000) {
+    job = (await api("/admin/v1/tasks", "GET", undefined, keeper)).items.find(
+      (j) => j.pet === pet && j.state === "manual",
+    );
+    if (job) break;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  assert.ok(job, "No manual task");
+  assert.equal(job.window, "open");
+  assert.equal(job.blocked, false);
+  const short = (await readFile(root + "/media/pip-wide.mp4")).toString(
+    "base64",
+  );
+  const endpoint = "/admin/v1/tasks/" + job.id + "/complete";
+  const rejected = await fetch(base + endpoint, {
+    method: "POST",
+    headers: { ...keeper, "content-type": "application/json" },
+    body: JSON.stringify({ verified: true, video_base64: short }),
+  });
+  assert.equal(rejected.status, 422);
+  assert.equal((await rejected.json()).error.code, "INVALID_VIDEO");
+  // Concatenate five six-second sandbox loops to generate a complete test capture.
+  const evidence = execFileSync(
+    process.env.GH_PYTHON ?? ".tools/py312/bin/python",
+    [
+      "-c",
+      `import subprocess,sys,imageio_ffmpeg
+subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),"-loglevel","error","-stream_loop","4","-i",sys.argv[1],"-t","30","-map","0:v:0","-an","-c:v","copy","-f","mp4","-movflags","frag_keyframe+empty_moov","pipe:1"],check=True)`,
+      root + "/media/pip-wide.mp4",
+    ],
+    { maxBuffer: 8_000_000 },
+  ).toString("base64");
+  if (process.env.GH_CHECK_MANUAL_UI === "1") {
+    const { chromium } = await import("playwright-core");
+    const browser = await chromium.launch({
+      headless: true,
+      ...(process.platform === "darwin" ? { channel: "chrome" } : {}),
+    });
+    try {
+      const page = await browser.newPage({
+        viewport: { width: 390, height: 844 },
+        isMobile: true,
+        hasTouch: true,
+        locale: "zh-CN",
+      });
+      await page.goto(base + "/staff/");
+      await page.getByLabel("当班角色").selectOption("keeper");
+      await page.getByLabel("本地开发密码").fill(keys.staff.keeper);
+      const button = (name) => page.getByRole("button", { name, exact: true });
+      await button("进入工作台").click();
+      const task = page.locator("section").filter({ hasText: job.id });
+      await task.getByLabel(/现场完成凭证/).waitFor();
+      await button("履约任务").click();
+      await task.getByLabel(/现场完成凭证/).waitFor();
+      await button("今日照护").click();
+      await task.getByLabel(/现场完成凭证/).setInputFiles({
+        name: "manual.mp4",
+        mimeType: "video/mp4",
+        buffer: Buffer.from(evidence, "base64"),
+      });
+      await task.getByRole("checkbox").check();
+      assert.ok(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth,
+        ),
+      );
+      const completed = page.waitForResponse(
+        (r) => r.url() === base + endpoint && r.request().method() === "POST",
+      );
+      await task.getByRole("button", { name: "提交凭证并生成回执" }).click();
+      assert.equal((await completed).status(), 200);
+      await task.waitFor({ state: "detached" });
+      console.log(
+        "390px manual task checked in both tabs, uploaded and completed in today's queue.",
+      );
+    } finally {
+      await browser.close();
+    }
+  } else {
+    await api(
+      endpoint,
+      "POST",
+      { verified: true, video_base64: evidence },
+      keeper,
+    );
+  }
+  let receipt;
+  while (Date.now() - start < 45000) {
+    receipt = (await api("/api/v1/me/receipts", "GET", undefined, auth))
+      .items[0];
+    if (receipt) break;
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  assert.equal(receipt.kind, "video");
+  assert.equal(
+    (await api("/api/v1/orders/" + o.id, "GET", undefined, auth)).state,
+    "served",
+  );
+  assert.ok(receipt.media.landscape && receipt.media.portrait);
+  console.log(
+    "Jam → inspected manual task → rejected a 6-second clip → accepted 30 seconds → fulfilled order and two video layouts.",
+  );
+} finally {
+  await api(
+    "/admin/v1/pets/" + pet + "/simulation",
+    "PUT",
+    { fault: "none" },
+    admin,
+  );
+}

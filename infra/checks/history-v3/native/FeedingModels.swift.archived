@@ -1,0 +1,57 @@
+import Foundation
+
+#if GH_FEEDING_CHECK
+struct Meal: Decodable, Identifiable {
+    let id, kind, due_at: String
+    let remaining, amount_minor: Int
+    let product_name, product_id, preparation, status: String?
+    let grams, capacity: Int?
+    var open: Bool { remaining > 0 && (status == nil || status == "available") }
+    var timeUTC: String { String(due_at.dropFirst(11).prefix(5)) + " UTC" }
+    func reserveBody(voucher: String = "", anonymous: Bool = false, message: String = "", timeoutAction: String = "next_meal") throws -> Data {
+        var data: [String:Any] = ["slot_id":id,"sponsored":!voucher.isEmpty,"expected_price":amount_minor]
+        if let product_id { data["expected_product"]=product_id }
+        if anonymous { data["anonymous"]=true }
+        if kind=="snack" { data["timeout_action"]=timeoutAction }
+        let trimmed=message.trimmingCharacters(in:.whitespacesAndNewlines)
+        if kind=="meal" && !trimmed.isEmpty { data["message"]=trimmed }
+        if !voucher.isEmpty { data["reward_id"]=voucher }
+        return try payload(data)
+    }
+}
+#endif
+struct Order: Decodable, Identifiable {
+    let id, state: String
+    let amount_minor: Int
+    let receipt_id, service_day, pet, slot, product_id, product_name, kind, execution: String?
+    let refunded_minor, quoted_minor, grams, queue_position: Int?
+    let hold_until, due_ms, waiting_since_ms, deferred_until_ms: Int64?
+    let anonymous: Bool?
+    let timeout_action, message_state: String?
+    #if GH_FEEDING_CHECK
+    var deadline: Date? { hold_until.map { Date(timeIntervalSince1970:Double($0)/1000) } }
+    func payable(at now:Date=Date()) -> Bool { state=="pending" && (deadline.map { $0>now } ?? false) }
+    var cancellable: Bool { state=="pending" || (state=="paid" && execution != "dispatching") }
+    #endif
+}
+
+// Former ResidentRecord.Budget properties
+// let allow_snack, allow_meal: Bool
+// let waiting_for_pet: Bool?
+extension ResidentRecord {
+    #if GH_FEEDING_CHECK
+    func firstBookingOffset(now: Date = Date()) -> Int? {
+        guard welfare.allow_meal || welfare.allow_snack else { return nil }
+        guard pet.health == "away" else { return (pet.available || welfare.waiting_for_pet == true) ? 0 : nil }
+        guard let back = welfare.return_ms else { return nil }
+        let offset = max(0, Int(back / 86400000) - Int(now.timeIntervalSince1970 / 86400))
+        return offset <= 7 ? offset : nil
+    }
+    static func day(offset: Int, now: Date = Date()) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withFullDate]
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        return formatter.string(from: now.addingTimeInterval(Double(offset) * 86400))
+    }
+    #endif
+}

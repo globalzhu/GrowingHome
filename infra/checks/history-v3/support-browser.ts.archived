@@ -1,0 +1,430 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  chromium,
+  type Browser,
+  type Page,
+  type Locator,
+} from "playwright-core";
+import { operations } from "../../packages/contracts/operations";
+import { DAY, day, nonce, sha, uuid } from "../../services/api/base";
+import { database } from "../../services/api/db";
+import { server } from "../../services/api/server";
+
+const root = await mkdtemp(join(tmpdir(), "gh-support-"));
+const db = await database(),
+  staffKeys = {
+    support: nonce(),
+    admin: nonce(),
+    finance: nonce(),
+    keeper: nonce(),
+  };
+let now = Date.parse(day(Date.now()) + "T10:00:00Z") - DAY;
+const app = await server(
+  db,
+  {
+    now: () => now,
+    local: true,
+    secret: nonce(),
+    staffKeys,
+    mediaBase: "",
+    mail: async () => {
+      throw Error("Unexpected outbound email");
+    },
+  },
+  root,
+);
+const shots = process.env.GH_SUPPORT_SHOTS;
+let chrome: Browser | undefined;
+const errors: string[] = [];
+type Op = keyof typeof operations;
+const privateEmail = "account-owner@example.test",
+  privateNote = "客服内部复核：请核对回执进度",
+  reason = "用户申请复核本次餐位",
+  note = "核对支付记录后批准",
+  memberMessage = "请查看这笔模拟订单的进度。";
+try {
+  if (shots) await mkdir(shots, { recursive: true });
+  await app.listen(0, "127.0.0.1");
+  const host = await app.getUrl(),
+    token = nonce();
+  // Only local fixtures. The browser handles all staff mutations and the
+  // sandbox member API creates the payment and order-linked conversation.
+  await db.tx(async (sql) => {
+    await sql(
+      "insert into users(id,nickname,email,adult,guest,created_ms) values('member','小溪',$1,true,false,$2)",
+      [privateEmail, now],
+    );
+    await sql(
+      "insert into sessions(id,user_id,access_hash,refresh_hash,access_until,refresh_until) values('member-session','member',$1,$2,$3,$3)",
+      [sha(token), sha(nonce()), now + 3 * DAY],
+    );
+    await sql(
+      "insert into users(id,nickname,email,adult,guest,created_ms) select 'sample-'||n,'普通用户'||n,'example'||n||'@example.test',true,false,$1::bigint-n from generate_series(1,26) n",
+      [now],
+    );
+    await sql("update users set deletion_ms=$1 where id='sample-2'", [
+      now + 3 * DAY,
+    ]);
+  });
+  async function member(op: Op, body: object, id = "") {
+    const spec = operations[op];
+    const res = await fetch(host + spec.path.replace("{id}", id), {
+      method: spec.method,
+      headers: {
+        authorization: "Bearer " + token,
+        "content-type": "application/json",
+        "idempotency-key": uuid(),
+      },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    assert.equal(res.status, 200, op + " " + JSON.stringify(data.error));
+    return data;
+  }
+  // Isolate a provider-only payment on the preceding UTC date so the
+  // reconciliation screen exercises both balanced and unmatched ledgers.
+  const priorDay = day(now);
+  const missing = await member("createOrder", {
+    slot_id: "pip-" + priorDay + "-snack",
+  });
+  await member("simulateMissingCallback", {}, missing.id);
+  now += DAY;
+  const order = await member("createOrder", {
+    slot_id: "pip-" + day(now) + "-meal",
+  });
+  assert.equal((await member("pay", {}, order.id)).state, "paid");
+  const ticket = await member("createTicket", {
+    category: "order",
+    order_id: order.id,
+    body: memberMessage,
+    request_id: uuid(),
+  });
+  const browser = (chrome = await chromium.launch({
+    headless: true,
+    ...(process.platform === "darwin" ? { channel: "chrome" } : {}),
+  }));
+  const button = (scope: Page | Locator, name: string) =>
+    scope.getByRole("button", { name, exact: true });
+  const dialog = (page: Page, name: string) =>
+    page.getByRole("dialog", { name, exact: true });
+  const view = (page: Page) => page.locator(".support");
+  const card = (page: Page, text: string) =>
+    view(page).locator("article").filter({ hasText: text });
+  async function act(page: Page, op: Op, trigger: Locator, id = "") {
+    const spec = operations[op];
+    const [res] = await Promise.all([
+      page.waitForResponse(
+        (r) =>
+          new URL(r.url()).pathname === spec.path.replace("{id}", id) &&
+          r.request().method() === spec.method,
+      ),
+      trigger.click(),
+    ]);
+    const data = await res.json();
+    assert.equal(res.status(), 200, op + " " + JSON.stringify(data.error));
+    return data;
+  }
+  async function open(page: Page, label: string, op: Op) {
+    const result = await act(page, op, button(page, label));
+    await view(page).waitFor();
+    await page.waitForFunction(() => {
+      const nav = document.querySelector("main>nav"),
+        tab = nav?.querySelector('button[aria-pressed="true"]');
+      if (!nav || !tab) return false;
+      const b = tab.getBoundingClientRect(),
+        n = nav.getBoundingClientRect();
+      return b.left >= n.left - 1 && b.right <= n.right + 1;
+    });
+    return result;
+  }
+  async function fits(page: Page, photo: string) {
+    const widths = await page.evaluate(async () => {
+      await document.fonts.ready;
+      return [
+        window.innerWidth,
+        document.documentElement.scrollWidth,
+        ...[...document.querySelectorAll("dialog[open]")].map(
+          (x) => x.scrollWidth - x.clientWidth,
+        ),
+      ];
+    });
+    assert.equal(widths[0], page.viewportSize()!.width);
+    assert.ok(
+      widths[1] <= widths[0] && widths.slice(2).every((n) => n === 0),
+      photo + " overflow " + widths,
+    );
+    assert.deepEqual(errors, []);
+    if (shots)
+      await page.screenshot({
+        path: join(shots, photo + ".png"),
+        caret: "hide",
+        animations: "disabled",
+        fullPage: false,
+      });
+  }
+  async function login(role: keyof typeof staffKeys, width = 390) {
+    const page = await browser.newPage({
+      locale: "zh-CN",
+      timezoneId: "UTC",
+      viewport: { width, height: width === 390 ? 844 : 900 },
+      hasTouch: width === 390,
+      isMobile: width === 390,
+      reducedMotion: "reduce",
+      acceptDownloads: true,
+    });
+    page.setDefaultTimeout(10000);
+    page.on("pageerror", (err) => errors.push(err.message));
+    await page.goto(host + "/staff/");
+    await page.getByLabel("当班角色").selectOption(role);
+    await page.getByLabel("本地开发密码").fill(staffKeys[role]);
+    await act(page, "staffLogin", button(page, "进入工作台"));
+    await button(page, "退出").waitFor();
+    return page;
+  }
+  const support = await login("support");
+  assert.equal(await button(support, "退款审批").count(), 0);
+  assert.equal(await button(support, "财务对账").count(), 0);
+  const list = await open(support, "用户管理", "customers");
+  assert.ok(list.next_cursor);
+  assert.ok(!JSON.stringify(list).includes(privateEmail));
+  await act(support, "customers", button(support, "加载更多"));
+  await card(support, "普通用户26").waitFor();
+  const pending = view(support).getByRole("checkbox", {
+    name: "只看申请注销的用户",
+  });
+  await act(support, "customers", pending);
+  await card(support, "小溪").waitFor({ state: "hidden" });
+  await card(support, "待复核注销").waitFor();
+  assert.equal(await view(support).locator("article").count(), 1);
+  await act(support, "customers", pending);
+  await card(support, "小溪").waitFor();
+  await view(support).getByRole("searchbox").fill("小溪");
+  await act(support, "customers", button(support, "搜索"));
+  const account = card(support, "小溪");
+  await account.getByText("a***@***", { exact: true }).waitFor();
+  assert.equal(
+    (
+      await db.tx((sql) =>
+        sql("select 1 from audit where action='customerDetail'"),
+      )
+    ).length,
+    0,
+  );
+  assert.ok(!(await view(support).innerText()).includes(privateEmail));
+  await fits(support, "support-users");
+  await act(support, "customerDetail", button(account, "查看资料"), "member");
+  const profile = dialog(support, "用户资料");
+  await profile.getByText(privateEmail, { exact: true }).waitFor();
+  const menu = profile.getByRole("combobox", { name: "账号操作" });
+  assert.equal(await menu.locator('option[value="ban"]').count(), 0);
+  await profile.getByLabel("内部备注").fill(privateNote);
+  await act(support, "customerNote", button(profile, "保存备注"), "member");
+  await profile.getByText(privateNote, { exact: true }).waitFor();
+  for (const [key, name] of [
+    ["mute", "禁言"],
+    ["unmute", "解除禁言"],
+    ["logout", "强制下线"],
+  ]) {
+    await menu.selectOption(key);
+    if (key === "mute") await profile.getByLabel("禁言时长（小时）").fill("12");
+    await profile.getByLabel("操作原因").fill("模拟客服账号验证");
+    const confirm = button(profile, "确认" + name);
+    if (key === "logout") {
+      assert.ok(await confirm.isDisabled());
+      await profile.getByRole("checkbox", { name: /已核对/ }).check();
+    }
+    await act(support, "customerAction", confirm, "member");
+    await profile.getByText("已完成" + name + "。", { exact: true }).waitFor();
+    await profile.getByText(privateEmail, { exact: true }).waitFor();
+  }
+  assert.equal(
+    (await db.tx((sql) => sql("select 1 from sessions where user_id='member'")))
+      .length,
+    0,
+  );
+  await button(profile, "关闭").click();
+  assert.ok(!(await view(support).innerText()).includes(privateEmail));
+  await open(support, "客服工单", "ticketDesk");
+  const thread = dialog(support, "工单详情");
+  await act(
+    support,
+    "staffTicket",
+    button(card(support, order.id), "查看工单"),
+    ticket.id,
+  );
+  await thread.getByText(memberMessage, { exact: true }).waitFor();
+  assert.equal(await button(thread, "申请退款").count(), 0);
+  await act(support, "claimTicket", button(thread, "领取工单"), ticket.id);
+  await button(thread, "释放工单").waitFor();
+  await fits(support, "support-ticket");
+  await act(support, "handleTicket", button(thread, "释放工单"), ticket.id);
+  await act(support, "claimTicket", button(thread, "领取工单"), ticket.id);
+  await thread
+    .getByLabel("回复内容")
+    .fill("已核对订单，正在处理您的退款申请。");
+  await act(support, "handleTicket", button(thread, "发送回复"), ticket.id);
+  await thread.getByText("待用户回复", { exact: true }).waitFor();
+  async function request(full: boolean) {
+    await act(support, "financeOrder", button(thread, "申请退款"), order.id);
+    const box = dialog(support, "申请退款");
+    await box.getByLabel("退款原因").fill(reason);
+    const amount = box.getByLabel("退款金额（美元）");
+    await amount.fill("3.001");
+    assert.ok(await button(box, "提交退款申请").isDisabled());
+    if (full) await button(box, "退还全部余额").click();
+    else await amount.fill("1.00");
+    await fits(support, "support-request");
+    const item = await act(
+      support,
+      "requestRefund",
+      button(box, "提交退款申请"),
+      ticket.id,
+    );
+    await thread.getByText(/审批期间可以回复/).waitFor();
+    assert.ok(
+      await thread.getByRole("checkbox", { name: "回复后结案" }).isDisabled(),
+    );
+    return item;
+  }
+  const first = await request(false);
+  assert.equal(first.amount_minor, 100);
+  const finance = await login("finance");
+  assert.equal(await button(finance, "用户管理").count(), 0);
+  assert.equal(await button(finance, "客服工单").count(), 0);
+  async function approve(page: Page, id: string) {
+    const box = dialog(page, "退款申请");
+    await act(
+      page,
+      "financeOrder",
+      button(card(page, order.id), "处理申请"),
+      order.id,
+    );
+    await box
+      .getByRole("combobox", { name: "审批决定" })
+      .selectOption("approved");
+    await box.getByLabel("审批意见").fill(note);
+    const save = button(box, "提交审批");
+    assert.ok(await save.isDisabled());
+    await box.getByRole("checkbox").check();
+    await fits(
+      page,
+      page === finance ? "support-review" : "support-admin-review",
+    );
+    assert.equal((await act(page, "reviewRefund", save, id)).state, "approved");
+    await box.waitFor({ state: "hidden" });
+  }
+  await open(finance, "退款审批", "refundDesk");
+  await approve(finance, first.id);
+  await act(support, "staffTicket", button(thread, "更新工单"), ticket.id);
+  await thread.getByText(/退款 \$1.00 · 已批准/).waitFor();
+  const second = await request(true);
+  assert.equal(second.amount_minor, order.amount_minor - 100);
+  assert.equal(second.required_role, "admin");
+  await act(finance, "refundDesk", button(finance, "刷新"));
+  await button(card(finance, order.id), "查看申请").click();
+  const readOnly = dialog(finance, "退款申请");
+  await readOnly.getByText("此金额需要管理员审批。").waitFor();
+  assert.equal(await button(readOnly, "提交审批").count(), 0);
+  await button(readOnly, "关闭").click();
+  const admin = await login("admin", 1280);
+  await open(admin, "退款审批", "refundDesk");
+  await approve(admin, second.id);
+  await act(support, "staffTicket", button(thread, "更新工单"), ticket.id);
+  await thread.getByText("已退款", { exact: true }).waitFor();
+  await thread.getByLabel("回复内容").fill("本次退款已全部完成。");
+  await thread.getByRole("checkbox", { name: "回复后结案" }).check();
+  await act(support, "handleTicket", button(thread, "回复并结案"), ticket.id);
+  await thread.getByText("已结案", { exact: true }).waitFor();
+  await button(thread, "关闭").click();
+
+  await open(finance, "订单", "financeDesk");
+  await view(finance).getByRole("searchbox").fill(order.id.slice(0, 8));
+  await act(finance, "financeDesk", button(finance, "搜索"));
+  await act(
+    finance,
+    "financeOrder",
+    button(card(finance, order.id), "订单详情"),
+    order.id,
+  );
+  const detail = dialog(finance, "订单详情");
+  await detail.getByText("已全额退款", { exact: true }).waitFor();
+  await fits(finance, "support-order");
+  await button(detail, "关闭").click();
+  const report = await open(finance, "财务对账", "financeReconciliation");
+  assert.equal(report.captured_minor, order.amount_minor);
+  assert.equal(report.refunded_minor, order.amount_minor);
+  assert.equal(report.discrepancies, 0);
+  assert.equal(report.net_minor, 0);
+  await view(finance).getByText("平台净额", { exact: true }).waitFor();
+  await fits(finance, "support-reconciliation");
+  await view(finance).getByRole("checkbox", { name: "仅显示差异" }).check();
+  await view(finance).getByText("当天没有差异记录").waitFor();
+  const [download, response] = await Promise.all([
+    finance.waitForEvent("download"),
+    act(finance, "financeExport", button(finance, "导出 CSV")),
+  ]);
+  const csv = await readFile(await download.path(), "utf8");
+  assert.equal(csv, response.csv);
+  assert.equal(csv.trim().split("\n").length, 4);
+  assert.ok(
+    csv.includes(order.id) &&
+      !csv.includes(privateEmail) &&
+      !csv.includes(reason),
+  );
+  await view(finance).getByLabel("对账日期（UTC）").fill(priorDay);
+  await card(finance, missing.id).getByText("有差异").waitFor();
+  await view(finance).getByRole("checkbox", { name: "仅显示差异" }).check();
+  await card(finance, missing.id)
+    .getByText("平台 $0.00 · 渠道 $1.00")
+    .waitFor();
+  await fits(finance, "support-discrepancy");
+  const today = await act(
+    finance,
+    "financeReconciliation",
+    button(finance, "今天"),
+  );
+  assert.equal(today.day, day(now));
+  assert.equal(today.discrepancies, 0);
+  await open(admin, "财务对账", "financeReconciliation");
+  await view(admin).getByText("平台净额", { exact: true }).waitFor();
+  await fits(admin, "support-desktop");
+  const keeper = await login("keeper");
+  for (const tab of ["用户管理", "订单", "客服工单", "退款审批", "财务对账"])
+    assert.equal(await button(keeper, tab).count(), 0);
+  const audit = await db.tx((sql) =>
+    sql("select actor,action,target,detail from audit"),
+  );
+  for (const sensitive of [
+    privateEmail,
+    privateNote,
+    memberMessage,
+    reason,
+    note,
+  ])
+    assert.ok(!JSON.stringify(audit).includes(sensitive));
+  for (const [actor, action] of [
+    ["support", "customerDetail"],
+    ["support", "customerAction"],
+    ["support", "requestRefund"],
+    ["finance", "reviewRefund"],
+    ["admin", "reviewRefund"],
+    ["finance", "financeExport"],
+  ]) {
+    assert.ok(
+      audit.some((r) => r.actor === actor && r.action === action),
+      actor + " " + action,
+    );
+  }
+  assert.deepEqual(errors, []);
+  console.log(
+    "390px and desktop Chrome support desk passed: masked search, account controls, ticket handoff, partial and full refund tiers, reconciliation CSV, role separation and redacted audit.",
+  );
+} finally {
+  await chrome?.close();
+  await app.close();
+  await db.close();
+  await rm(root, { recursive: true, force: true });
+}

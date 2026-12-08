@@ -1,0 +1,437 @@
+.care-photo img {
+  display: block;
+  width: 100%;
+  max-height: 340px;
+  object-fit: contain;
+  background: #f3f5ef;
+  border-radius: 14px;
+  margin: 12px auto;
+}
+.care-photo input {
+  width: 100%;
+  min-width: 0;
+  font-size: 14px;
+  padding: 10px;
+}
+.care-photo small {
+  display: block;
+  margin: 8px 0 14px;
+  line-height: 1.6;
+}
+.care-shell main {
+  padding-top: 14px;
+}
+.care-shell nav {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  white-space: nowrap;
+  padding-bottom: 8px;
+  margin-bottom: 12px;
+}
+.care-shell nav button {
+  flex: none;
+  font-size: 14px;
+  min-height: 40px;
+  border-radius: 24px;
+}
+.care-shell nav button:not([aria-pressed="true"]) {
+  background: #fff;
+  border-color: #d8ded6;
+}
+.care-shell header {
+  padding-top: 15px;
+  padding-bottom: 15px;
+  gap: 12px;
+}
+.care-shell header span {
+  font-size: 13px;
+  font-weight: 600;
+  color: #536955;
+}
+.care-shell header button {
+  font-size: 14px;
+  padding: 8px 14px;
+}
+
+.today .shift {
+  padding: 14px 18px;
+  margin-bottom: 14px;
+  background: #fff;
+  color: #164833;
+  border: 1px solid #d9e5db;
+  border-radius: 10px;
+}
+.today .shift > div,
+.shift-stats {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.shift-date {
+  color: #466457;
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.shift-stats {
+  font-size: 14px;
+}
+.shift-stats strong {
+  font-size: 21px;
+}
+.shift-stats span {
+  padding-left: 12px;
+  margin-left: 6px;
+  border-left: 1px solid #d9e5db;
+}
+.care-filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 17px;
+  flex-wrap: wrap;
+}
+.care-filter button {
+  font-size: 15px;
+  border: 0;
+  background: transparent;
+  color: #45604f;
+  padding: 10px 13px;
+  font-weight: 600;
+}
+.care-filter button[aria-pressed="true"] {
+  background: #d4e9cb;
+  color: #1e4d32;
+}
+.care-filter button:last-child:nth-child(4) {
+  color: #97412b;
+  background: #ffe7d7;
+  margin-left: auto;
+}
+.care-filter button:last-child:nth-child(4)[aria-pressed="true"] {
+  background: #913b25;
+  color: white;
+}
+.care-filter small {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.today .cards {
+  align-items: start;
+  gap: 14px;
+}
+.today section.task {
+  margin: 0;
+  padding: 20px 22px;
+  border: 1px solid #d9e0d4;
+  border-radius: 12px;
+  box-shadow: none;
+}
+.task > p.label:first-child {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.task > p.label:first-child:before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  background: #669960;
+  border-radius: 50%;
+  display: inline-block;
+}
+.task-vet_case > p.label:first-child:before,
+.task-refill > p.label:first-child:before,
+.task-manual > p.label:first-child:before {
+  background: #df842b;
+}
+.today h2 {
+  font-size: 22px;
+  line-height: 1.32;
+  margin: 12px 0 6px;
+  letter-spacing: -0.02em;
+}
+.task > p:not(.label) {
+  font-size: 14px;
+  line-height: 1.55;
+  color: #506255;
+  margin: 8px 0 13px;
+}
+.today details {
+  margin: 0;
+}
+.today summary {
+  padding: 12px 14px;
+  margin-top: 14px;
+  border-radius: 12px;
+  background: #eef5e8;
+  color: #244f37;
+  font-weight: 600;
+  list-style: none;
+}
+.today summary::-webkit-details-marker {
+  display: none;
+}
+.today summary:after {
+  content: "＋";
+  float: right;
+}
+.today details[open] > summary:after {
+  content: "−";
+}
+.today details[open] > summary {
+  margin-bottom: 16px;
+}
+.today input[type="radio"],
+.today input[type="checkbox"] {
+  accent-color: #2f593c;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+}
+.today form > button {
+  width: 100%;
+  min-height: 46px;
+  margin-top: 10px;
+}
+.today fieldset + fieldset {
+  border-top: 1px solid #e2e9dd;
+}
+.today input:not([type="radio"]):not([type="checkbox"]) {
+  width: 100%;
+}
+.empty-today {
+  padding: 24px;
+  border: 1px dashed #b3c3ad;
+}
+.care-shell [role="alert"] {
+  padding: 12px;
+  background: #ffeadf;
+  border-radius: 14px;
+}
+@media (max-width: 540px) {
+  .care-shell header,
+  .care-shell main {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+  .care-shell header b {
+    font-size: 21px;
+  }
+  .care-shell .shift {
+    padding: 12px 14px;
+  }
+  .care-shell .shift-date {
+    font-size: 12px;
+  }
+  .care-shell .shift-stats {
+    font-size: 14px;
+  }
+  .care-filter {
+    gap: 4px;
+  }
+  .care-filter button {
+    font-size: 14px;
+    padding: 10px;
+  }
+  .care-shell nav {
+    margin-right: -16px;
+    padding-right: 16px;
+  }
+}
+@media (max-width: 355px) {
+  .care-shell header span {
+    display: none;
+  }
+  .care-filter button {
+    padding: 9px 6px;
+  }
+}
+
+.vet-alert {
+  background: #fff2de;
+  color: #763c13;
+  border-color: #e9ba7c;
+  text-align: left;
+  font-weight: 600;
+  min-height: 44px;
+  margin-bottom: 8px;
+}
+
+.today .inspection-progress,
+.today .inspection-line,
+.today .inspection-choices,
+.today .inspection-choices label,
+.room-care-head,
+.room-care-links {
+  display: flex;
+  align-items: center;
+}
+.today .inspection-progress,
+.today .inspection-line,
+.room-care-head {
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.today .inspection-progress {
+  font-variant-numeric: tabular-nums;
+  color: #456556;
+  font-size: 13px;
+  margin: 0 0 6px;
+}
+.today .inspection-line {
+  padding: 5px 0;
+  border-bottom: 1px solid #e1e9e4;
+  font-size: 15px;
+}
+.today .inspection-choices {
+  margin-left: auto;
+  gap: 4px;
+}
+.today .inspection-choices label {
+  gap: 5px;
+  padding: 0 8px;
+  margin: 0;
+  border-radius: 6px;
+  min-height: 42px;
+  cursor: pointer;
+  font-size: 14px;
+}
+.today .inspection-choices input[type="radio"] {
+  height: 17px;
+  width: 17px;
+  padding: 0;
+  margin: 0;
+  accent-color: #17563d;
+}
+.today .inspection-choices .picked {
+  background: #e4f3e9;
+  color: #114a33;
+  font-weight: 600;
+}
+.today .inspection-choices .issue {
+  background: #fff0e5;
+  color: #823317;
+}
+.today .inspection-choices .issue input[type="radio"] {
+  accent-color: #983b19;
+}
+.today .inspection-report form > label,
+.today .inspection-report .care-photo label {
+  font-size: 14px;
+  font-weight: 600;
+  color: #284837;
+}
+.today .inspection-report textarea {
+  display: block;
+  width: 100%;
+  margin: 6px 0 0;
+  resize: vertical;
+  font-size: 16px;
+  font-weight: 400;
+}
+.today .inspection-report .care-photo input {
+  font-weight: 400;
+}
+.today.room-care {
+  color: #163e2e;
+  background: #fff;
+  border: 1px solid #d9e5db;
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.room-care-head {
+  padding: 18px 22px;
+  border-bottom: 1px solid #d9e5db;
+}
+.room-care-head .label {
+  margin: 0;
+  color: #466457;
+  letter-spacing: 0.02em;
+}
+.today .room-care-head h2 {
+  margin: 5px 0 0;
+  font-size: 26px;
+  line-height: 1.2;
+  scroll-margin-top: 80px;
+}
+.room-care-head h2:focus:not(:focus-visible) {
+  outline: none;
+}
+.room-care-links {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.room-care-links button {
+  min-height: 42px;
+  border-radius: 8px;
+  padding: 8px 12px;
+  background: #fff;
+  color: #1b513b;
+  font-size: 14px;
+  border: 1px solid #bbcec1;
+}
+.room-care-links button:hover:not(:disabled) {
+  background: #edf6ef;
+}
+.room-care-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(230px, 31%);
+}
+.room-care-work,
+.room-care-aside {
+  min-width: 0;
+}
+.room-care-aside {
+  border-left: 1px solid #d9e5db;
+  padding: 20px;
+}
+.room-care-aside p,
+.room-care .inspection-report form > p {
+  font-size: 14px;
+  line-height: 1.6;
+  color: #466457;
+}
+.room-care-aside h2,
+.room-care-aside h3 {
+  font-size: 17px;
+  margin: 0;
+}
+.room-care-aside h3 {
+  margin-top: 18px;
+  padding-top: 18px;
+  border-top: 1px solid #d9e5db;
+}
+.today.room-care section.task {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.today.room-care section.task + section.task {
+  border-top: 1px solid #d9e5db;
+}
+.room-care section.task h2 {
+  margin: 5px 0;
+  font-size: 21px;
+}
+.room-care section.task > p:not(.label) {
+  margin: 4px 0 8px;
+}
+.room-care details[open] > summary,
+.room-care summary {
+  background: #eef6f0;
+  border-radius: 6px;
+  margin: 10px 0;
+  font-size: 15px;
+  padding: 11px 12px;
+}
+.room-care .inspection-report form > button {
+  background: #164f38;
+}

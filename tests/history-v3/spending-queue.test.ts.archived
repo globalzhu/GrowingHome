@@ -1,0 +1,95 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { DAY, nonce, one, type Context } from "../services/api/base";
+import { database, type SQL } from "../services/api/db";
+import { payRetail, reserveRetail } from "../services/api/retail";
+import { beforePayment } from "../services/api/spending";
+import { seed } from "../services/api/welfare";
+import { Worker } from "../services/worker/worker";
+
+test("a queued renewal sees the retail payment committed ahead of it when checking the daily cap", async (t) => {
+  const db = await database();
+  t.after(() => db.close());
+  let now = Date.parse("2027-03-15T12:00:00Z");
+  const env = {
+    now: () => now,
+    local: true,
+    secret: nonce(),
+    staffKeys: {},
+    mail: async () => {},
+    mediaBase: "",
+  };
+  const worker = new Worker(
+    db,
+    env,
+    async () => ({ status: "rejected" }),
+    async () => ({ kind: "video", media: {} }),
+  );
+  const context = (sql: SQL): Context => ({
+    sql,
+    env,
+    now: env.now(),
+    user: { id: "buyer", adult: true, guest: false },
+    headers: { "idempotency-key": nonce() },
+    body: {},
+    params: {},
+    query: {},
+    raw: "",
+    ip: "test",
+  });
+  const order = await db.tx(async (sql) => {
+    await seed(sql, now);
+    await sql(
+      `insert into users(id,nickname,adult,guest,created_ms,settings)
+      values('buyer','Buyer',true,false,$1,'{"daily_cap_minor":400}'),
+      ('control','Control',true,false,$1,'{"daily_cap_minor":400}')`,
+      [now],
+    );
+    await sql(
+      "insert into cards values('renew','buyer','pip','active',$1),('control-renew','control','clover','active',$1)",
+      [now],
+    );
+    await sql(
+      "insert into addresses values('address','buyer','Buyer','Local demo')",
+    );
+    return reserveRetail(
+      context(sql),
+      { good: "park-postcards", quantity: 1, address: "address" },
+      nonce(),
+    );
+  });
+
+  // Queue the checkout and the worker behind the same PGlite transaction.
+  // Neither can observe the new clock until this transaction releases its lock.
+  const { checkout, renewal } = await db.tx(async () => {
+    const checkout = db.tx(async (sql) => {
+      const c = context(sql);
+      await beforePayment(c, "retail", order.id);
+      return payRetail(c, order.id);
+    });
+    const renewal = worker.tick();
+    now += 1000;
+    return { checkout, renewal };
+  });
+  const [paid] = await Promise.all([checkout, renewal]);
+  assert.equal(paid.state, "paid");
+  await db.tx(async (sql) => {
+    assert.deepEqual(
+      await sql(
+        "select kind,amount_minor,ts::float8 from spending_charges where user_id='buyer'",
+      ),
+      [{ kind: "retail", amount_minor: 400, ts: now }],
+    );
+    assert.deepEqual(await sql("select user_id,state from orders"), [
+      { user_id: "control", state: "paid" },
+    ]);
+    assert.deepEqual(
+      await sql(
+        "select ref from notices where user_id='buyer' and kind='subscription.skipped'",
+      ),
+      [{ ref: "renew" }],
+    );
+    const card = await one(sql, "select next_ms from cards where id='renew'");
+    assert.equal(Number(card.next_ms), now + 30 * DAY);
+  });
+});

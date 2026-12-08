@@ -1,0 +1,257 @@
+:root[data-theme="light"] {
+  --moss: #20614e;
+  --lake: #438875;
+  --amber: #d9884d;
+  --sand: #fff9ee;
+  --ink: #24483f;
+  --muted: #667267;
+  --line: #eee3d0;
+  --radius: 22px;
+  --serif: "Songti SC", "STSong", "SimSun", serif;
+}
+body {
+  background: linear-gradient(155deg, #fff7e9 25%, #f8eddb 60%, #f5f4e9);
+  min-height: 100dvh;
+  padding-bottom: calc(88px + env(safe-area-inset-bottom));
+}
+button {
+  font-family: inherit;
+  cursor: pointer;
+}
+.top,
+.demo-bar,
+.tabs {
+  padding-inline: max(4%, calc(50% - 435px));
+}
+.top {
+  background: #fffaf0;
+}
+.brand {
+  font: 700 23px var(--serif);
+  text-decoration: none;
+  letter-spacing: 2px;
+}
+.install {
+  font-size: 13px;
+  color: #793d22;
+  background: #ffe7d0;
+  padding: 8px 14px;
+  border: 1px solid #edc8a8;
+  border-radius: 32px;
+}
+.demo-bar {
+  position: static;
+  background: #f9eedc;
+  color: #715b46;
+  padding-block: 7px;
+}
+.demo-speed button {
+  border: 0;
+  min-height: 30px;
+  padding: 5px 8px;
+  border-radius: 14px;
+}
+main {
+  max-width: 910px;
+  padding: 18px;
+}
+.hero {
+  position: relative;
+  min-height: 286px;
+  color: var(--ink);
+  padding: 36px;
+  background:
+    linear-gradient(90deg, #fff6db 0%, #fff4dcd9 33%, transparent 64%),
+    url(garden.webp) 62% 50% / cover;
+  border-radius: 28px;
+  overflow: hidden;
+}
+.hero h1,
+h2,
+h3 {
+  font-family: var(--serif);
+}
+.hero h1 {
+  font-size: clamp(25px, 4.2vw, 39px);
+  margin: 12px 0;
+}
+.hero > span {
+  position: absolute;
+  bottom: 12px;
+  right: 16px;
+  font-size: 11px;
+  color: white;
+  background: #294936aa;
+  padding: 3px 8px;
+  border-radius: 20px;
+}
+#speciesLine,
+#baskLine,
+#whereLine {
+  font-size: 14px;
+  line-height: 1.7;
+}
+#speciesLine {
+  color: #91512b;
+  font-weight: 600;
+  letter-spacing: 1px;
+}
+#visit {
+  margin-top: 18px;
+  padding: 12px 20px;
+}
+.btn {
+  border-radius: 30px;
+}
+.today {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 24px 0 14px;
+}
+h2 {
+  margin: 0;
+  font-size: 23px;
+}
+h3 {
+  font-size: 18px;
+}
+h3 small {
+  font: 400 12px system-ui;
+  color: var(--muted);
+}
+.tiles {
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+}
+.tile,
+.card {
+  border: 0;
+  box-shadow: 0 4px 16px #61461c08;
+  margin-bottom: 16px;
+  padding: 20px;
+}
+.tile {
+  margin: 0;
+  background: #fffdf6;
+}
+.tile.water {
+  background: #e6f0e6;
+}
+.tile.warm {
+  background: #ffe7cd;
+}
+.tile .label {
+  color: #435c50;
+}
+.tile .value {
+  font:
+    700 27px Georgia,
+    serif;
+  margin-block: 6px;
+}
+.tile .sub {
+  overflow-wrap: anywhere;
+}
+.tiles {
+  margin-bottom: 16px;
+}
+.tabs {
+  box-shadow: 0 -8px 28px #69390008;
+  background: #fffdf7;
+}
+.tabs button.active span {
+  background: #ffebd2;
+  color: #975025;
+}
+.tabs button span {
+  width: 52px;
+  border-radius: 16px;
+  line-height: 27px;
+}
+.live [hidden] {
+  display: none;
+}
+.live img {
+  max-height: 50vh;
+  object-fit: contain;
+  background: #e2eee2;
+}
+#installGuide {
+  padding: 28px;
+  line-height: 1.8;
+}
+#installGuide::backdrop {
+  background: #102f2988;
+}
+#installGuide form {
+  float: right;
+}
+#installGuide img {
+  display: block;
+  width: 164px;
+  margin: 10px auto;
+}
+#installGuide a {
+  display: block;
+  color: var(--moss);
+  margin-top: 16px;
+}
+#feedMsg {
+  margin-top: 12px;
+}
+@media (max-width: 660px) {
+  main {
+    padding: 14px;
+  }
+  .tiles {
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .tile,
+  .card {
+    padding: 16px;
+  }
+  .hero {
+    min-height: 290px;
+    align-items: flex-start;
+    background:
+      linear-gradient(145deg, #fff5dc 5%, #fff5dce0 32%, transparent 63%),
+      url(garden.webp) 76% 50% / cover;
+    padding: 21px;
+  }
+  .hero h1 {
+    margin: 7px 0;
+  }
+  #speciesLine,
+  #baskLine,
+  #whereLine {
+    font-size: 13px;
+  }
+  #visit {
+    font-size: 13px;
+    margin-top: 12px;
+    padding: 10px 14px;
+  }
+  #installGuide img {
+    display: none;
+  }
+  input,
+  select,
+  textarea {
+    min-width: 0;
+    font-size: 16px;
+  }
+  .demo-bar {
+    gap: 0;
+    font-size: 11px;
+  }
+  .demo-speed button {
+    padding: 4px 6px;
+  }
+}
+@media (display-mode: standalone) {
+  .install {
+    display: none;
+  }
+}

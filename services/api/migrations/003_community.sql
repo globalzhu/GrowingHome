@@ -1,0 +1,12 @@
+CREATE TABLE IF NOT EXISTS follows(owner_id text not null references users,other_id text not null references users,primary key(owner_id,other_id));
+CREATE TABLE IF NOT EXISTS contributions(id text primary key,owner_id text not null references users,pet text references pets,channel text not null,parent text references contributions,body text not null,state text not null,ts bigint not null);
+CREATE TABLE IF NOT EXISTS likes(owner_id text not null references users,post text not null references contributions,primary key(owner_id,post));
+CREATE TABLE IF NOT EXISTS reports(id text primary key,owner_id text not null references users,post text not null references contributions,reason text not null,ts bigint not null);
+CREATE TABLE IF NOT EXISTS awards(owner_id text not null references users,day text not null,kind text not null,points integer not null,primary key(owner_id,day,kind));
+CREATE TABLE IF NOT EXISTS diaries(pet text not null references pets,day text not null,body text not null,primary key(pet,day));
+CREATE TABLE IF NOT EXISTS flags(name text primary key,enabled boolean not null default false);
+INSERT INTO flags(name) VALUES('visits'),('sleepovers'),('real_adoption') ON CONFLICT DO NOTHING;
+CREATE TABLE IF NOT EXISTS visit_slots(id text primary key,starts_ms bigint not null,capacity integer not null check(capacity>0));
+CREATE TABLE IF NOT EXISTS applications(id text primary key,owner_id text not null references users,pet text references pets,kind text not null,state text not null,slot text references visit_slots,ts bigint not null);
+CREATE UNIQUE INDEX IF NOT EXISTS visit_seat ON applications(owner_id,slot) WHERE slot IS NOT NULL;
+CREATE TABLE IF NOT EXISTS checkins(id text primary key,application text not null references applications,body text not null,ts bigint not null);

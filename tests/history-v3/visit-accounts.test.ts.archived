@@ -1,0 +1,373 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { operations } from "../packages/contracts/operations";
+import { DAY, day, nonce, uuid } from "../services/api/base";
+import { database, type Row } from "../services/api/db";
+import { server } from "../services/api/server";
+
+const minute = 60_000,
+  email = "visitor@example.test",
+  password = "Visit-account-7*Demo";
+
+async function setup(t: test.TestContext) {
+  const db = await database(),
+    clock = { now: Date.parse("2027-03-19T12:00:00Z") },
+    mail: { kind: string; body: string }[] = [],
+    staffKeys = { admin: nonce(), support: nonce() };
+  const app = await server(
+    db,
+    {
+      now: () => clock.now,
+      staffKeys,
+      local: true,
+      secret: nonce(),
+      mediaBase: "",
+      mail: async (_to, kind, body) => {
+        mail.push({ kind, body });
+      },
+    },
+    ".",
+  );
+  await app.listen(0, "127.0.0.1");
+  t.after(async () => {
+    await app.close();
+    await db.close();
+  });
+  const origin = await app.getUrl(),
+    headers: Record<string, Record<string, string>> = {};
+  async function call(
+    actor: string,
+    op: keyof typeof operations,
+    body?: Row,
+    id = "",
+    expected = 200,
+    query = "",
+  ) {
+    const route = operations[op];
+    const r = await fetch(origin + route.path.replace("{id}", id) + query, {
+      method: route.method,
+      headers: { "content-type": "application/json", ...headers[actor] },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const data = await r.json();
+    assert.equal(
+      r.status,
+      expected,
+      op + " " + r.status + " " + JSON.stringify(data.error),
+    );
+    if (op === "staffLogin")
+      headers[actor] = {
+        cookie: r.headers.get("set-cookie")!.split(";")[0],
+        "x-csrf-token": data.csrf,
+      };
+    if (r.ok && (op === "register" || op === "loginCode" || op === "refresh"))
+      headers.member = { authorization: "Bearer " + data.access_token };
+    return data;
+  }
+  async function staff(role: keyof typeof staffKeys) {
+    await call(role, "staffLogin", { role, password: staffKeys[role] });
+  }
+  await staff("admin");
+  await staff("support");
+  await call("admin", "flag", { enabled: true }, "visits");
+  const code = async (purpose: string) => {
+    await call("", "sendCode", { email, purpose });
+    assert.equal(mail.at(-1)!.kind, purpose);
+    return mail.at(-1)!.body;
+  };
+  const user = await call("", "register", {
+    email,
+    password,
+    age: 26,
+    terms: true,
+    nickname: "Test Visitor",
+    code: await code("register"),
+  });
+  const login = async () =>
+    call("", "loginCode", { email, code: await code("login") });
+  const action = (action: string, status = 200, actor = "admin") =>
+    call(
+      actor,
+      "customerAction",
+      { action, reason: "Test visit account review" },
+      user.user_id,
+      status,
+    );
+  let site = 0;
+  const credentials: string[] = [];
+  async function book(slot: Row) {
+    const ticket = await call("member", "bookVisit", {
+      slot_id: slot.id,
+      expected_price: slot.price_minor,
+      rules_accepted: true,
+      request_id: uuid(),
+    });
+    assert.ok(ticket.code);
+    credentials.push(ticket.code);
+    return ticket;
+  }
+  async function reserve(delay: number, price_minor: number) {
+    const slot = await call("admin", "createVisit", {
+      site_id: "visit-" + ++site,
+      site_name: "North garden",
+      guide: "Visitor desk",
+      capacity: 5,
+      starts_at: new Date(clock.now + delay).toISOString(),
+      public_at: new Date(clock.now).toISOString(),
+      duration_minutes: 30,
+      request_id: uuid(),
+      price_minor,
+    });
+    return book(slot);
+  }
+  const scan = (ticket: Row, expected = 200) =>
+    call(
+      "admin",
+      "redeemVisit",
+      { code: ticket.code, hygiene: true, briefed: true },
+      ticket.slot.id,
+      expected,
+    );
+  const wallet = async () => (await call("member", "myVisits")).items as Row[];
+  const history = async () => {
+    await call("member", "exportMe", {});
+    const entry = mail.at(-1)!;
+    assert.equal(entry.kind, "account-export");
+    for (const credential of credentials)
+      assert.ok(!entry.body.includes(credential));
+    const rows = JSON.parse(entry.body).visits as Row[];
+    assert.doesNotMatch(
+      JSON.stringify(rows),
+      /"(code|request_id|owner_id|ticket_code|cancelled_reason)"/,
+    );
+    return rows;
+  };
+  const statement = (when = clock.now) =>
+    call(
+      "admin",
+      "financeReconciliation",
+      undefined,
+      "",
+      200,
+      "?day=" + day(when),
+    );
+  const ledger = (booking: string) =>
+    db.tx((sql) =>
+      sql(
+        "select kind,amount_minor,reason from visit_finance_entries where order_id=$1 order by kind",
+        [booking],
+      ),
+    );
+  const remove = () => call("member", "deletion", { password });
+  return {
+    db,
+    clock,
+    call,
+    staff,
+    user,
+    login,
+    action,
+    book,
+    reserve,
+    scan,
+    wallet,
+    history,
+    statement,
+    ledger,
+    remove,
+  };
+}
+
+test("an HTTP ban refunds active and future unredeemed visits once, keeps admissions and revokes the old credentials after unban", async (t) => {
+  const {
+    clock,
+    call,
+    user,
+    login,
+    action,
+    reserve,
+    scan,
+    wallet,
+    history,
+    statement,
+    ledger,
+  } = await setup(t);
+  const admitted = await reserve(minute, 125),
+    waiting = await reserve(2 * minute, 225),
+    future = await reserve(DAY, 350),
+    free = await reserve(2 * DAY, 0);
+  await scan(admitted);
+  clock.now += 3 * minute;
+  await action("ban", 403, "support");
+  assert.equal((await statement()).refunded_minor, 0);
+  await action("ban");
+  await action("ban", 409);
+  await call("member", "myVisits", undefined, "", 401);
+  await call("", "refresh", { refresh_token: user.refresh_token }, "", 401);
+  await scan(waiting, 404);
+  await action("unban");
+  await call("member", "myVisits", undefined, "", 401);
+  await login();
+  await scan(waiting, 404);
+  const visits = await wallet();
+  for (const ticket of [waiting, future, free]) {
+    const row = visits.find((v) => v.id === ticket.id)!;
+    assert.deepEqual(
+      [row.state, row.code, row.refunded_minor],
+      ["declined", null, ticket.slot.price_minor],
+    );
+    const price = ticket.slot.price_minor;
+    assert.deepEqual(
+      await ledger(ticket.id),
+      price
+        ? [
+            { kind: "payment", amount_minor: price, reason: "sandbox" },
+            { kind: "refund", amount_minor: price, reason: "account-banned" },
+          ]
+        : [],
+    );
+  }
+  const completed = (await history()).find((v) => v.id === admitted.id)!;
+  assert.deepEqual(
+    [completed.state, completed.refunded_minor, completed.redeemed_ms],
+    ["completed", 0, clock.now - 3 * minute],
+  );
+  const report = await statement();
+  assert.deepEqual(
+    [
+      report.captured_minor,
+      report.refunded_minor,
+      report.net_minor,
+      report.discrepancies,
+    ],
+    [700, 575, 125, 0],
+  );
+  assert.equal((await call("member", "spendingStatus")).spent_minor, 125);
+});
+
+test("deletion, undo and a fresh booking never revive a refunded ticket and final HTTP erasure preserves only the financial history", async (t) => {
+  const {
+    db,
+    clock,
+    call,
+    staff,
+    user,
+    action,
+    reserve,
+    scan,
+    wallet,
+    history,
+    statement,
+    book,
+    remove,
+  } = await setup(t);
+  const at = clock.now;
+  const used = await reserve(5 * minute, 175),
+    open = await reserve(21 * DAY, 425);
+  await scan(used);
+  const before = await history();
+  assert.equal(before.find((v) => v.id === open.id)!.state, "approved");
+  assert.equal(before.find((v) => v.id === used.id)!.state, "completed");
+  await remove();
+  await remove();
+  const during = await wallet();
+  assert.ok(during.every((v) => v.code === null));
+  assert.equal(during.find((v) => v.id === open.id)!.refunded_minor, 425);
+  assert.equal(
+    (await call("member", "exportMe", {}, "", 403)).error.code,
+    "DELETION_PENDING",
+  );
+  await call("member", "undoDeletion", {});
+  const past = await history();
+  assert.equal(past.find((v) => v.id === open.id)!.state, "declined");
+  assert.equal((await wallet()).find((v) => v.id === open.id)!.code, null);
+  const replacement = await book(open.slot);
+  assert.notEqual(replacement.id, open.id);
+  assert.notEqual(replacement.code, open.code);
+  assert.equal((await history()).length, 3);
+  await remove();
+  await action("review_deletion", 200, "support");
+  clock.now += 14 * DAY - 1;
+  await staff("admin");
+  assert.equal(
+    (await action("process_deletion", 409)).error.code,
+    "DELETION_COOLING_OFF",
+  );
+  clock.now++;
+  await action("process_deletion");
+  await call("member", "myVisits", undefined, "", 401);
+  await call("", "refresh", { refresh_token: user.refresh_token }, "", 401);
+  await db.tx(async (sql) => {
+    assert.deepEqual(
+      await sql("select guest,email from users where id=$1", [user.user_id]),
+      [{ guest: true, email: null }],
+    );
+    assert.deepEqual(
+      await sql("select * from applications where owner_id=$1", [user.user_id]),
+      [],
+    );
+    assert.deepEqual(await sql("select * from visit_tickets"), []);
+    assert.deepEqual(
+      await sql("select * from spending_activity where user_id=$1", [
+        user.user_id,
+      ]),
+      [],
+    );
+    const rows = await sql("select * from visit_finance_entries");
+    assert.equal(rows.length, 5);
+    assert.ok(!JSON.stringify(rows).includes(user.user_id));
+    assert.ok(
+      rows
+        .filter((p) => p.kind === "refund")
+        .every((p) => p.reason === "account-deletion"),
+    );
+  });
+  const report = await statement(at);
+  assert.deepEqual(
+    [
+      report.captured_minor,
+      report.refunded_minor,
+      report.net_minor,
+      report.discrepancies,
+    ],
+    [1025, 850, 175, 0],
+  );
+  assert.equal(
+    report.items.filter((r: Row) => r.order_id === used.id).length,
+    1,
+  );
+});
+
+test("the tour end is the exact no-show cutoff for account cancellation and exports", async (t) => {
+  const {
+    clock,
+    user,
+    call,
+    reserve,
+    wallet,
+    history,
+    remove,
+    ledger,
+    statement,
+  } = await setup(t);
+  const ended = await reserve(minute, 200),
+    stillRunning = await reserve(minute + 1, 325);
+  clock.now += 31 * minute;
+  await call("", "refresh", { refresh_token: user.refresh_token });
+  const prior = await wallet();
+  assert.equal(prior.find((v) => v.id === ended.id)!.state, "expired");
+  assert.equal(prior.find((v) => v.id === stillRunning.id)!.state, "approved");
+  await remove();
+  await call("member", "undoDeletion", {});
+  const rows = await history();
+  assert.equal(rows.find((v) => v.id === ended.id)!.state, "expired");
+  assert.equal(rows.find((v) => v.id === stillRunning.id)!.state, "declined");
+  assert.deepEqual(await ledger(ended.id), [
+    { kind: "payment", amount_minor: 200, reason: "sandbox" },
+  ]);
+  const report = await statement();
+  assert.deepEqual(
+    [report.refunded_minor, report.net_minor, report.discrepancies],
+    [325, 200, 0],
+  );
+});

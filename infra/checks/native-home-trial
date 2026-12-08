@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+tmp="$(mktemp -d)"
+trap 'rm -f "$tmp/test"; rmdir "$tmp"' EXIT
+swiftc -frontend -parse apps/ios/GrowingHome/*.swift
+swiftc -typecheck -target "$(uname -m)-apple-macos15.0" apps/ios/GrowingHome/HomeTrial*.swift
+swiftc -D DEBUG apps/ios/GrowingHome/HomeTrialState.swift infra/checks/native/HomeTrialCheck.swift -o "$tmp/test"
+"$tmp/test"
+"$tmp/test" -HomeTrial
+plutil -lint apps/ios/Config/Info.plist apps/ios/GrowingHome.xcodeproj/project.pbxproj

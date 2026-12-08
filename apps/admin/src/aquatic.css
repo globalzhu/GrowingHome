@@ -1,0 +1,263 @@
+.support.aquatic {
+  --pine: #145456;
+  --dim: #476562;
+  --aqua-line: #c8dcd5;
+  --aqua-light: #eaf5f2;
+  color: #173f3f;
+}
+.aquatic :is(div, article, section, fieldset, input, form, select, details) {
+  min-width: 0;
+}
+.aquatic :is(button, summary) {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.aquatic :is(input, select) {
+  max-width: 100%;
+}
+.aquatic input[type="datetime-local"] {
+  appearance: none;
+}
+.aquatic .aq-controls {
+  justify-content: space-between;
+  gap: 10px;
+}
+.aquatic .aq-controls .flow,
+.aquatic .aq-tabs {
+  gap: 5px;
+}
+.aquatic .aq-controls button {
+  padding: 8px 12px;
+}
+.aquatic .aq-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
+  align-items: center;
+  gap: 18px;
+  padding: 22px 24px;
+  background: #104747;
+  color: #fafefc;
+  border: 0;
+  border-radius: 20px;
+}
+.aquatic .aq-header h2 {
+  font-size: 25px;
+  letter-spacing: -0.02em;
+}
+.aquatic .aq-header :is(small, dt) {
+  color: #c6e8dd;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+.aquatic .aq-header dl {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.aquatic .aq-header dd {
+  font-size: 26px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+.aquatic .aq-header dd small {
+  font-size: 13px;
+}
+.aquatic .aq-tabs {
+  border-bottom: 1px solid var(--aqua-line);
+  padding-bottom: 12px;
+}
+.aquatic .aq-tabs button {
+  flex: 1;
+}
+.aquatic .aq-board {
+  display: grid;
+  grid-template-columns: minmax(0, 236px) minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+.aquatic .aq-tanks button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  text-align: left;
+  background: white;
+  border-color: var(--aqua-line);
+  padding: 12px 14px;
+}
+.aquatic .aq-tanks button[aria-pressed="true"] {
+  background: var(--aqua-light);
+  border-color: #287376;
+  color: var(--pine);
+  box-shadow: inset 4px 0 #287376;
+}
+.aquatic .aq-tanks button strong {
+  font-size: 17px;
+}
+.aquatic .aq-tanks button b {
+  white-space: nowrap;
+}
+.aquatic .aq-tank-select {
+  display: none;
+}
+.aquatic .aq-board h2 {
+  font-size: 22px;
+}
+.aquatic .aq-compact {
+  padding: 16px 18px;
+}
+.aquatic .aq-row {
+  border-top: 1px solid var(--aqua-line);
+  padding-top: 14px;
+}
+.aquatic .aq-row h3 {
+  font-size: 17px;
+}
+.aquatic .aq-row small {
+  font-size: 14px;
+}
+.aquatic .aq-status {
+  display: inline-block;
+  font-size: 13px;
+  font-weight: 600;
+  background: var(--aqua-light);
+  padding: 5px 9px;
+  border-radius: 8px;
+}
+.aquatic .aq-caution {
+  background: #fff1dc;
+  color: #89451e;
+}
+.aquatic .aq-totals {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 138px), 1fr));
+  gap: 8px;
+}
+.aquatic .aq-totals div {
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: var(--aqua-light);
+}
+.aquatic .aq-totals dd {
+  font-size: 19px;
+  line-height: 1.45;
+  font-weight: 630;
+}
+.aquatic .aq-totals dt {
+  letter-spacing: 0;
+  font-size: 13px;
+  color: var(--dim);
+}
+.aquatic .aq-actions {
+  gap: 7px;
+}
+.aquatic .aq-actions button {
+  padding: 7px 10px;
+  min-height: 40px;
+  font-size: 14px;
+}
+.aquatic .aq-actions button.aq-warning {
+  color: #8a452c;
+}
+.aquatic :is(summary, legend) {
+  font-weight: 650;
+  line-height: 1.6;
+}
+.aquatic summary {
+  cursor: pointer;
+  padding: 6px 0;
+  list-style-position: inside;
+}
+.aquatic .aq-checks {
+  border: 1px solid var(--aqua-line);
+  border-radius: 12px;
+  max-height: 230px;
+  overflow-y: auto;
+  padding: 8px 15px;
+}
+.aquatic .aq-checks legend {
+  padding: 0 4px;
+}
+.aquatic .aq-form [role="alert"] {
+  margin: 0;
+}
+.aquatic .aq-form small {
+  font-weight: 400;
+  display: block;
+}
+.aquatic .aq-form .flow button {
+  min-height: 38px;
+}
+.aquatic .aq-form button[type="submit"] {
+  min-height: 46px;
+}
+.aquatic .aq-form .aq-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+  gap: 10px;
+}
+.aquatic .aq-source {
+  border-left: 3px solid #81b8ac;
+  padding-left: 11px;
+}
+.aquatic .aq-empty {
+  text-align: center;
+  justify-items: center;
+  padding: 34px 20px;
+}
+.aquatic .aq-empty small {
+  max-width: 40em;
+}
+@media (max-width: 720px) {
+  .aquatic .aq-header,
+  .aquatic .aq-board {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .aquatic .aq-header {
+    padding: 18px;
+  }
+  .aquatic .aq-header dl {
+    border-top: 1px solid #50827d;
+    padding-top: 13px;
+    gap: 6px;
+  }
+  .aquatic .aq-header dd {
+    font-size: 22px;
+  }
+  .aquatic .aq-header h2 {
+    font-size: 22px;
+  }
+  .aquatic .aq-tank-select {
+    display: block;
+  }
+  .aquatic .aq-tanks {
+    display: none;
+  }
+  .aquatic .aq-controls .flow {
+    flex: 1 1 100%;
+  }
+  .aquatic .aq-controls .flow button,
+  .aquatic .aq-tabs button {
+    padding: 8px 6px;
+    flex: 1;
+    font-size: 14px;
+  }
+  .aquatic .aq-compact {
+    padding: 15px;
+  }
+  .aquatic .aq-totals {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .aquatic .aq-totals dd {
+    font-size: 17px;
+  }
+  .aquatic .aq-actions button {
+    flex: 1 1 auto;
+    min-height: 42px;
+  }
+  .aquatic .aq-form .split {
+    gap: 10px;
+  }
+}

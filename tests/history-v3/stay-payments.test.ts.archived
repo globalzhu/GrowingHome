@@ -1,0 +1,397 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { operations } from "../packages/contracts/operations";
+import {
+  type Context,
+  DAY,
+  day,
+  nonce,
+  one,
+  sha,
+  uuid,
+} from "../services/api/base";
+import { database, type Row, type SQL } from "../services/api/db";
+import { server } from "../services/api/server";
+import { chargeStay, refundStay } from "../services/api/stay-payments";
+import { spendingTick } from "../services/api/spending";
+import { financeTick } from "../services/api/finance";
+import { expireAccounts } from "../services/api/auth";
+import { stayTick } from "../services/api/stay-data";
+
+async function fixture(t: test.TestContext, time = "12:00:00") {
+  const db = await database(),
+    clock = { now: Date.parse("2027-07-10T" + time + "Z") };
+  const env = {
+    now: () => clock.now,
+    local: true,
+    secret: nonce(),
+    staffKeys: { finance: nonce() },
+    mediaBase: "",
+    mail: async () => {},
+  };
+  const app = await server(db, env, ".");
+  await app.listen(0, "127.0.0.1");
+  const origin = await app.getUrl();
+  t.after(async () => {
+    await app.close();
+    await db.close();
+  });
+  const q = (query: string, ...params: unknown[]) =>
+    db.tx((sql) => sql(query, params));
+  const headers: Record<string, Record<string, string>> = {};
+  await q(
+    "update stay_access set agreement=true,transport=true,accident=true,liability=true,hotline='Demo hotline'",
+  );
+  await q("update flags set enabled=true where name='sleepovers'");
+  for (const id of ["buyer", "other", "teen"]) {
+    await q(
+      "insert into users(id,nickname,adult,guest,created_ms) values($1,'private-owner', $2,false,$3)",
+      id,
+      id !== "teen",
+      clock.now,
+    );
+    await q(
+      "insert into sessions(id,user_id,access_hash,refresh_hash,access_until,refresh_until) values($1,$1,$2,$2,$3,$3)",
+      id,
+      sha(id),
+      clock.now + 7 * DAY,
+    );
+    headers[id] = { authorization: "Bearer " + id };
+  }
+  async function api(
+    role: string,
+    op: keyof typeof operations,
+    body?: Row,
+    status = 200,
+    query = "",
+  ) {
+    const route = operations[op];
+    const r = await fetch(origin + route.path + query, {
+      method: route.method,
+      headers: { "content-type": "application/json", ...headers[role] },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const result = await r.json();
+    assert.equal(
+      r.status,
+      status,
+      op + " " + r.status + " " + JSON.stringify(result.error),
+    );
+    if (op === "staffLogin")
+      headers[role] = {
+        cookie: r.headers.get("set-cookie")!.split(";")[0],
+        "x-csrf-token": result.csrf,
+      };
+    return result;
+  }
+  const login = () =>
+    api("finance", "staffLogin", {
+      role: "finance",
+      password: env.staffKeys.finance,
+    });
+  await login();
+  async function plan(
+    nights = 1,
+    owner = "buyer",
+    state = "approved",
+    start = clock.now + DAY,
+  ) {
+    const id = uuid();
+    await q(
+      "insert into applications(id,owner_id,pet,kind,state,ts) values($1,$2,'pip','sleepovers',$3,$4)",
+      id,
+      owner,
+      state,
+      clock.now,
+    );
+    await q(
+      `insert into stay_plans(application,starts_ms,ends_ms,transport_minor,insurance_minor,food_minor,deposit_minor,address,phone)
+     values($1,$2,$3,1200,500,$4,5000,'private-street','private-contact')`,
+      id,
+      start,
+      start + nights * DAY,
+      nights * 300,
+    );
+    return id;
+  }
+  const context = async (sql: SQL, owner: string): Promise<Context> => ({
+    sql,
+    env,
+    user: await one(sql, "select * from users where id=$1", [owner]),
+    now: clock.now,
+    params: {},
+    headers: {},
+    body: {},
+    query: {},
+    ip: "test",
+    raw: "",
+  });
+  const pay = (id: string, amount = 7000, proof?: string, owner = "buyer") =>
+    db.tx(async (sql) => {
+      await chargeStay(await context(sql, owner), id, amount, proof);
+      await sql(
+        "update applications set state='ready' where id=$1 and state='approved'",
+        [id],
+      );
+    });
+  const refund = (id: string, reason: "cancelled" | "return") =>
+    db.tx((sql) => refundStay(sql, id, clock.now, reason));
+  const cancel = (id: string) =>
+    db.tx(async (sql) => {
+      await sql(
+        "update applications set state='declined' where id=$1 and state in ('ready','approved')",
+        [id],
+      );
+      await refundStay(sql, id, clock.now, "cancelled");
+    });
+  const status = () => api("buyer", "spendingStatus");
+  const cap = (daily_cap_minor: number | null) =>
+    api("buyer", "updateSettings", { daily_cap_minor, anonymous: false });
+  const confirm = (
+    id: string,
+    amount_minor = 7000,
+    status = 200,
+    owner = "buyer",
+  ) =>
+    api(
+      owner,
+      "confirmNightPayment",
+      { id, amount_minor, kind: "stay" },
+      status,
+    );
+  const report = (when = clock.now) =>
+    api(
+      "finance",
+      "financeReconciliation",
+      undefined,
+      200,
+      "?day=" + day(when),
+    );
+  return {
+    db,
+    clock,
+    env,
+    q,
+    api,
+    login,
+    plan,
+    pay,
+    cancel,
+    refund,
+    status,
+    cap,
+    confirm,
+    report,
+  };
+}
+
+test("a stay collects all four quoted components once and cancellation reverses the exact capture", async (t) => {
+  const { q, env, clock, plan, pay, cancel, refund, status, cap, report, api } =
+    await fixture(t);
+  const approved = await plan(),
+    submitted = await plan(1, "buyer", "submitted"),
+    expired = await plan(1, "buyer", "approved", clock.now),
+    teen = await plan(1, "teen");
+  await assert.rejects(pay(submitted), /ORDER_NOT_PENDING/);
+  await assert.rejects(pay(expired), /ORDER_NOT_PENDING/);
+  await assert.rejects(pay(teen, 7000, undefined, "teen"), /ADULT_REQUIRED/);
+  await assert.rejects(pay(approved, 7000, undefined, "other"), /NOT_FOUND/);
+  await assert.rejects(pay(approved, 2000), /PAYMENT_MISMATCH/);
+  env.local = false;
+  await assert.rejects(pay(approved), /NOT_FOUND/);
+  env.local = true;
+  await cap(6999);
+  await assert.rejects(pay(approved), /SPENDING_LIMIT/);
+  assert.deepEqual(await q("select * from stay_sandbox_transactions"), []);
+  await cap(7000);
+  await Promise.all([pay(approved), pay(approved)]);
+  await assert.rejects(pay(approved, 7300), /IDEMPOTENCY_CONFLICT/);
+  assert.equal((await status()).spent_minor, 7000);
+  assert.equal((await status()).reserved_minor, 0);
+  assert.deepEqual(
+    await q(
+      "select transport_minor,insurance_minor,food_minor,deposit_minor from stay_finance_entries",
+    ),
+    [
+      {
+        transport_minor: 1200,
+        insurance_minor: 500,
+        food_minor: 300,
+        deposit_minor: 5000,
+      },
+    ],
+  );
+  await assert.rejects(refund(approved, "return"), /ORDER_NOT_REFUNDABLE/);
+  await assert.rejects(refund(approved, "cancelled"), /ORDER_NOT_REFUNDABLE/);
+  await q(
+    "update stay_plans set food_minor=600,deposit_minor=6000 where application=$1",
+    approved,
+  );
+  await Promise.all([cancel(approved), cancel(approved)]);
+  await cancel(await plan());
+  assert.equal((await status()).spent_minor, 0);
+  const r = await report();
+  assert.deepEqual(
+    [r.captured_minor, r.refunded_minor, r.provider_net_minor, r.discrepancies],
+    [7000, 7000, 0, 0],
+  );
+  assert.equal(r.items.length, 2);
+  assert.ok(
+    r.items.every(
+      (e: Row) =>
+        e.order_kind === "stay" &&
+        e.order_id === approved &&
+        e.service_minor === 2000 &&
+        e.deposit_minor === 5000 &&
+        e.matched,
+    ),
+  );
+  const csv = (await api("finance", "financeExport")).csv;
+  assert.match(csv, /service_minor,deposit_minor/);
+  assert.match(csv, /"stay","","2000","5000"/);
+  assert.doesNotMatch(csv, /buyer|private|phone|address/);
+  assert.deepEqual(await q("select id from refund_requests"), []);
+  assert.deepEqual(await q("select id from retail"), []);
+  assert.deepEqual(await q("select id from orders"), []);
+});
+
+test("the night prompt and spending reminder use one combined stay charge and live headroom", async (t) => {
+  const { q, db, clock, plan, pay, cancel, status, cap, confirm, api } =
+    await fixture(t, "02:00:00");
+  for (let i = 0; i < 2; i++) {
+    const id = await plan();
+    await pay(id);
+    await cancel(id);
+    assert.equal((await status()).night_confirmation, i === 1);
+  }
+  const id = await plan(2),
+    other = await plan(2);
+  await assert.rejects(pay(id, 7300), /NIGHT_CONFIRMATION_REQUIRED/);
+  assert.equal((await confirm(id, 2300, 422)).error.code, "PAYMENT_MISMATCH");
+  await confirm(id, 7300, 404, "other");
+  const { confirmation } = await confirm(id, 7300);
+  await assert.rejects(
+    pay(other, 7300, confirmation),
+    /NIGHT_CONFIRMATION_REQUIRED/,
+  );
+  await cap(7299);
+  await assert.rejects(pay(id, 7300, confirmation), /SPENDING_LIMIT/);
+  await cap(7300);
+  clock.now += 300000;
+  await assert.rejects(
+    pay(id, 7300, confirmation),
+    /NIGHT_CONFIRMATION_REQUIRED/,
+  );
+  await pay(id, 7300, (await confirm(id, 7300)).confirmation);
+  assert.equal((await status()).night_confirmation, false);
+  assert.equal((await status()).spent_minor, 7300);
+  assert.equal((await api("other", "spendingStatus")).spent_minor, 0);
+  await db.tx((sql) => spendingTick(sql, clock.now));
+  await db.tx((sql) => spendingTick(sql, clock.now));
+  assert.deepEqual(
+    await q("select ref from notices where kind='spending.reminder'"),
+    [{ ref: day(clock.now) }],
+  );
+  assert.equal(
+    (await q("select * from stay_sandbox_transactions where kind='payment'"))
+      .length,
+    3,
+  );
+});
+
+test("a resident away blocks reversals, then an anonymous return refunds only the deposit on its own UTC day", async (t) => {
+  const { db, env, clock, q, login, plan, pay, refund, report } = await fixture(
+    t,
+    "23:57:00",
+  );
+  const id = await plan(2);
+  const charged = clock.now;
+  await pay(id, 7300);
+  await q(
+    "update stay_sandbox_transactions set amount_minor=7299 where order_id=$1",
+    id,
+  );
+  assert.equal((await report()).discrepancies, 1);
+  await q(
+    "update stay_sandbox_transactions set amount_minor=7300 where order_id=$1",
+    id,
+  );
+  clock.now += DAY;
+  await q(
+    "update applications set state='away',departure_ms=$2 where id=$1",
+    id,
+    clock.now,
+  );
+  for (const reason of ["cancelled", "return"] as const)
+    await assert.rejects(refund(id, reason), /ORDER_NOT_REFUNDABLE/);
+  await q("update users set deletion_ms=$1 where id='buyer'", clock.now);
+  await db.tx((sql) => expireAccounts(sql, clock.now, "buyer"));
+  assert.deepEqual(await q("select guest from users where id='buyer'"), [
+    { guest: true },
+  ]);
+  assert.deepEqual(await q("select state from applications where id=$1", id), [
+    { state: "away" },
+  ]);
+  assert.deepEqual(
+    await q("select * from spending_activity where user_id='buyer'"),
+    [],
+  );
+  clock.now += 2 * DAY;
+  await q("update applications set state='returned' where id=$1", id);
+  await Promise.all([refund(id, "return"), refund(id, "return")]);
+  await q("update applications set state='completed' where id=$1", id);
+  await refund(id, "return");
+  await db.tx((sql) => financeTick(sql, env, clock.now));
+  await login();
+  const day1 = await report(charged),
+    day4 = await report();
+  assert.deepEqual(
+    [
+      day1.net_minor,
+      day4.net_minor,
+      day4.provider_net_minor,
+      day4.discrepancies,
+    ],
+    [7300, -5000, -5000, 0],
+  );
+  assert.equal(
+    day4.daily.find((d: Row) => d.day === day(charged)).net_minor,
+    7300,
+  );
+  assert.equal(day4.items.length, 1);
+  assert.deepEqual(
+    [day4.items[0].service_minor, day4.items[0].deposit_minor],
+    [0, 5000],
+  );
+  const rows = await q("select * from stay_finance_entries");
+  assert.equal(rows.length, 2);
+  assert.doesNotMatch(
+    JSON.stringify(rows),
+    /buyer|private|pip|phone|address|owner_id/,
+  );
+  assert.equal((await q("select * from stay_sandbox_transactions")).length, 2);
+});
+
+test("the last millisecond of the handoff window keeps the charge, then expiration refunds the entire missed handoff once", async (t) => {
+  const { db, clock, plan, pay, report, login, q } = await fixture(t);
+  const starts = clock.now + 60_000;
+  const id = await plan(1, "buyer", "approved", starts);
+  await pay(id);
+  clock.now = starts + 2 * 3600_000 - 1;
+  await db.tx((sql) => stayTick(sql, clock.now));
+  assert.deepEqual(await q("select state from applications where id=$1", id), [
+    { state: "ready" },
+  ]);
+  clock.now++;
+  await db.tx((sql) => stayTick(sql, clock.now));
+  await db.tx((sql) => stayTick(sql, clock.now));
+  await login();
+  assert.deepEqual(await q("select state from applications where id=$1", id), [
+    { state: "declined" },
+  ]);
+  const r = await report();
+  assert.deepEqual(
+    [r.captured_minor, r.refunded_minor, r.net_minor, r.discrepancies],
+    [7000, 7000, 0, 0],
+  );
+});

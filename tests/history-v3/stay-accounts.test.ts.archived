@@ -1,0 +1,409 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { operations } from "../packages/contracts/operations";
+import { DAY, day, nonce, sha, uuid } from "../services/api/base";
+import { database, type Row } from "../services/api/db";
+import { hash } from "../services/api/password";
+import { server } from "../services/api/server";
+import { carePhoto } from "./care-photo-fixture";
+
+const contact = { address: "Private Birch Way 614", phone: "+12025550128" },
+  approval = {
+    decision: "approved",
+    household: true,
+    video: true,
+    accident_policy: "ACC-SENSITIVE-A51",
+    liability_policy: "LIAB-SENSITIVE-X38",
+  },
+  questionnaire = {
+    home: "apartment",
+    other_pets: false,
+    children: true,
+    secure: true,
+    separate: true,
+    supervision: true,
+  },
+  checkinText = "Private check-in from home",
+  password = "Local-Stay-Sample-13!";
+const restricted = [
+  contact.address,
+  contact.phone,
+  approval.accident_policy,
+  approval.liability_policy,
+  checkinText,
+  carePhoto,
+  "stay-secret-hotline",
+];
+function privateFree(value: unknown, more: string[] = []) {
+  const text = JSON.stringify(value);
+  for (const secret of [...restricted, ...more])
+    assert.equal(text.includes(secret), false, "sensitive detail in response");
+}
+
+async function fixture(t: test.TestContext) {
+  const db = await database(),
+    clock = { now: Date.parse("2027-07-06T12:00:00Z") };
+  const exports: Row[] = [];
+  const keys = Object.fromEntries(
+    ["admin", "operations", "vet", "keeper", "support", "finance"].map((r) => [
+      r,
+      nonce(),
+    ]),
+  );
+  const app = await server(
+    db,
+    {
+      now: () => clock.now,
+      local: true,
+      secret: nonce(),
+      staffKeys: keys,
+      mediaBase: "",
+      mail: async (_to, kind, body) => {
+        if (kind === "account-export") exports.push(JSON.parse(body));
+      },
+    },
+    ".",
+  );
+  await app.listen(0, "127.0.0.1");
+  t.after(async () => {
+    await app.close();
+    await db.close();
+  });
+  const origin = await app.getUrl(),
+    headers: Record<string, Record<string, string>> = {};
+  const q = (query: string, ...params: unknown[]) =>
+    db.tx((sql) => sql(query, params));
+  for (const who of ["owner", "stranger"]) {
+    await q(
+      "insert into users(id,nickname,email,password_hash,adult,guest,created_ms) values($1,$1,$2,$3,true,false,$4)",
+      who,
+      who + "@example.test",
+      await hash(password),
+      clock.now - 90 * DAY,
+    );
+    await q(
+      "insert into sessions(id,user_id,access_hash,refresh_hash,access_until,refresh_until) values($1,$1,$2,$2,$3,$3)",
+      who,
+      sha(who),
+      clock.now + 45 * DAY,
+    );
+    headers[who] = { authorization: "Bearer " + who };
+  }
+  await q(
+    "insert into adoptions values('owner','pip',true,'private-stay-certificate',$1)",
+    clock.now - 70 * DAY,
+  );
+  await q(
+    "insert into bond_events values('owner','pip','visit','trusted',100,$1,$2,true)",
+    day(clock.now),
+    clock.now,
+  );
+
+  async function api(
+    actor: string,
+    op: keyof typeof operations,
+    id = "",
+    body?: Row,
+    status = 200,
+  ) {
+    const route = operations[op];
+    const r = await fetch(origin + route.path.replace("{id}", id), {
+      method: route.method,
+      headers: { "content-type": "application/json", ...headers[actor] },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const value = await r.json();
+    assert.equal(
+      r.status,
+      status,
+      actor + " " + op + " " + r.status + " " + JSON.stringify(value.error),
+    );
+    if (route.path.includes("/sleepovers") || op === "audit")
+      assert.match(r.headers.get("cache-control") ?? "", /no-store/);
+    if (op === "staffLogin")
+      headers[actor] = {
+        cookie: r.headers.get("set-cookie")!.split(";")[0],
+        "x-csrf-token": value.csrf,
+      };
+    return value;
+  }
+  async function login(...roles: string[]) {
+    for (const role of roles)
+      await api(role, "staffLogin", "", { role, password: keys[role] });
+  }
+  await login(...Object.keys(keys));
+  await api("admin", "stayAccess", "", {
+    enabled: true,
+    agreement: true,
+    transport: true,
+    accident: true,
+    liability: true,
+    rabbit_cases: false,
+    hotline: "stay-secret-hotline",
+  });
+  await api("vet", "vetStay", "pip", {
+    approved: true,
+    adult: true,
+    stable: true,
+    individual: true,
+    monthly_limit: 2,
+  });
+  await api("operations", "identityCheck", "owner", { verified: true });
+  const policy = await api("owner", "stayStatus");
+  assert.equal(policy.items[0].eligible, true);
+  const submit = () =>
+    api("owner", "applyStay", "", {
+      pet: "pip",
+      start_day: "2027-07-09",
+      nights: 1,
+      agreement: true,
+      agreement_version: policy.agreement_version,
+      expected_total: 7000,
+      request_id: uuid(),
+      questionnaire,
+      ...contact,
+    });
+  const approve = (id: string) => api("operations", "reviewStay", id, approval);
+  const pay = (id: string) =>
+    api("owner", "payStay", id, { expected_total: 7000 });
+  const ready = async () => {
+    const { id } = await submit();
+    await approve(id);
+    return pay(id);
+  };
+  const action = (action: string, status = 200, actor = "admin") =>
+    api(
+      actor,
+      "customerAction",
+      "owner",
+      { action, reason: "Local account review" },
+      status,
+    );
+  const remove = () => api("owner", "deletion", "", { password });
+  const recover = () => api("owner", "undoDeletion", "", {});
+  const exported = async () => {
+    await api("owner", "exportMe", "", {});
+    const result = exports.at(-1)!;
+    privateFree(result);
+    assert.doesNotMatch(
+      JSON.stringify(result.sleepovers),
+      /questionnaire|insurance_policy|request_hash|phone|address|home_visit|image|checkins/,
+    );
+    return result.sleepovers as Row[];
+  };
+  const ledger = (id: string) =>
+    q(
+      "select amount_minor,reason from stay_finance_entries where order_id=$1 order by kind",
+      id,
+    );
+  return {
+    clock,
+    q,
+    api,
+    login,
+    submit,
+    approve,
+    pay,
+    ready,
+    action,
+    remove,
+    recover,
+    exported,
+    ledger,
+  };
+}
+
+test("only reviewers see household details, only handoff staff see active contacts and independent staff actions are audited without personal data", async (t) => {
+  const { api, submit, approve, pay, q, exported } = await fixture(t);
+  const request = await submit(),
+    id = request.id;
+  assert.deepEqual(request.questionnaire, questionnaire);
+  privateFree(request);
+  await api("stranger", "getStay", id, undefined, 404);
+  await api("stranger", "cancelStay", id, {}, 404);
+  await api("stranger", "payStay", id, { expected_total: 7000 }, 404);
+  assert.deepEqual((await api("stranger", "myStays")).items, []);
+  for (const role of ["finance", "support"])
+    await api(role, "stayDesk", "", undefined, 403);
+  for (const role of ["keeper", "vet", "operations"]) {
+    const info = await api(role, "stayDesk");
+    const row = info.items.find((s: Row) => s.id === id);
+    assert.deepEqual(
+      row.questionnaire,
+      role === "operations" ? questionnaire : null,
+    );
+    assert.equal(info.access, null);
+    privateFree(info);
+  }
+  await api("keeper", "reviewStay", id, approval, 403);
+  await api("operations", "stayContact", id, undefined, 409);
+  const approved = await approve(id);
+  assert.equal(approved.accident && approved.liability && approved.video, true);
+  privateFree(approved);
+  await api("keeper", "stayContact", id, undefined, 409);
+  privateFree(await pay(id));
+  for (const role of ["finance", "support", "vet"])
+    await api(role, "stayContact", id, undefined, 403);
+  for (const role of ["operations", "keeper"])
+    assert.deepEqual(await api(role, "stayContact", id), contact);
+  assert.equal((await exported())[0].paid_minor, 7000);
+  await api("owner", "cancelStay", id, {});
+  await api("keeper", "stayContact", id, undefined, 409);
+  const audit = await q("select actor,action,target,detail from audit");
+  privateFree(audit);
+  for (const role of ["keeper", "operations"])
+    assert.ok(
+      audit.some(
+        (r) =>
+          r.actor === role && r.action === "stayContact" && r.target === id,
+      ),
+    );
+  assert.ok(
+    audit.some(
+      (r) =>
+        r.action === "reviewStay" &&
+        r.target === id &&
+        r.detail.decision === "approved",
+    ),
+  );
+  privateFree(await api("admin", "audit"));
+});
+
+test("a pre-departure ban cancels the paid stay and withdraws access to handoff information", async (t) => {
+  const { ready, api, action, ledger, q } = await fixture(t);
+  const { id } = await ready();
+  await action("ban", 403, "support");
+  assert.deepEqual(await api("operations", "stayContact", id), contact);
+  await action("ban");
+  await api("owner", "getStay", id, undefined, 401);
+  await api("keeper", "stayContact", id, undefined, 409);
+  await action("unban");
+  await api("owner", "getStay", id, undefined, 401);
+  assert.deepEqual(
+    await q(
+      "select state,phone,address from applications a join stay_plans p on p.application=a.id where a.id=$1",
+      id,
+    ),
+    [{ state: "declined", phone: null, address: null }],
+  );
+  assert.deepEqual(await ledger(id), [
+    { amount_minor: 7000, reason: "sandbox" },
+    { amount_minor: 7000, reason: "cancelled" },
+  ]);
+});
+
+test("deletion and undo before departure leave the stay cancelled, refunded and uncontactable", async (t) => {
+  const { ready, api, remove, recover, ledger, exported } = await fixture(t);
+  const { id } = await ready();
+  await remove();
+  await remove();
+  await api("keeper", "stayContact", id, undefined, 409);
+  await api("owner", "payStay", id, { expected_total: 7000 }, 403);
+  await recover();
+  const row = await api("owner", "getStay", id);
+  assert.deepEqual(
+    [row.state, row.paid_minor, row.refunded_minor, row.can_pay],
+    ["declined", 7000, 7000, false],
+  );
+  assert.equal((await exported())[0].refunded_minor, 7000);
+  assert.equal((await ledger(id)).length, 2);
+  assert.equal((await api("owner", "spendingStatus")).spent_minor, 0);
+});
+
+test("erasure during a stay removes photos, questionnaire and contacts but permits a keeper return and exactly one deposit refund", async (t) => {
+  const { clock, ready, api, login, action, remove, ledger, q, exported } =
+    await fixture(t);
+  const { id, starts_ms } = await ready();
+  clock.now = starts_ms;
+  await login("admin", "keeper", "operations", "vet", "support", "finance");
+  const handoff = { home_visit: true, verified: true };
+  const away = await api("keeper", "handoffStay", id, {
+    ...handoff,
+    state: "away",
+    collar_online: true,
+  });
+  assert.equal(away.state, "away");
+  assert.equal(away.questionnaire, null);
+  assert.equal(away.hotline, "stay-secret-hotline");
+  const data = {
+    body: checkinText,
+    request_id: uuid(),
+    photo_base64: carePhoto,
+  };
+  await api("stranger", "checkin", id, data, 404);
+  const checked = await api("owner", "checkin", id, data);
+  const check = checked.checkins[0];
+  assert.equal(check.has_photo, true);
+  const photo = await api("owner", "stayPhoto", check.id);
+  assert.equal(
+    Buffer.from(photo.image, "base64").subarray(0, 2).toString("hex"),
+    "ffd8",
+  );
+  await api("stranger", "stayPhoto", check.id, undefined, 404);
+  for (const role of ["support", "finance"])
+    await api(role, "staffStayPhoto", check.id, undefined, 403);
+  for (const role of ["keeper", "operations", "vet"])
+    assert.deepEqual(await api(role, "staffStayPhoto", check.id), photo);
+  const history = await exported();
+  assert.equal(history[0].state, "away");
+  privateFree(history, [photo.image]);
+  const audit = await q("select action,actor,target,detail from audit");
+  privateFree(audit, [photo.image]);
+  assert.equal(
+    audit.filter((r) => r.action === "staffStayPhoto" && r.target === check.id)
+      .length,
+    3,
+  );
+  await remove();
+  assert.deepEqual(await api("keeper", "stayContact", id), contact);
+  assert.equal((await ledger(id)).length, 1);
+  clock.now += 14 * DAY;
+  await login("admin", "keeper", "operations");
+  await action("process_deletion");
+  await api("owner", "stayPhoto", check.id, undefined, 401);
+  await api("keeper", "staffStayPhoto", check.id, undefined, 404);
+  await api("keeper", "stayContact", id, undefined, 409);
+  const retained = await q(
+    `select phone,address,request_hash,request_id,questionnaire,accident_policy,liability_policy,certificate
+   from stay_plans where application=$1`,
+    id,
+  );
+  assert.equal(retained.length, 1);
+  assert.ok(Object.values(retained[0]).every((x) => x === null));
+  assert.deepEqual(
+    await q("select id from checkins where application=$1", id),
+    [],
+  );
+  assert.deepEqual(
+    await q("select checkin from stay_photos where application=$1", id),
+    [],
+  );
+  const outstanding = (await api("operations", "stayDesk")).items.find(
+    (x: Row) => x.id === id,
+  );
+  assert.equal(outstanding.state, "away");
+  assert.equal(outstanding.questionnaire, null);
+  assert.deepEqual(outstanding.checkins, []);
+  const back = () =>
+    api("keeper", "handoffStay", id, { ...handoff, state: "returned" });
+  const returned = await back();
+  await back();
+  assert.deepEqual(
+    [returned.refunded_minor, returned.paid_minor],
+    [5000, 7000],
+  );
+  assert.deepEqual(await ledger(id), [
+    { amount_minor: 7000, reason: "sandbox" },
+    { amount_minor: 5000, reason: "return" },
+  ]);
+  assert.equal(
+    (
+      await api("operations", "handoffStay", id, {
+        state: "completed",
+        welfare_checked: true,
+      })
+    ).state,
+    "completed",
+  );
+  assert.deepEqual(await q("select id from notices where user_id='owner'"), []);
+});

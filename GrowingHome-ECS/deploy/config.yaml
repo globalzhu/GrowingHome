@@ -1,0 +1,12 @@
+home_id: ecs_sim
+timezone: Asia/Shanghai
+simulation: true
+sim_speed: 1
+data_dir: /var/lib/growinghome
+species: red_eared_slider
+turtles: [{name: 小绿, shell_mm: 48, weight_g: 62}]
+http: {host: 127.0.0.1, port: 18741}
+mqtt: {enabled: false}
+ai: {provider: mock}
+camera: {enabled: true, source: sim, snapshot_interval_min: 10, keep_days: 7}
+retention_days: 90

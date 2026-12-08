@@ -1,88 +1,54 @@
-# GrowingHome · 智能养龟系统
+# GrowingHome
 
-把一只普通的玻璃龟缸变成可以远程托管的智能龟缸：ESP32 采集水温、晒点温度、水位、漏水和水质，摄像头观察乌龟，**大模型每天生成饲养计划，确定性的规则引擎执行，硬件做兜底**。手机上可以看直播、看数据、批准 AI 的调整。
+GrowingHome 以低人工成本的自动化养殖为主线，覆盖外购、自繁、阶段筛选、保留精品和留种。收入只按实际成交确认。用户免费关注和陪伴，参与不会增加喂量，也不产生所有权。养殖经营数据与陪伴端隔离。
 
-- 设计方案：[docs/GrowingHome-设计方案.md](docs/GrowingHome-设计方案.md)
-- 中国大陆 220 V：[淘宝设备清单与验收](docs/GrowingHome-采购清单-中国.md) · [首次配网和 GrowingHome 接管](docs/tuya.md)
-- 采购清单（美国）：[docs/GrowingHome-采购清单-美国.md](docs/GrowingHome-采购清单-美国.md)
-- 接线与联调：[docs/hardware.md](docs/hardware.md)
+- [龟类与观赏鱼技术方案](docs/aquatic-first.md) · [系统管理与设备台账](docs/production-first.md#系统管理与设备台账)
+- [最新产品决策](docs/production-first.md)
+- [当前路线图](docs/roadmap.md)
+- [逐项验收及证据](docs/verification.md)
+- 原始 v3 设计（本机留存）与[旧开发记录](docs/development-v3-history.md)仅供追溯，收费要求已撤销。
 
-## 浏览器演示版（不用安装）
+## 日常管理
 
-`python tools/build_demo.py` 会生成 `dist/demo.html`：同一套 Web App，`/api` 由 `web/demo/mock.js` 在页面里模拟（虚拟龟缸、安全规则、计划校验、喂食闸门都按 Hub 的逻辑移植），直接用浏览器打开即可。数据只在页面里，刷新就重来；对话和巡检是按规则生成的演示回答，不调用大模型。
+[打开 PC 管理后台](https://petgrowing.com/staff/#overview)。选择管理员，使用云端专用密码。唯一运行库位于 ECS，本机迁移前数据仅保留离线备份。现场设备未接入。详见[部署和恢复记录](docs/ecs-staff.md)。
 
-## 没有硬件也能先跑起来
+### 从现场开始工作
 
-```bash
-cd hub
-pip install -r requirements.txt
-cp config.example.yaml config.yaml        # 默认 simulation: true，AI 用离线 mock
-python -m growinghome --config config.yaml
-# 打开 http://localhost:8080
+- 在「工作概览」按分区筛选，或搜索住户、小屋、设备、资产号。每行显示一间小屋、当前住户、设备和本班任务。点击「开始巡检」直接进入对应住户的巡检表。
+- 点击小屋查看设备与告警。「实物维护」按关联范围打开台账。没有绑定时先核对库存、登记资产号，再安装与绑定。暂停小屋服务会影响整间小屋的直播、投喂和互动，请与单件设备的维修登记区分。
+- 左侧固定四个常用入口，其余功能按业务分组。按 Ctrl+K 或 ⌘K 搜索「维修」「巡检」「采购」等操作。管理后台只针对 PC 验收。
+
+[概览示例](docs/desktop/overview.png) · [未绑定设备示例](docs/desktop/unbound.png)。截图取自隔离测试数据。在线库存以数据库为准。
+
+## 本地开发
+需要 Node.js 24.7 或更高版本、Python 3.12 和网络（仅首次安装依赖时需要）。从工作区根目录执行：
+
+```sh
+./infra/dev
 ```
 
-模拟模式里有一个带热力学模型的虚拟龟缸和一只虚拟龟，时间默认 60 倍速；在「设备」页可以注入漏水、低水位、探头故障，看安全规则怎么处理。
+打开 [产品官网](http://127.0.0.1:3000)、[运营与饲养员工作台](http://127.0.0.1:4100/staff/) 或[查看 API 健康状态](http://127.0.0.1:4100/healthz)。Ctrl-C 停止本地预览。开发数据默认持久化到忽略提交的 `.local` 目录。迁出数据的开发机已锁定旧目录，测试时应显式指定临时 `GH_DATA`。测试使用独立数据库，不依赖已有开发数据。
 
-接入真实大模型：在 `config.yaml` 里把 `ai.provider` 改成 `claude` 或 `openai_compat`（通义千问、DeepSeek 等），并设置环境变量 `ANTHROPIC_API_KEY` 或 `OPENAI_COMPAT_API_KEY`。
+本地开发密码按角色首次随机生成，存放在 `.local/development-keys.json` 的 `staff` 字段。邮箱验证码和开发通知写入 `.local/mailbox.jsonl`。这些文件只供本机开发，禁止提交或对外共享。开发服务只监听环回地址。模拟网关、通知和短片均在本机处理。
 
-## 上真实硬件
+在装有完整版 Xcode 和 iOS 18+ Simulator 的 Mac 上打开 `apps/ios/GrowingHome.xcodeproj`，选择 iPhone 模拟器并运行 Debug。它连接本机云 API。生产 API 地址、正式域名、Associated Domains 和签名团队仍需配置。
 
-### MacBook 与涂鸦 Wi-Fi 排插（中国大陆）
+## 系统管理
 
-保留 ESP32 的 MQTT 传感器和 Tapo C110 的 RTSP 画面。用涂鸦智能或 Smart Life 首次配网并取得本地密钥后，进入 GrowingHome **设备 → 涂鸦接入**，搜索和测试排插，按实测开关编号分配用途，再单独接入喂食器。Hub 通过局域网工作。重新配网后可能需要更新密钥。
+[直接进入设备台账](https://petgrowing.com/staff/#equipment)。管理员可以盘点、修改需求、暂缓或恢复、登记采购、分批收货和管理每件实物。财务只能查看。计划号与资产号分开。已计入在手数量的物品用补编号功能登记，避免重复累计。首次初始化后以数据库为准。鱼区和新增安全保障设备暂缓采购，暂缓不解除安全限制。
 
-按 [接入指南](docs/tuya.md) 设置管理员令牌、切换真机模式并核实水位。原有配置仍支持 Shelly、Tasmota 和手填涂鸦设备。旧版的示例设备不会自动迁移，请先清理未使用的示例地址。
+## 工作台使用顺序
 
-### 树莓派与 Docker
+1. 龟类按个体跟踪。用管理员角色进入「养殖经营」，云端登记实际批次和个体时选择真实经营，模拟记录只读。按实际身份关联小屋住户。登记苗种、饲料等成本，分别录入预算与实际，金额以人民币分存储。未知项留空，确认未发生的项目填零。
+2. 在「养护观测」查看读数、统计建议和已批准的正餐。遇到执行不明，先查设备及现场证据。到「分区防护」核对网关所依赖的电源、网络、控制器、设备与水路。
+3. 按阶段记录成长并人工评级。默认仅成年可售，授权人员可保存本物种允许的其他销售阶段。管理员选择继续养、保留精品、留种或待售，实际成交后登记销售。解除留种须先转为继续养。
+4. 在「种源与繁殖」登记亲本或未知原因和独立子代，按凭证分摊繁殖投入。到「成长追溯」按日期核对观测与餐次。公开履历只展示筛选后的事实，链接七天到期，支持提前撤回。
+5. 财务可在「养殖经营」只读复盘。饲养员和兽医按权限处理照护。陪伴端按计划免费共同见证，无法发起销售或控制喂量。
 
-1. 按 [docs/hardware.md](docs/hardware.md) 接线并烧录 `firmware/esp32-core`。
-2. 树莓派装好 Docker，`cp hub/config.example.yaml deploy/config/config.yaml`，把 `simulation` 改成 `false`，填好插座、喂食器 IP。
-3. `cd deploy && docker compose up -d`，启动 Mosquitto、go2rtc 和 Hub。
-4. 按设计方案第 8 节的联调清单逐项验收，再把计划审批从 `manual` 逐步放开到 `confirm_big`。
+观赏鱼请从「水族经营」建立缸和来源批。拆转、合群、单列、复评、留种与成交按尾数记账，混群后无法辨认的去向保留未知。「水族照护」使用独立的观测和授权。鱼缸不接入旧整数克自动投喂链路。
 
-## 目录
+## 验证
 
-```text
-hub/                 Hub 服务（Python 3.11+，Starlette + SQLite）
-  growinghome/
-    safety.py        安全规则 S1–S10（纯逻辑，有单元测试）
-    policy.py        AI 计划的物种边界校验与裁剪
-    scheduler.py     计划 → 此刻每个设备的期望状态
-    controller.py    控制循环：计划、安全规则、手动覆盖、喂食
-    agent/           大模型提供方（Claude / OpenAI 兼容 / Mock）、提示词、管家任务
-    devices/         Shelly、Tasmota、涂鸦、ESP32 继电器驱动
-    simulator.py     虚拟龟缸
-    api.py           HTTP API
-  species/           物种参数模板（YAML）
-  tests/             单元测试 + 模拟一整天的端到端测试
-web/                 PWA 前端（原生 HTML/JS，无需构建）
-firmware/esp32-core  ESP32 固件（PlatformIO）
-deploy/              docker-compose、Mosquitto、go2rtc
-tools/               虚拟 MQTT 节点等调试工具
-docs/                设计方案、采购清单、硬件指南
-```
+运行 `./infra/checks/verify` 检查契约、类型、云端、网关、媒体、MQTT 与前端构建。macOS 还会检查 Swift 和双语资源。其余验收见[当前清单](docs/verification.md)。已安装 Chrome 的 Mac 可在构建后运行 `npm run test:farming`、`npm run test:lineage`、`npm run test:feeding` 和 `npm run test:protection`。预览启动后可执行 `npm run test:smoke`。
 
-## 开发状态（v0.1）
-
-| 部分 | 状态 |
-| --- | --- |
-| 安全规则、计划校验与审批、控制循环、喂食闸门 | 已实现，有单元测试和端到端测试 |
-| 虚拟龟缸与故障注入、Web App 五个页面、告警推送、Docker 部署 | 已实现 |
-| 涂鸦排插与喂食器 | 管理员可搜索、绑定、修改和移除设备，支持分路回读及可选功率、电量显示，待具体硬件联调 |
-| Shelly / Tasmota / ESP32 继电器驱动、MQTT 桥 | 已实现，待真机联调 |
-| AI 管家：每日计划、健康巡检、喂食复核、位置识别、对话、告警解释 | 已实现；Claude / OpenAI 兼容接口还没用真实 API Key 联调 |
-| ESP32 固件 | 已写完，还没在 PlatformIO 上编译验证 |
-| 周报、本地 YOLO 识别、自动换水流程、App 内新增龟档案、只读分享链接界面、Hub 状态发布到 MQTT | 未实现 |
-
-## 测试
-
-```bash
-cd hub && python -m pytest -q
-```
-
-## 安全说明
-
-- 加热棒必须选自带温控和过热断电的型号，并把温控旋钮设在物种上限：这是软件之外的最后一道防线。
-- 所有市电设备接在 GFCI 漏电保护上，电线做滴水环。
-- AI 的健康巡检不是诊断。出现眼睛肿胀、张口呼吸、游泳歪斜、甲壳软化或腐烂、连续拒食，请尽快找爬宠兽医。
-- 远程访问前务必设置 `GH_ADMIN_TOKEN`（和需要时的 `GH_VIEWER_TOKEN`）。没有设置令牌时，任何能访问 Hub 的人都能控制设备。
+旧 ECS 共享缸已停用，历史数据已归档。开发入口拒绝生产模式。模拟数据、签名测试包和演示短片不能证明硬件安全或实际盈利。

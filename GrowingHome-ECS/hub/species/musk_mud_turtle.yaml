@@ -1,0 +1,26 @@
+# 麝香龟 / 动胸龟（动胸龟科 Kinosternidae，例如 Sternotherus odoratus、Kinosternon spp.）
+# 参考：The Bio Dude（晒点 90–95°F≈32–35 ℃，水温幼体 78–80°F≈26–27 ℃、成体 72–78°F≈22–26 ℃）、
+#       RVC 护理单（晒点 32 ℃，水温 24–26 ℃）、Reptiles Magazine（成体 20 加仑缸）。
+id: musk_mud_turtle
+name: 麝香龟 / 动胸龟
+juvenile_max_shell_mm: 70
+upgrade_tank_shell_mm: 60
+water_temp:
+  juvenile: {min: 26.0, target: 26.5, max: 27.0}
+  adult: {min: 22.0, target: 24.5, max: 26.0}
+  night_min: 20.0
+  hard_min: 19.0
+  hard_max: 29.0
+bask_temp: {min: 32.0, target: 33.5, max: 35.0}
+air_temp: {max: 30.0}
+photoperiod_h: {min: 11, max: 13, default: 12}
+uvb_hours_max: 12
+feeding:
+  juvenile: {every_n_days: 1, feeds_per_day: 1, max_units: 2}
+  adult: {every_n_days: 2, feeds_per_day: 1, max_units: 3}
+  max_feeds_per_day: 2
+  min_interval_h: 3
+  foods: [pellet, protein]
+water_change: {weekly_percent: 30, tds_rise_alert: 150}
+notes: >-
+  底栖，泳技一般，水不宜太深，多放可攀爬的造景防止溺水；晒背少但仍需要 UVB。偏肉食。

@@ -1,0 +1,30 @@
+[Unit]
+Description=GrowingHome staff console
+After=network.target
+StartLimitIntervalSec=120
+StartLimitBurst=4
+[Service]
+WorkingDirectory=/opt/growinghome/staff-current
+ExecStart=/usr/bin/flock -n -F /var/lib/ghstaff/writer.lock /opt/growinghome/staff-releases/node-v24.22.3-linux-x64/bin/node --max-old-space-size=480 services/api/ecs-staff.mjs
+User=ghstaff
+Group=ghstaff
+Environment=NODE_ENV=production
+UMask=0077
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=45
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ReadWritePaths=/var/lib/ghstaff
+RestrictAddressFamilies=AF_INET AF_UNIX
+CapabilityBoundingSet=
+MemoryMax=1100M
+TasksMax=64
+[Install]
+WantedBy=multi-user.target

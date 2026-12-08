@@ -1,0 +1,637 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { operations } from "../packages/contracts/operations";
+import { DAY, day, nonce, sha, uuid } from "../services/api/base";
+import { database, type Row } from "../services/api/db";
+import { seedPlannedSlots } from "../services/api/feeding-plans";
+import { handleSnackWait, snackWaitMs } from "../services/api/feeding-wait";
+import { sponsorLimit } from "../services/api/rewards";
+import { server } from "../services/api/server";
+import { Worker } from "../services/worker/worker";
+
+const minute = 60_000;
+const instant = (time: string, n = 0) =>
+  Date.parse("2027-02-14T" + time + ":00Z") + n * DAY;
+const date = (n = 0) => day(instant("00:00", n));
+const snack = (pet: string, n = 0, code = "") =>
+  pet + "-" + date(n) + "-snack" + (code ? "-" + code : "");
+async function fixture(t: test.TestContext, start: string) {
+  let now = instant(start);
+  const db = await database(),
+    dispatches: Row[] = [];
+  const env = {
+    now: () => now,
+    local: true,
+    secret: uuid(),
+    mediaBase: "",
+    mail: async () => {},
+    staffKeys: {},
+  };
+  const app = await server(db, env, ".");
+  await app.listen(0, "127.0.0.1");
+  const host = await app.getUrl();
+  t.after(async () => {
+    await app.close();
+    await db.close();
+  });
+  const query = (q: string, ...args: unknown[]) => db.tx((sql) => sql(q, args));
+  const row = async (q: string, ...args: unknown[]) =>
+    (await query(q, ...args))[0];
+  await query(
+    "insert into users(id,nickname,adult,guest,created_ms) values('guest-test','Member',true,false,$1)",
+    now,
+  );
+  await query(
+    "insert into sessions(id,user_id,access_hash,refresh_hash,access_until,refresh_until) values('guest-test','guest-test',$1,$2,$3,$3)",
+    sha("member"),
+    sha(uuid()),
+    now + 10 * DAY,
+  );
+  const worker = () =>
+    new Worker(
+      db,
+      env,
+      async (j, p, s, at) => {
+        dispatches.push({
+          job: j.id,
+          pet: p.id,
+          slot: s.id,
+          grams: s.grams,
+          kind: s.kind,
+          at,
+        });
+        return { status: "served", units: 1, grams: s.grams };
+      },
+      async () => ({ kind: "video", media: { portrait: "mock.mp4" } }),
+    );
+  const main = worker();
+  const tick = async (at: number, restart = false) => {
+    now = at;
+    await (restart ? worker() : main).tick();
+  };
+  const fault = (pet: string, fault: string) =>
+    query("update pets set fault=$2 where id=$1", pet, fault);
+  async function api(
+    op: keyof typeof operations,
+    id = "",
+    data?: Row,
+    status = 200,
+    key: string = uuid(),
+  ) {
+    const spec = operations[op];
+    const res = await fetch(host + spec.path.replace("{id}", id), {
+      method: spec.method,
+      headers: {
+        "content-type": "application/json",
+        "idempotency-key": key,
+        authorization: "Bearer member",
+      },
+      body: data ? JSON.stringify(data) : undefined,
+    });
+    const body = await res.json();
+    assert.equal(res.status, status, op + " " + JSON.stringify(body));
+    return body;
+  }
+  const book = async (
+    slot_id: string,
+    timeout_action?: "refund" | "next_meal",
+    key: string = uuid(),
+    confirm = false,
+  ) => {
+    const order = await api(
+      "createOrder",
+      "",
+      { slot_id, timeout_action },
+      200,
+      key,
+    );
+    if (confirm)
+      assert.equal(
+        (await api("pay", order.id, {}, 409)).error.code,
+        "NIGHT_CONFIRMATION_REQUIRED",
+      );
+    const body = confirm
+      ? await api("confirmNightPayment", "", {
+          kind: "feeding",
+          id: order.id,
+          amount_minor: order.amount_minor,
+        })
+      : {};
+    const paid = await api("pay", order.id, body);
+    assert.equal(paid.state, "paid");
+    return order.id as string;
+  };
+  const job = (id: string) =>
+    row(
+      "select j.* from jobs j join job_orders jo on jo.job=j.id where jo.order_id=$1",
+      id,
+    );
+  const order = (id: string) => api("order", id);
+  const refunded = async (id: string) => {
+    const o = await order(id),
+      j = await job(id);
+    assert.equal(o.state, "refunded");
+    assert.equal(o.refunded_minor, o.amount_minor);
+    assert.equal(j.state, "refunded");
+    assert.equal(
+      (
+        await query(
+          "select 1 from finance_entries where order_id=$1 and kind='refund'",
+          id,
+        )
+      ).length,
+      1,
+    );
+    assert.equal(
+      (await query("select 1 from ledger where job=$1 and kind='served'", j.id))
+        .length,
+      0,
+    );
+    assert.equal(dispatches.filter((r) => r.job === j.id).length, 0);
+  };
+  // These fixtures describe already-reviewed schedules. Other tests exercise
+  // staff permissions, the three-day lead time and template generation.
+  async function planned(pet: string) {
+    const product = pet + "-bite",
+      alternate = pet + "-extra",
+      meal = pet + "-meal";
+    const { species } = await row("select species from pets where id=$1", pet);
+    for (const id of [product, alternate, meal]) {
+      await query(
+        "insert into feed_products(id,name,species,kind,price,listed) values($1,$1,$2,$3,180,true)",
+        id,
+        species,
+        id === meal ? "meal" : "snack",
+      );
+      await query(
+        "insert into feed_grants(pet,product_id,allowed) values($1,$2,true)",
+        pet,
+        id,
+      );
+    }
+    await query(
+      "insert into meal_templates values($1,'Menu',$2,$3,$4)",
+      pet,
+      species,
+      JSON.stringify(
+        ["08:00", "12:30"].map((time) => ({
+          product_id: meal,
+          time,
+          grams: 14,
+          capacity: 2,
+          preparation: "automatic",
+        })),
+      ),
+      JSON.stringify([
+        { product_id: product, grams: 7 },
+        { product_id: alternate, grams: 4 },
+      ]),
+    );
+    await query("insert into meal_bindings values($1,$1,$1,$2)", pet, date());
+    await query("update slots set retired=true where pet=$1", pet);
+    await db.tx((sql) => seedPlannedSlots(sql, now, pet));
+    return {
+      source: snack(pet, 0, product),
+      target: snack(pet, 1, product),
+      other: snack(pet, 1, alternate),
+      anchor: pet + "-" + date(1) + "-meal-0800",
+      meal,
+      product,
+    };
+  }
+  return {
+    db,
+    dispatches,
+    api,
+    book,
+    job,
+    order,
+    tick,
+    fault,
+    query,
+    row,
+    refunded,
+    planned,
+  };
+}
+
+test("only uninterrupted absence counts; arrival exactly at the deadline serves once after worker restart", async (t) => {
+  const f = await fixture(t, "08:00");
+  const key = uuid(),
+    id = await f.book(snack("moss"), undefined, key);
+  assert.equal((await f.order(id)).timeout_action, "next_meal");
+  assert.equal(
+    (
+      await f.api(
+        "createOrder",
+        "",
+        { slot_id: snack("moss"), timeout_action: "next_meal" },
+        200,
+        key,
+      )
+    ).id,
+    id,
+  );
+  assert.equal(
+    (
+      await f.api(
+        "createOrder",
+        "",
+        { slot_id: snack("moss"), timeout_action: "refund" },
+        409,
+        key,
+      )
+    ).error.code,
+    "IDEMPOTENCY_CONFLICT",
+  );
+  await f.api(
+    "createOrder",
+    "",
+    { slot_id: snack("moss"), timeout_action: "throw" },
+    422,
+  );
+  await f.fault("moss", "absent");
+  await f.tick(instant("08:48"));
+  assert.equal((await f.order(id)).waiting_since_ms, instant("08:48"));
+  await f.fault("moss", "stream_down");
+  await f.tick(instant("09:10"));
+  assert.equal((await f.job(id)).state, "queued");
+  assert.equal((await f.job(id)).waiting_since_ms, null);
+  await f.fault("moss", "absent");
+  const since = instant("09:15"),
+    deadline = since + snackWaitMs;
+  await f.tick(since);
+  await f.tick(deadline - 1, true);
+  const waiting = await f.order(id);
+  assert.equal(waiting.execution, "waiting_pet");
+  assert.equal(waiting.waiting_since_ms, since);
+  assert.equal(Number((await f.job(id)).due_ms), deadline);
+  await f.fault("moss", "none");
+  await f.tick(deadline);
+  await f.tick(deadline + 2000, true);
+  const served = await f.order(id);
+  assert.equal(served.state, "served");
+  assert.equal(served.deferred_until_ms ?? null, null);
+  assert.equal((await f.job(id)).waiting_since_ms, null);
+  assert.deepEqual(
+    f.dispatches.map((r) => r.at),
+    [deadline],
+  );
+  assert.ok(served.receipt_id);
+});
+
+test("same-day transfer reuses the paid job; explicit refund, cancellation and a second absence never dispense", async (t) => {
+  const f = await fixture(t, "09:00");
+  const moved = await f.book(snack("moss")),
+    refund = await f.book(snack("moss"), "refund"),
+    cancelled = await f.book(snack("moss"));
+  const after = await f.book(snack("clover")),
+    twice = await f.book(snack("pip"));
+  for (const p of ["moss", "clover", "pip"]) await f.fault(p, "absent");
+  const start = instant("09:00"),
+    due = instant("18:00");
+  await f.tick(start);
+  const before = await f.job(moved);
+  assert.equal(before.state, "waiting_pet");
+  await f.api("cancel", cancelled, {});
+  await f.tick(start + snackWaitMs, true);
+  await f.tick(start + snackWaitMs + 3000);
+  const deferred = await f.order(moved);
+  assert.equal(deferred.execution, "deferred");
+  assert.equal(deferred.deferred_until_ms, due);
+  assert.equal(deferred.state, "paid");
+  assert.equal(deferred.slot, snack("moss"));
+  assert.equal((await f.job(moved)).id, before.id);
+  assert.equal((await f.job(moved)).deferred_meal, "moss-" + date() + "-meal");
+  assert.equal(
+    (
+      await f.query(
+        "select id from notices where ref=$1 and kind='order.deferred'",
+        moved,
+      )
+    ).length,
+    1,
+  );
+  await f.refunded(refund);
+  await f.refunded(cancelled);
+  assert.equal((await f.order(after)).execution, "deferred");
+  await f.api("cancel", after, {});
+  await f.api("cancel", after, {});
+  await f.fault("moss", "none");
+  await f.fault("clover", "none");
+  await f.tick(due - 1);
+  assert.equal(f.dispatches.length, 0);
+  await f.tick(due);
+  await f.tick(due + 2000);
+  await f.tick(due + snackWaitMs, true);
+  await f.tick(due + snackWaitMs + 3000);
+  await f.refunded(after);
+  await f.refunded(twice);
+  assert.equal((await f.order(moved)).state, "served");
+  assert.deepEqual(
+    f.dispatches.filter((r) => r.kind === "snack").map((r) => r.job),
+    [before.id],
+  );
+  assert.equal(
+    f.dispatches.filter((r) => r.pet === "moss" && r.kind === "meal").length,
+    1,
+  );
+  assert.equal(
+    (
+      await f.query(
+        "select 1 from ledger where job=$1 and kind='served'",
+        before.id,
+      )
+    ).length,
+    1,
+  );
+  assert.equal(
+    (await f.query("select 1 from receipts where job=$1", before.id)).length,
+    1,
+  );
+  assert.equal(
+    (
+      await f.query(
+        "select 1 from jobs j join slots s on s.id=j.slot where s.kind='snack' and j.state='manual'",
+      )
+    ).length,
+    0,
+  );
+});
+
+test("one free place shared by two snack types admits just one deferred order and preserves its sale snapshot", async (t) => {
+  const f = await fixture(t, "20:00");
+  const { source, target, other, anchor } = await f.planned("moss");
+  const a = await f.book(source),
+    b = await f.book(source);
+  const start = instant("20:00");
+  await f.fault("moss", "absent");
+  await f.tick(start);
+  // The destination sells at a different price by the time the order moves.
+  await f.query(
+    "update slots set amount_minor=285,product_name='New label' where id=$1",
+    target,
+  );
+  await f.tick(start + 29 * minute);
+  for (const slot_id of [other, other])
+    await f.api("createOrder", "", { slot_id });
+  const old = await f.job(a);
+  await f.tick(start + snackWaitMs);
+  const settled = await Promise.all([f.order(a), f.order(b)]);
+  const paid = settled.find((o) => o.state === "paid"),
+    refunded = settled.find((o) => o.state === "refunded");
+  assert.ok(paid && refunded);
+  await f.refunded(refunded.id);
+  assert.equal(paid.execution, "deferred");
+  assert.equal(paid.service_day, date(1));
+  assert.equal(paid.slot, target);
+  assert.equal(paid.grams, 7);
+  assert.equal(paid.product_name, "moss-bite");
+  assert.equal(paid.amount_minor, 180);
+  assert.equal(paid.deferred_until_ms, instant("08:00", 1));
+  const stored = await f.job(paid.id);
+  assert.equal(stored.deferred_meal, anchor);
+  assert.equal(stored.slot, target);
+  assert.equal(
+    (await f.row("select requested_slot from orders where id=$1", paid.id))
+      .requested_slot,
+    source,
+  );
+  assert.equal(
+    (await f.query("select id from orders where slot=$1", anchor)).length,
+    0,
+  );
+  assert.equal(
+    (await f.api("createOrder", "", { slot_id: target }, 409)).error.code,
+    "MEAL_SLOT_FULL",
+  );
+  // A replay of the stale work list is consumed, never rebooked or dispatched.
+  await f.db.tx(async (sql) => {
+    const [p] = await sql("select * from pets where id='moss'"),
+      [s] = await sql("select * from slots where id=$1", [source]);
+    assert.equal(
+      await handleSnackWait(
+        sql,
+        start + snackWaitMs,
+        old,
+        p,
+        s,
+        [],
+        "WAITING_PET",
+      ),
+      true,
+    );
+  });
+  await f.fault("moss", "none");
+  await f.tick(instant("08:00", 1), true);
+  await f.tick(instant("08:00", 1) + 3000);
+  assert.equal((await f.order(paid.id)).state, "served");
+  assert.deepEqual(
+    f.dispatches
+      .filter((r) => r.kind === "snack")
+      .map((r) => [r.job, r.slot, r.grams]),
+    [[stored.id, target, 7]],
+  );
+  assert.deepEqual(
+    await f.query("select grams from hopper_dispenses where job=$1", stored.id),
+    [{ grams: 7 }],
+  );
+  assert.equal(
+    (await f.query("select * from job_orders where order_id=$1", paid.id))
+      .length,
+    1,
+  );
+  assert.equal(
+    (
+      await f.query(
+        "select * from audit where action='snack.deferred' and target=$1",
+        stored.id,
+      )
+    ).length,
+    1,
+  );
+});
+
+test("no code, mismatched portions and unavailable anchors refund without any new feed or manual task", async (t) => {
+  const f = await fixture(t, "20:00");
+  const moss = await f.planned("moss"),
+    clover = await f.planned("clover");
+  const ids = [
+    await f.book(moss.source),
+    await f.book(clover.source),
+    await f.book(snack("pip")),
+  ];
+  await f.query("update slots set grams=8 where id=$1", moss.target);
+  await f.query(
+    "update feed_grants set allowed=false where product_id=$1",
+    clover.meal,
+  );
+  for (const pet of ["moss", "clover", "pip"]) await f.fault(pet, "absent");
+  await f.tick(instant("20:00"));
+  await f.tick(instant("20:30"));
+  await f.tick(instant("20:31"), true);
+  for (const id of ids) await f.refunded(id);
+  assert.equal(f.dispatches.length, 0);
+  assert.deepEqual(
+    await f.query(
+      "select 1 from jobs where state='manual' or deferred_meal is not null",
+    ),
+    [],
+  );
+});
+
+test("a short wait extending across midnight rechecks the new day before releasing a command", async (t) => {
+  const f = await fixture(t, "23:55");
+  const moss = await f.planned("moss"),
+    clover = await f.planned("clover");
+  const portable = await f.book(moss.source),
+    unlisted = await f.book(clover.source),
+    legacy = await f.book(snack("pip"), undefined, uuid(), true);
+  for (const pet of ["moss", "clover", "pip"]) await f.fault(pet, "absent");
+  await f.tick(instant("23:55"));
+  await f.query(
+    "update feed_products set listed=false where id=$1",
+    clover.product,
+  );
+  for (const pet of ["moss", "clover", "pip"]) await f.fault(pet, "none");
+  await f.tick(instant("00:02", 1));
+  assert.equal(f.dispatches.length, 0);
+  await f.refunded(legacy);
+  await f.refunded(unlisted);
+  assert.equal((await f.order(portable)).slot, moss.target);
+  await f.tick(instant("00:02", 1) + 2000);
+  assert.equal((await f.order(portable)).state, "served");
+  assert.deepEqual(
+    f.dispatches.map((r) => r.slot),
+    [moss.target],
+  );
+});
+
+test("a revoked anchor or stale deferred task cannot fall through to device retry or keeper fallback", async (t) => {
+  const f = await fixture(t, "20:00");
+  const moss = await f.planned("moss"),
+    clover = await f.planned("clover");
+  const revoke = await f.book(moss.source),
+    stale = await f.book(clover.source);
+  for (const pet of ["moss", "clover"]) await f.fault(pet, "absent");
+  await f.tick(instant("20:00"));
+  await f.tick(instant("20:30"));
+  assert.equal((await f.order(revoke)).execution, "deferred");
+  assert.equal((await f.order(stale)).execution, "deferred");
+  await f.query(
+    "update feed_grants set allowed=false where product_id=$1",
+    moss.meal,
+  );
+  await f.query("update pets set fault='none'");
+  await f.query(
+    "insert into hoppers(pet,remaining_g) values('moss',0),('clover',0) on conflict (pet) do update set remaining_g=0",
+  );
+  await f.tick(instant("08:31", 1), true);
+  for (const id of [revoke, stale]) await f.refunded(id);
+  assert.deepEqual(
+    await f.query(
+      "select 1 from jobs j join slots s on s.id=j.slot where s.kind='snack' and j.state='manual'",
+    ),
+    [],
+  );
+});
+
+test("cross-day deferral respects the sponsored pool and skips quiet-hour meals without replacing food", async (t) => {
+  const f = await fixture(t, "20:00");
+  const moss = await f.planned("moss");
+  const { device_token } = await f.api("welcomeDevice", "", {
+    installation: nonce(),
+  });
+  const offer = await f.api("welcomeOffer", "moss", { device_token });
+  assert.equal(offer.state, "available");
+  assert.equal(offer.slot_id, moss.source);
+  const welcome = await f.api("createOrder", "", {
+    slot_id: offer.slot_id,
+    sponsored: true,
+    welcome: {
+      device_token,
+      challenge_id: offer.challenge_id,
+      answer: offer.left + offer.right,
+    },
+  });
+  assert.equal(welcome.state, "paid");
+  assert.equal(welcome.amount_minor, 0);
+  const paid = await f.book(moss.source);
+  await f.query(
+    `update pets set fault='absent',policy=policy||'{"quiet_start":7,"quiet_end":9}'::jsonb where id='moss'`,
+  );
+  await f.tick(instant("20:00"));
+  await f.query(
+    `insert into users(id,nickname,created_ms) select 'award-'||n,'Test',0 from generate_series(1,$1::int)n`,
+    sponsorLimit,
+  );
+  await f.query(
+    `insert into chest_rewards(id,owner_id,day,source,kind,value,hearts)
+  select id,id,$1,'chest','snack','one',0 from users where id like 'award-%'`,
+    date(1),
+  );
+  await f.tick(instant("20:30"));
+  assert.equal((await f.order(welcome.id)).state, "refunded");
+  assert.equal((await f.job(welcome.id)).state, "refunded");
+  assert.equal(
+    (
+      await f.query(
+        "select 1 from finance_entries where order_id=$1",
+        welcome.id,
+      )
+    ).length,
+    0,
+  );
+  assert.equal(
+    (
+      await f.query(
+        "select 1 from welcome_claims where order_id=$1",
+        welcome.id,
+      )
+    ).length,
+    1,
+  );
+  assert.equal(
+    (await f.api("welcomeOffer", "moss", { device_token })).state,
+    "used",
+  );
+  const shifted = await f.order(paid);
+  assert.equal(shifted.execution, "deferred");
+  assert.equal(shifted.slot, moss.target);
+  assert.equal(shifted.deferred_until_ms, instant("12:30", 1));
+  assert.equal(f.dispatches.length, 0);
+});
+
+test("an orphaned snack or stale cancelled job is never a platform meal, even when the feeder is available", async (t) => {
+  const f = await fixture(t, "11:00");
+  const id = await f.book(snack("moss"));
+  const cancelled = await f.job(id);
+  await f.api("cancel", id, {});
+  // Simulate recovery of an out-of-date work item after its order was
+  // refunded, plus one malformed scheduler row with no order link at all.
+  await f.query("update jobs set state='scheduled' where id=$1", cancelled.id);
+  await f.query(
+    `insert into jobs(id,pet,slot,state,due_ms,created_ms) values('orphan','pip',$1,'scheduled',$2,$2)`,
+    snack("pip"),
+    instant("11:00"),
+  );
+  await f.tick(instant("11:00"));
+  await f.tick(instant("11:01"), true);
+  await f.refunded(id);
+  assert.equal(f.dispatches.length, 0);
+  assert.deepEqual(
+    await f.query("select state,cause from jobs where id='orphan'"),
+    [{ state: "refunded", cause: "snack-order-mismatch" }],
+  );
+  assert.deepEqual(await f.query("select job from hopper_dispenses"), []);
+  assert.deepEqual(await f.query("select job from receipts"), []);
+  assert.deepEqual(
+    await f.query("select id from jobs where state='manual'"),
+    [],
+  );
+  assert.equal(
+    (await f.query("select 1 from notices where ref=$1 and kind='refund'", id))
+      .length,
+    1,
+  );
+});

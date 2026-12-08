@@ -1,0 +1,119 @@
+.archive {
+  margin: clamp(20px, 4vw, 54px) auto;
+  max-width: 730px;
+  border-radius: 24px;
+  overflow: hidden;
+  padding: 0;
+  box-shadow: 0 5px 0 #e4e9dd;
+}
+.heading {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 26px;
+  background: #eef1e7;
+  color: #3f5848;
+  font-size: 14px;
+  font-weight: 650;
+}
+.heading span:last-child {
+  font-size: 11px;
+  letter-spacing: 0.14em;
+}
+.archive figure {
+  position: relative;
+  margin: 0;
+  background: #eff1e7;
+}
+.archive img {
+  display: block;
+  border-radius: 0;
+  max-height: 360px;
+  object-fit: contain;
+}
+.archive figcaption {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  padding: 5px 10px;
+  background: #1f322abf;
+  border-radius: 8px;
+  color: #fff;
+  font-size: 12px;
+}
+.content {
+  padding: clamp(20px, 4vw, 36px);
+  overflow-wrap: anywhere;
+}
+.content h1 {
+  font-size: clamp(26px, 4vw, 40px);
+  line-height: 1.25;
+  margin: 0;
+}
+.status {
+  margin: 8px 0 22px;
+}
+.message {
+  padding: 22px 24px;
+  background: #f7f8f2;
+  border-radius: 16px;
+  margin: 18px 0 26px;
+}
+.message h2 {
+  margin: 0 0 10px;
+  font-size: 15px;
+  letter-spacing: 0.04em;
+}
+.message p {
+  white-space: pre-wrap;
+  margin: 0;
+  color: #29372e;
+  line-height: 1.9;
+}
+.dates {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 18px;
+  margin: 0 0 16px;
+  padding-top: 18px;
+  border-top: 1px solid #d9dfd2;
+}
+.dates dt,
+.content small {
+  color: #59695a;
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+.dates dd {
+  font-weight: 650;
+  margin: 6px 0 0;
+}
+.back {
+  display: table;
+  margin-top: 28px;
+  color: #3d6046;
+  font-weight: 650;
+}
+@media (max-width: 480px) {
+  .heading {
+    padding: 14px 18px;
+  }
+  .heading span:last-child {
+    font-size: 10px;
+  }
+  .dates {
+    display: grid;
+  }
+  .dates div {
+    display: flex;
+    align-items: baseline;
+    gap: 24px;
+  }
+  .dates dd {
+    margin: 0;
+  }
+}

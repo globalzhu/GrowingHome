@@ -1,0 +1,1118 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#3F6B4F">
+  <title>GrowingHome 演示</title>
+    <link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+CiAgPHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTQiIGZpbGw9IiMzRjZCNEYiLz4KICA8cGF0aCBkPSJNMTIgMzQgTDMyIDE2IEw1MiAzNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjRjRFRkU2IiBzdHJva2Utd2lkdGg9IjQiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPgogIDxwYXRoIGQ9Ik0yNCAzNCBsOC01IDggNXY5bC04IDUtOC01eiIgZmlsbD0iIzJFOEM4QyIgc3Ryb2tlPSIjRjRFRkU2IiBzdHJva2Utd2lkdGg9IjIuNSIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPgogIDxwYXRoIGQ9Ik0zMiA0OCB2NiIgc3Ryb2tlPSIjRjRFRkU2IiBzdHJva2Utd2lkdGg9IjMiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgogIDxwYXRoIGQ9Ik0zMiA1NCBjNC0xIDctNCA3LTggYy00IDAtNyAzLTcgOHoiIGZpbGw9IiNFOEEzM0QiLz4KPC9zdmc+Cg==" type="image/svg+xml">
+  <style>
+:root {
+  --moss: #3F6B4F; --moss-2: #557f63; --lake: #2E8C8C; --amber: #E8A33D;
+  --sand: #F4EFE6; --card: #FFFDF8; --ink: #1E2A2B; --muted: #6b7470; --line: #e6dfd2;
+  --ok: #3E9B5F; --warn: #E8A33D; --crit: #C8553D;
+  --radius: 16px;
+  font-family: "PingFang SC", "Source Han Sans SC", "Noto Sans SC", system-ui, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme=light]) { --sand: #1E2A2B; --card: #26363a; --ink: #eef1ec; --muted: #a7b2ad; --line: #34474b; }
+}
+:root[data-theme=dark] { --sand: #1E2A2B; --card: #26363a; --ink: #eef1ec; --muted: #a7b2ad; --line: #34474b; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--sand); color: var(--ink); padding-bottom: 76px; }
+h3 { margin: 0 0 8px; font-size: 15px; }
+p { margin: 6px 0; line-height: 1.55; }
+.muted { color: var(--muted); font-size: 13px; }
+.top { position: sticky; top: 0; z-index: 5; display: flex; justify-content: space-between; align-items: center;
+  padding: calc(12px + env(safe-area-inset-top)) 16px 12px; background: var(--sand); border-bottom: 1px solid var(--line); }
+.brand { display: flex; gap: 8px; align-items: center; font-weight: 700; color: var(--moss); }
+.top-right { display: flex; gap: 8px; align-items: center; }
+.icon-btn { border: 0; background: transparent; font-size: 20px; color: var(--ink); cursor: pointer; }
+main { max-width: 720px; margin: 0 auto; padding: 12px; }
+.tab { display: none; } .tab.active { display: block; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; margin-bottom: 12px; }
+.card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.hero { display: flex; justify-content: space-between; gap: 12px; align-items: center;
+  background: linear-gradient(135deg, var(--moss), var(--lake)); color: #fff; border: 0; }
+.hero .muted { color: #e3efe8; }
+.hero-title { font-size: 22px; font-weight: 700; margin: 4px 0; }
+.hero-thumb { width: 112px; height: 84px; object-fit: cover; border-radius: 12px; background: #0002; }
+.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
+.tile { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; border-top: 4px solid var(--moss); }
+.tile.water { border-top-color: var(--lake); } .tile.warm { border-top-color: var(--amber); }
+.tile .label { font-size: 13px; color: var(--muted); }
+.tile .value { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 2px; }
+.tile .sub { font-size: 12px; color: var(--muted); }
+.chip { font-size: 12px; padding: 3px 9px; border-radius: 999px; background: #3F6B4F22; color: var(--moss); white-space: nowrap; }
+.chip.warn { background: #E8A33D33; color: #9a6513; } .chip.crit { background: #C8553D26; color: var(--crit); }
+.chip.ok { background: #3E9B5F22; color: var(--ok); }
+.alert { border-radius: 12px; padding: 10px 12px; margin-bottom: 8px; font-size: 14px; border-left: 4px solid var(--warn); background: #E8A33D1f; }
+.alert.critical { border-left-color: var(--crit); background: #C8553D1f; }
+.alert.info { border-left-color: var(--lake); background: #2E8C8C14; }
+.chart { width: 100%; height: 140px; }
+.legend { font-size: 12px; color: var(--muted); display: flex; gap: 10px; align-items: center; }
+.dot { width: 10px; height: 3px; display: inline-block; border-radius: 2px; }
+.dot.water { background: var(--lake); } .dot.warm { background: var(--amber); }
+.timeline { list-style: none; padding: 0; margin: 4px 0 0; }
+.timeline li { display: flex; gap: 10px; padding: 7px 0; border-bottom: 1px dashed var(--line); font-size: 14px; }
+.timeline li.past { color: var(--muted); }
+.timeline .t { width: 48px; font-variant-numeric: tabular-nums; font-weight: 600; }
+.list { list-style: none; margin: 0; padding: 0; }
+.list li { padding: 9px 0; border-bottom: 1px solid var(--line); font-size: 14px; display: flex; gap: 10px; justify-content: space-between; align-items: center; }
+.list li:last-child { border-bottom: 0; }
+.devices .name { font-weight: 600; } .devices .why { font-size: 12px; color: var(--muted); }
+.devices .ctrl { display: flex; gap: 6px; }
+.state { width: 10px; height: 10px; border-radius: 50%; background: #bbb; display: inline-block; margin-right: 6px; }
+.state.on { background: var(--ok); }
+.btn { border: 0; background: var(--moss); color: #fff; padding: 9px 14px; border-radius: 10px; font-size: 14px; cursor: pointer; }
+.btn.ghost { background: transparent; color: var(--moss); border: 1px solid var(--moss); }
+.btn.small { padding: 5px 10px; font-size: 12px; }
+.btn:disabled { opacity: .5; }
+.row { display: flex; gap: 8px; margin-top: 8px; } .row.wrap { flex-wrap: wrap; gap: 16px; }
+.live img, .live iframe { width: 100%; aspect-ratio: 4/3; border-radius: 12px; border: 0; background: #000; display: block; }
+.live-bar { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; }
+.chat-log { max-height: 320px; overflow: auto; display: flex; flex-direction: column; gap: 8px; margin-bottom: 8px; }
+.msg { padding: 9px 12px; border-radius: 12px; max-width: 88%; font-size: 14px; line-height: 1.5; white-space: pre-wrap; }
+.msg.me { align-self: flex-end; background: var(--moss); color: #fff; }
+.msg.ai { align-self: flex-start; background: #2E8C8C1a; }
+.action { border: 1px dashed var(--lake); border-radius: 10px; padding: 8px; margin-top: 6px; font-size: 13px; }
+.chat-form { display: flex; gap: 8px; }
+input, select, textarea { width: 100%; padding: 9px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--ink); font-size: 14px; }
+.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.adj { font-size: 13px; color: #9a6513; background: #E8A33D1a; border-radius: 8px; padding: 6px 8px; margin: 4px 0; }
+.tabs { position: fixed; bottom: 0; left: 0; right: 0; display: flex; background: var(--card); border-top: 1px solid var(--line);
+  padding-bottom: env(safe-area-inset-bottom); z-index: 6; }
+.tabs button { flex: 1; border: 0; background: transparent; padding: 8px 0 10px; color: var(--muted); font-size: 12px; display: flex; flex-direction: column; align-items: center; gap: 2px; cursor: pointer; }
+.tabs button span { font-size: 18px; }
+.tabs button.active { color: var(--moss); font-weight: 700; }
+dialog { border: 0; border-radius: var(--radius); padding: 0; width: min(92vw, 420px); background: var(--card); color: var(--ink); }
+.settings { padding: 18px; display: flex; flex-direction: column; gap: 10px; }
+.settings label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+.toast { position: fixed; bottom: 84px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--sand);
+  padding: 10px 16px; border-radius: 999px; font-size: 14px; z-index: 9; }
+.thumb { width: 64px; height: 48px; object-fit: cover; border-radius: 8px; }
+.devices .ctrl { flex-shrink: 0; }
+.devices .ctrl[hidden] { display: none; }
+.devices .why { overflow-wrap: anywhere; }
+.state.unknown { background: var(--warn); }
+#tuyaDialog { width: min(94vw, 510px); max-height: 90dvh; }
+#tuyaDialog::backdrop { background: #142b2b70; }
+#tuyaFields { display: grid; gap: 12px; padding: 0; border: none; min-width: 0; margin: 0; }
+#tuyaDialog .row { margin: 0; }
+#tuyaScan { flex-shrink: 0; }
+#tuyaDialog input, #tuyaDialog select { min-width: 0; font-size: 16px; }
+.tuya-pair { display: grid; gap: 10px; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+.tuya-channel { border-top: 1px solid var(--line); padding: 8px 0; }
+.tuya-channel > label { flex-direction: row; align-items: center; justify-content: space-between; color: var(--ink); }
+.tuya-channel > label select { width: 55%; }
+.tuya-channel summary { color: var(--lake); font-size: 13px; cursor: pointer; padding: 6px 0; }
+.tuya-channel details label { margin-bottom: 6px; }
+#tuyaMessage { font-size: 14px; overflow-wrap: anywhere; }
+#tuyaMessage.error { color: var(--crit); }
+#tuyaPoints { max-height: 112px; overflow-y: auto; line-height: 1.65; }
+
+.demo-bar { position: sticky; top: 53px; z-index: 4; display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between;
+  align-items: center; padding: 8px 16px; background: #FCF1D8; color: var(--ink); font-size: 12px; border-bottom: 1px solid var(--line); }
+.demo-speed { display: flex; gap: 4px; }
+.demo-speed button { border: 1px solid var(--moss); background: transparent; color: var(--moss); border-radius: 8px; padding: 4px 10px;
+  font-size: 12px; min-height: 32px; cursor: pointer; }
+.demo-speed button.on { background: var(--moss); color: #fff; }
+
+</style>
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+CiAgPHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTQiIGZpbGw9IiMzRjZCNEYiLz4KICA8cGF0aCBkPSJNMTIgMzQgTDMyIDE2IEw1MiAzNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjRjRFRkU2IiBzdHJva2Utd2lkdGg9IjQiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPgogIDxwYXRoIGQ9Ik0yNCAzNCBsOC01IDggNXY5bC04IDUtOC01eiIgZmlsbD0iIzJFOEM4QyIgc3Ryb2tlPSIjRjRFRkU2IiBzdHJva2Utd2lkdGg9IjIuNSIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPgogIDxwYXRoIGQ9Ik0zMiA0OCB2NiIgc3Ryb2tlPSIjRjRFRkU2IiBzdHJva2Utd2lkdGg9IjMiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgogIDxwYXRoIGQ9Ik0zMiA1NCBjNC0xIDctNCA3LTggYy00IDAtNyAzLTcgOHoiIGZpbGw9IiNFOEEzM0QiLz4KPC9zdmc+Cg==" alt="" width="28" height="28"><span>GrowingHome</span></div>
+    <div class="top-right">
+      <span id="modeChip" class="chip">—</span>
+      <button id="settingsBtn" class="icon-btn" aria-label="设置">⚙︎</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- 总览 -->
+    <section id="tab-home" class="tab active">
+      <div class="hero card">
+        <div>
+          <div class="muted" id="speciesLine">—</div>
+          <div class="hero-title" id="whereLine">龟龟在哪？</div>
+          <div class="muted" id="baskLine">今日晒背 — 分钟</div>
+        </div>
+        <img id="heroThumb" class="hero-thumb" alt="缸内画面">
+      </div>
+      <div id="alerts"></div>
+      <div class="tiles">
+        <div class="tile water"><div class="label">水温</div><div class="value" id="tWater">—</div><div class="sub" id="tWaterSub"></div></div>
+        <div class="tile warm"><div class="label">晒点</div><div class="value" id="tBask">—</div><div class="sub" id="tBaskSub"></div></div>
+        <div class="tile water"><div class="label">水质 TDS</div><div class="value" id="tTds">—</div><div class="sub" id="tTdsSub"></div></div>
+        <div class="tile"><div class="label">水位</div><div class="value" id="tLevel">—</div><div class="sub" id="tAir"></div></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>水温 · 晒点（24 小时）</h3><span class="muted" id="chartNote"></span></div>
+        <svg id="chart" viewBox="0 0 340 140" class="chart" role="img" aria-label="24 小时水温与晒点温度曲线"></svg>
+        <div class="legend"><span class="dot water"></span>水温 <span class="dot warm"></span>晒点</div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>今日计划</h3><span id="planChip" class="chip"></span></div>
+        <ol id="timeline" class="timeline"></ol>
+        <div id="todo"></div>
+      </div>
+    </section>
+
+    <!-- 直播 -->
+    <section id="tab-live" class="tab">
+      <div class="card live">
+        <iframe id="liveFrame" title="直播" hidden allow="autoplay"></iframe>
+        <img id="liveImg" alt="缸内画面">
+        <div class="live-bar"><span id="liveTime" class="muted"></span>
+          <button class="btn ghost" id="refreshImg">刷新画面</button></div>
+      </div>
+      <div class="card">
+        <h3>手动喂食</h3>
+        <p class="muted">仍受每日次数、份量和间隔的安全上限约束。</p>
+        <div class="row"><button class="btn" data-feed="1">喂 1 份</button><button class="btn ghost" data-feed="2">喂 2 份</button></div>
+        <div id="feedMsg" class="muted"></div>
+      </div>
+    </section>
+
+    <!-- 管家 -->
+    <section id="tab-keeper" class="tab">
+      <div class="card">
+        <div class="card-head"><h3>龟管家 · 今日计划</h3><span id="planStatus" class="chip"></span></div>
+        <p id="planSummary"></p>
+        <div id="planAdj"></div>
+        <div class="row">
+          <button class="btn" id="approveBtn" hidden>批准这份计划</button>
+          <button class="btn ghost" id="regenBtn">重新生成</button>
+        </div>
+      </div>
+      <div class="card chat">
+        <h3>问问龟管家</h3>
+        <div id="chatLog" class="chat-log"></div>
+        <form id="chatForm" class="chat-form">
+          <input id="chatInput" placeholder="例如：今天为什么减了一份饲料？" autocomplete="off">
+          <button class="btn">发送</button>
+        </form>
+      </div>
+      <div class="card"><h3>最近计划</h3><ul id="planHistory" class="list"></ul></div>
+    </section>
+
+    <!-- 龟龟 -->
+    <section id="tab-turtle" class="tab">
+      <div id="turtleCards"></div>
+      <div class="card">
+        <h3>记录体重 / 背甲</h3>
+        <form id="measureForm" class="form-grid">
+          <select id="mTurtle"></select>
+          <input id="mWeight" type="number" step="0.1" placeholder="体重 g">
+          <input id="mShell" type="number" step="0.5" placeholder="背甲 mm">
+          <button class="btn">保存</button>
+        </form>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>健康巡检</h3><button class="btn ghost small" id="healthBtn">立即巡检</button></div>
+        <ul id="healthList" class="list"></ul>
+      </div>
+      <div class="card"><h3>喂食记录（14 天）</h3><ul id="feedList" class="list"></ul></div>
+    </section>
+
+    <!-- 设备 -->
+    <section id="tab-devices" class="tab">
+      <div class="card">
+        <div class="card-head"><h3>设备</h3><button class="btn small ghost" id="tuyaOpen" hidden>涂鸦接入</button></div>
+        <p class="muted" id="tuyaHint" hidden></p>
+        <ul id="deviceList" class="list devices"></ul>
+        <p class="muted" id="feederStatus"></p>
+      </div>
+      <div class="card">
+        <h3>换水</h3>
+        <p class="muted">换完水点一下，系统记下 TDS 基线，用来判断下次什么时候该换。</p>
+        <button class="btn ghost" id="waterChanged">我刚换完水</button>
+      </div>
+      <div class="card" id="simCard" hidden>
+        <h3>模拟故障演练</h3>
+        <p class="muted">只在模拟模式可用，用来检查安全规则和推送。</p>
+        <div class="row wrap">
+          <label><input type="checkbox" data-fault="leak"> 漏水</label>
+          <label><input type="checkbox" data-fault="level_low"> 低水位</label>
+          <label><input type="checkbox" data-fault="probe_fault"> 探头故障</label>
+        </div>
+      </div>
+      <div class="card"><h3>事件与告警</h3><ul id="eventList" class="list"></ul></div>
+    </section>
+  </main>
+
+  <nav class="tabs">
+    <button data-tab="home" class="active"><span>◉</span>总览</button>
+    <button data-tab="live"><span>▶</span>直播</button>
+    <button data-tab="keeper"><span>✦</span>管家</button>
+    <button data-tab="turtle"><span>⬢</span>龟龟</button>
+    <button data-tab="devices"><span>⏻</span>设备</button>
+  </nav>
+
+  <dialog id="settings">
+    <form method="dialog" class="settings">
+      <h3>设置</h3>
+      <label>物种<select id="sSpecies"></select></label>
+      <label>计划审批
+        <select id="sApproval">
+          <option value="auto">全部自动执行</option>
+          <option value="confirm_big">变化大时等我确认（推荐）</option>
+          <option value="manual">每份都要我确认</option>
+        </select>
+      </label>
+      <label>给龟管家的备注<textarea id="sNotes" rows="3" placeholder="例如：这只龟有点怕人，喂食别太频繁"></textarea></label>
+      <div class="row"><button class="btn" id="sSave" value="save">保存</button><button class="btn ghost" value="cancel">取消</button></div>
+    </form>
+  </dialog>
+  <dialog id="tuyaDialog" aria-labelledby="tuyaTitle">
+    <form id="tuyaForm" class="settings" autocomplete="off">
+      <div class="card-head"><h3 id="tuyaTitle">涂鸦局域网接入</h3><button class="btn ghost small" type="button" id="tuyaClose">关闭</button></div>
+      <p class="muted">首次配网并取得本地密钥后，在这里分配用途。接入时先拔下负载、清空料仓，关闭重复定时。</p>
+      <fieldset id="tuyaFields">
+        <label>已接入设备<select id="tuyaSaved"><option value="">添加新设备</option></select></label>
+        <div class="row"><button id="tuyaScan" type="button" class="btn ghost small">搜索局域网</button>
+          <select id="tuyaResults" aria-label="搜索结果" hidden></select></div>
+        <label>设备 ID<input id="tuyaId" spellcheck="false" required placeholder="Device ID"></label>
+        <div class="tuya-pair">
+          <label>局域网 IP<input id="tuyaIp" required placeholder="192.168.1.60"></label>
+          <label>协议版本<select id="tuyaVersion"><option>3.3</option><option>3.4</option><option>3.5</option><option>3.2</option><option>3.1</option></select></label>
+        </div>
+        <label>本地密钥<input type="password" id="tuyaKey" autocomplete="new-password" placeholder="16 字节 Local Key"></label>
+        <button type="button" id="tuyaProbe" class="btn ghost">读取数据点</button>
+        <div id="tuyaPoints" class="muted"></div>
+        <label>设备类型<select id="tuyaKind"><option value="strip">插排或单口插座</option><option value="feeder">喂食器</option></select></label>
+        <div id="tuyaMap"></div>
+        <div id="tuyaFeed" hidden>
+          <div class="tuya-pair">
+            <label>投喂 DP<input id="tuyaFeedDp" type="number" min="1" max="255"></label>
+            <label>指令类型<select id="tuyaMode"><option value="trigger">布尔触发</option><option value="units">整数份数</option></select></label>
+          </div>
+          <p class="muted">有些投喂指令只写不读。请按产品定义填写，保存后先空仓验证。</p>
+        </div>
+        <div class="row"><button class="btn" id="tuyaSave" disabled>保存并接管</button><button class="btn ghost" id="tuyaRemove" type="button" hidden>解除绑定</button></div>
+      </fieldset>
+      <div id="tuyaMessage" role="status" aria-live="polite"></div>
+    </form>
+  </dialog>
+  <div id="toast" class="toast" hidden></div>
+  <script>
+/* 设备密钥只在本次表单输入时发送到 Hub。已绑定设备用 ID 取回映射，不回传密钥。 */
+function setupTuya({ api, refresh, toast }) {
+  const el = id => document.getElementById("tuya" + id);
+  const roles = { heater: "加热棒", basking_lamp: "晒背灯", uvb_lamp: "UVB 灯", filter: "过滤器", fan: "排风扇" };
+  let devices = [], found = [], reserved = [], editing = null;
+  const post = (action, body) => api("/api/tuya/" + action, { method: "POST", body });
+  const connection = () => ({
+    device_id: el("Id").value.trim(), ip: el("Ip").value.trim(),
+    version: el("Version").value, local_key: el("Key").value
+  });
+
+  function message(text, error = false) {
+    el("Message").textContent = text;
+    el("Message").classList.toggle("error", error);
+  }
+  async function run(text, callback) {
+    if (el("Fields").disabled) return;
+    el("Fields").disabled = true;
+    message(text);
+    try {
+      await callback();
+    } catch (e) {
+      message(e.message, true);
+      el("Message").scrollIntoView({ block: "nearest" });
+    } finally {
+      el("Fields").disabled = false;
+    }
+  }
+  function channels() {
+    if (el("Kind").value === "feeder") {
+      return [{ role: "feeder", dp: Number(el("FeedDp").value), value_mode: el("Mode").value }];
+    }
+    const rows = [];
+    for (const node of el("Map").children) {
+      const row = { role: node.dataset.role };
+      for (const input of node.querySelectorAll("[name]")) {
+        if (input.value) row[input.name] = input.name === "power_scope" ? input.value : Number(input.value);
+      }
+      if (row.dp) rows.push(row);
+    }
+    return rows;
+  }
+
+  function drawMap(rows, points = {}) {
+    el("Map").replaceChildren();
+    for (const [role, label] of Object.entries(roles)) {
+      const group = document.createElement("div");
+      group.className = "tuya-channel";
+      group.dataset.role = role;
+      const row = rows.find(c => c.role === role) || {};
+      group.innerHTML = '<label>' + label + '<select name="dp"></select></label>' +
+        '<details><summary>选填计量数据</summary>' +
+        '<label>计量范围<select name="power_scope"><option value="total">整排合计（只填一次）</option>' +
+        '<option value="channel">此插孔独立计量</option></select></label>' +
+        ['power', 'energy'].map((name, i) => '<div class="tuya-pair"><label>' + (i ? '累计电量' : '实时功率') +
+          ' DP<input type="number" min="1" max="255" name="' + name + '_dp"></label><label>倍率 → ' +
+          (i ? 'kWh' : 'W') + '<input type="number" min="0.00000001" step="any" name="' + name + '_scale" placeholder="1"></label></div>').join("") +
+        '</details>';
+      const select = group.querySelector("select");
+      select.add(new Option(reserved.includes(role) ? "YAML 已占用" : "不接管", ""));
+      select.disabled = reserved.includes(role);
+      for (const [id, value] of Object.entries(points)) {
+        if (typeof value === "boolean") select.add(new Option("DP " + id + (value ? " · 开" : " · 关"), id));
+      }
+      if (row.dp && typeof points[row.dp] !== "boolean") select.add(new Option("DP " + row.dp + " · 待核实", row.dp));
+      for (const input of group.querySelectorAll("[name]")) {
+        if (row[input.name] != null) input.value = row[input.name];
+      }
+      const details = group.querySelector("details");
+      details.hidden = !select.value;
+      select.onchange = () => { details.hidden = !select.value; };
+      el("Map").append(group);
+    }
+  }
+  function toggleKind() {
+    const feeder = el("Kind").value === "feeder";
+    el("Map").hidden = feeder;
+    el("Feed").hidden = !feeder;
+  }
+  function invalidate() {
+    el("Points").textContent = "读取只查询状态。用排插实体键切换单个空插孔，再读一次找出变化的 DP。";
+    el("Save").disabled = true;
+  }
+  function edit(device = null) {
+    editing = device;
+    el("Id").readOnly = Boolean(device);
+    el("Id").value = device?.device_id || "";
+    el("Ip").value = device?.ip || "";
+    el("Version").value = device?.version || "3.3";
+    el("Key").value = "";
+    el("Key").placeholder = device ? "留空沿用原密钥" : "留空从 Mac 本机向导文件读取";
+    el("Remove").hidden = !device;
+    const rows = device?.channels || [];
+    const feeder = rows.find(c => c.role === "feeder");
+    el("Kind").value = feeder ? "feeder" : "strip";
+    el("FeedDp").value = feeder?.dp || "";
+    el("Mode").value = feeder?.value_mode || "trigger";
+    drawMap(rows);
+    toggleKind();
+    invalidate();
+    message("");
+  }
+  function show(data) {
+    devices = data.devices;
+    reserved = data.reserved;
+    el("Saved").replaceChildren(new Option("添加新设备", ""));
+    for (const device of devices) {
+      const names = device.channels.map(c => roles[c.role] || "喂食器").join("、");
+      el("Saved").add(new Option(device.ip + " · " + names, device.device_id));
+    }
+    el("Results").hidden = true;
+    edit();
+  }
+  el("Open").onclick = async () => {
+    try {
+      show(await api("/api/tuya"));
+      el("Dialog").showModal();
+      el("Dialog").scrollTop = 0;
+    } catch (e) { toast(e.message); }
+  };
+  el("Dialog").onclose = () => { el("Key").value = ""; };
+  el("Close").onclick = () => el("Dialog").close();
+  el("Saved").onchange = () => edit(devices.find(d => d.device_id === el("Saved").value));
+  el("Kind").onchange = toggleKind;
+  for (const name of ["Id", "Ip", "Version", "Key"]) el(name).oninput = invalidate;
+  el("Scan").onclick = () => run("正在监听局域网广播…", async () => {
+    found = (await post("scan", {})).devices;
+    const select = el("Results");
+    select.replaceChildren(new Option("选择搜索结果", ""));
+    found.forEach((d, i) => select.add(new Option(d.ip + " · " + d.device_id, i)));
+    select.hidden = !found.length;
+    message(found.length ? "请选择设备，或手动填写连接参数。" : "未收到设备广播，可手动填写设备 ID、IP 和版本。");
+  });
+  el("Results").onchange = () => {
+    const result = found[el("Results").value];
+    if (!result) return;
+    el("Saved").value = devices.some(d => d.device_id === result.device_id) ? result.device_id : "";
+    el("Saved").onchange();
+    el("Id").value = result.device_id;
+    el("Ip").value = result.ip;
+    el("Version").value = result.version;
+  };
+  el("Probe").onclick = () => run("正在读取设备状态…", async () => {
+    el("Save").disabled = true;
+    const { dps } = await post("probe", connection());
+    el("Points").textContent = Object.entries(dps).map(([k, v]) =>
+      "DP " + k + " · " + (typeof v === "boolean" ? (v ? "开" : "关") : v)).join("　") || "没有可显示的布尔或数值数据点";
+    if (el("Kind").value === "strip") drawMap(channels(), dps);
+    el("Save").disabled = false;
+    message("读取成功。仅选择已经核实的插孔，避开总开关和 USB。");
+  });
+  el("Form").onsubmit = e => {
+    e.preventDefault();
+    if (el("Save").disabled) return;
+    const rows = channels();
+    if (!rows.length) return message("请先为一个用途选择开关 DP。", true);
+    const summary = rows.map(c => (roles[c.role] || "喂食器") + " → DP " + c.dp).join("，");
+    if (!confirm(summary + "。保存后立即按计划控制，未选中的旧映射停止管理且不改变通断。已断开负载并确认对应关系？")) return;
+    run("正在复核设备…", async () => {
+      await post("save", { ...connection(), channels: rows });
+      el("Dialog").close();
+      await refresh();
+      toast("已接入，等待下一轮状态回读");
+    });
+  };
+  el("Remove").onclick = () => {
+    if (!editing || !confirm("解除后不再控制此设备，插孔保持当前通断。已安排好加热与过滤的供电？")) return;
+    run("正在解除绑定…", async () => {
+      await post("remove", { device_id: editing.device_id });
+      el("Dialog").close();
+      await refresh();
+      toast("已解除绑定");
+    });
+  };
+}
+
+</script>
+  <script>
+/* GrowingHome 浏览器演示版：在页面里模拟 Hub 的 /api。
+ * 硬件（ESP32 传感器、智能插座、喂食器、摄像头）全部由虚拟龟缸代替；
+ * 安全规则、计划校验、加热滞回、喂食闸门按 hub/growinghome 里的 Python 逻辑移植。
+ * 数据只在这个页面里，刷新就重来。 */
+(() => {
+  "use strict";
+  // ---------------------------------------------------------------- 物种参数（与 hub/species/*.yaml 一致）
+  const SPECIES = {
+    red_eared_slider: { name: "巴西龟（红耳龟）", juvMax: 100, upgrade: 50,
+      water: { juvenile: [26, 26.5, 27], adult: [24, 25.5, 27], night: 20, hardMin: 20, hardMax: 30 },
+      bask: [32, 33.5, 35], airMax: 30, pp: [10, 14, 12],
+      feed: { juvenile: [1, 3], adult: [2, 5], perDay: 2, gapH: 3, foods: ["pellet", "protein", "greens"] } },
+    reeves_turtle: { name: "草龟（中华草龟）", juvMax: 80, upgrade: 60,
+      water: { juvenile: [24, 25, 26], adult: [22, 24, 26], night: 20, hardMin: 19, hardMax: 29 },
+      bask: [30, 32.5, 35], airMax: 30, pp: [11, 13, 12],
+      feed: { juvenile: [1, 3], adult: [2, 4], perDay: 2, gapH: 3, foods: ["pellet", "protein", "greens"] } },
+    musk_mud_turtle: { name: "麝香龟 / 动胸龟", juvMax: 70, upgrade: 60,
+      water: { juvenile: [26, 26.5, 27], adult: [22, 24.5, 26], night: 20, hardMin: 19, hardMax: 29 },
+      bask: [32, 33.5, 35], airMax: 30, pp: [11, 13, 12],
+      feed: { juvenile: [1, 2], adult: [2, 3], perDay: 2, gapH: 3, foods: ["pellet", "protein"] } },
+    generic: { name: "通用（未定物种）", juvMax: 80, upgrade: 50,
+      water: { juvenile: [24.5, 25.5, 26.5], adult: [24, 25, 26], night: 20, hardMin: 19, hardMax: 29 },
+      bask: [30, 32, 33], airMax: 30, pp: [11, 13, 12],
+      feed: { juvenile: [1, 2], adult: [2, 3], perDay: 2, gapH: 3, foods: ["pellet", "protein", "greens"] } },
+  };
+  const LABEL = { heater: "加热棒", basking_lamp: "晒灯", uvb_lamp: "UVB 灯", filter: "过滤器", fan: "排风扇" };
+  const FOOD = { pellet: "龟粮", protein: "蛋白质", greens: "蔬菜" };
+
+  // ---------------------------------------------------------------- 时间
+  const d0 = new Date(); d0.setHours(0, 0, 0, 0);
+  const S = {
+    t: d0.getTime() / 1000, speed: 60, species: "red_eared_slider", approval: "confirm_big", notes: "",
+    sim: { water: 23.2, air: 21.5, bask: 21.5, hum: 64, tds: 186, tdsBase: 180, food: 0, faults: new Set(),
+           dev: { heater: false, basking_lamp: false, uvb_lamp: false, filter: true, fan: false },
+           turtle: { where: "water", x: 0.35, y: 0.5, weight: 62, shell: 48, hunger: 0.6 } },
+    devices: {}, manual: {}, filterPauseUntil: 0, lastSwitch: {}, bcool: 0,
+    alerts: {}, events: [], tel: [], lastTel: 0, plans: {}, feedings: [], health: [],
+    turtles: [{ id: 1, name: "小绿", history: [] }], done: new Set(), reviews: [], positions: [],
+    activity: { score: null, ts: 0 }, uvbHours: 0, lastPos: 0, lastAct: 0, healthDone: new Set(),
+  };
+  S.turtles[0].history.push({ ts: S.t - 30 * 86400, weight_g: 56.3, shell_mm: 45 }, { ts: S.t - 86400, weight_g: 61.8, shell_mm: 48 });
+  const rnd = (() => { let x = 20261204; return () => ((x = (x * 1103515245 + 12345) % 2147483648) / 2147483648); })();
+  const gauss = (s) => (rnd() + rnd() + rnd() - 1.5) * s * 1.4;
+  const pad = (n) => String(n).padStart(2, "0");
+  const dt = (ts) => new Date(ts * 1000);
+  const dateStr = (ts) => { const d = dt(ts); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+  const hmStr = (ts) => { const d = dt(ts); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+  const minOf = (s) => { const [h, m] = s.split(":").map(Number); return h * 60 + m; };
+  const fmtHM = (m) => { m = Math.max(0, Math.min(1439, Math.round(m))); return `${pad(Math.floor(m / 60))}:${pad(m % 60)}`; };
+  const nowMin = () => { const d = dt(S.t); return d.getHours() * 60 + d.getMinutes(); };
+  const iso = (ts) => { const d = dt(ts), off = -d.getTimezoneOffset(); return `${dateStr(ts)}T${hmStr(ts)}:${pad(d.getSeconds())}${off >= 0 ? "+" : "-"}${pad(Math.floor(Math.abs(off) / 60))}:${pad(Math.abs(off) % 60)}`; };
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const P = () => SPECIES[S.species];
+  const stage = () => (Math.min(...S.turtles.map((t) => last(t).shell_mm || 999)) < P().juvMax ? "juvenile" : "adult");
+  const last = (t) => t.history[t.history.length - 1] || {};
+  const band = () => { const b = P().water[stage()]; return { min: b[0], target: b[1], max: b[2] }; };
+  const event = (level, code, message) => { S.events.unshift({ ts: S.t, level, code, message }); S.events.length = Math.min(S.events.length, 200); };
+
+  // ---------------------------------------------------------------- 计划（默认 + 校验，移植自 policy.py）
+  function defaultPlan(date) {
+    const p = P(), b = band(), st = stage(), on = 8 * 60, off = on + p.pp[2] * 60;
+    const [every, maxU] = p.feed[st];
+    const day = Math.floor(new Date(date + "T12:00:00").getTime() / 86400000);
+    const feedings = day % every === 0 ? [{ time: fmtHM(on + 150), food: "pellet", units: Math.max(1, maxU - 1), note: "晒背 2.5 小时后喂" }] : [];
+    return { date, lights: { basking_on: fmtHM(on), basking_off: fmtHM(off), uvb_on: fmtHM(on + 30), uvb_off: fmtHM(off - 30) },
+      water_temp_day: b.target, water_temp_night: Math.max(p.water.night, +(b.target - 1).toFixed(1)), feedings,
+      filter_pause_min: 15, water_change: { recommended: false, percent: 0, reason: "" }, human_tasks: [], summary: "物种模板默认计划" };
+  }
+  function validate(raw, date, prev) {
+    const p = P(), b = band(), plan = defaultPlan(date), adj = [];
+    const L = { ...plan.lights, ...(raw.lights || {}) };
+    let on = minOf(L.basking_on), off = minOf(L.basking_off);
+    if (on < 300 || on > 660) { const o2 = clamp(on, 300, 660); adj.push(`开灯时间 ${fmtHM(on)} → ${fmtHM(o2)}（限定 05:00–11:00）`); on = o2; }
+    const dur = off - on, lo = p.pp[0] * 60, hi = p.pp[1] * 60;
+    if (dur < lo || dur > hi) { const d2 = clamp(dur, lo, hi); adj.push(`光照时长 ${(dur / 60).toFixed(1)} h → ${(d2 / 60).toFixed(1)} h（物种范围 ${p.pp[0]}–${p.pp[1]} h）`); off = on + d2; }
+    let uo = clamp(minOf(L.uvb_on), on, off), uf = clamp(minOf(L.uvb_off), on, off);
+    if (uf <= uo) { uo = on; uf = off; }
+    plan.lights = { basking_on: fmtHM(on), basking_off: fmtHM(off), uvb_on: fmtHM(uo), uvb_off: fmtHM(uf) };
+    if (raw.water_temp_day != null) {
+      const v = +raw.water_temp_day, v2 = +clamp(v, b.min, b.max).toFixed(1);
+      if (v2 !== +v.toFixed(1)) adj.push(`白天水温 ${v} ℃ → ${v2} ℃（${stage() === "juvenile" ? "幼体" : "成体"}范围 ${b.min}–${b.max} ℃）`);
+      plan.water_temp_day = v2;
+    }
+    plan.water_temp_night = Math.min(plan.water_temp_night, plan.water_temp_day);
+    if (Array.isArray(raw.feedings)) {
+      const [, maxU] = p.feed[stage()];
+      let fs = raw.feedings.map((f) => {
+        let t = minOf(f.time); const t2 = clamp(t, on + 60, off - 120);
+        if (t2 !== t) adj.push(`喂食时间 ${fmtHM(t)} → ${fmtHM(t2)}（开灯 1 小时后、关灯 2 小时前）`);
+        const u2 = clamp(Math.round(f.units || 1), 1, maxU);
+        if (u2 !== f.units) adj.push(`喂食份量 ${f.units} → ${u2}（单次上限 ${maxU} 份）`);
+        return { time: fmtHM(t2), food: p.feed.foods.includes(f.food) ? f.food : "pellet", units: u2, note: f.note || "" };
+      }).sort((a, c) => minOf(a.time) - minOf(c.time));
+      if (fs.length > p.feed.perDay) { adj.push(`喂食 ${fs.length} 次 → ${p.feed.perDay} 次（每日上限）`); fs = fs.slice(0, p.feed.perDay); }
+      plan.feedings = fs;
+    }
+    ["water_change", "human_tasks", "summary"].forEach((k) => { if (raw[k] != null) plan[k] = raw[k]; });
+    const durOf = (x) => minOf(x.lights.basking_off) - minOf(x.lights.basking_on);
+    const big = !!prev && (Math.abs(plan.water_temp_day - prev.water_temp_day) > 1 || Math.abs(durOf(plan) - durOf(prev)) > 60);
+    return { plan, adj, big };
+  }
+  // 演示用的「AI」：日常计划依据数据小幅调整；手动重新生成时故意给出越界建议，展示裁剪与审批
+  function generatePlan(date, reason) {
+    const prevRow = (S.plans[date] && S.plans[date].status === "active" ? S.plans[date] : null) || Object.values(S.plans).filter((r) => r.status === "active" && r.plan.date < date).sort((a, b) => (a.plan.date < b.plan.date ? 1 : -1))[0];
+    const raw = defaultPlan(date), notes = [];
+    const lastFeed = S.feedings.find((f) => f.eaten_ratio != null);
+    if (lastFeed && lastFeed.eaten_ratio < 0.7 && raw.feedings[0]) { raw.feedings[0].units = Math.max(1, raw.feedings[0].units - 1); notes.push(`上一顿只吃了约 ${Math.round(lastFeed.eaten_ratio * 100)}%，份量减 1`); }
+    if (S.sim.tds - S.sim.tdsBase > 150) raw.water_change = { recommended: true, percent: 30, reason: `TDS 比换水后高了 ${Math.round(S.sim.tds - S.sim.tdsBase)} ppm` };
+    raw.human_tasks = [{ title: "冲洗过滤棉", priority: "low" }];
+    if (reason === "manual") {
+      raw.water_temp_day = band().max + 1;
+      raw.lights.basking_off = fmtHM(minOf(raw.lights.basking_on) + (P().pp[1] + 1.5) * 60);
+      raw.lights.uvb_off = fmtHM(minOf(raw.lights.basking_off) - 30);
+      raw.summary = "（演示 AI 故意给出越界建议：水温调高 1.5 ℃、光照延长到 " + (P().pp[1] + 1.5) + " 小时，用来展示安全边界裁剪和「变化大时等你确认」。）";
+    } else {
+      raw.summary = "（演示 AI）" + (notes.length ? notes.join("；") : "环境稳定，沿用物种默认节律。") + " 晒点和水温都在范围内。";
+    }
+    const { plan, adj, big } = validate(raw, date, prevRow && prevRow.plan);
+    const status = (S.approval === "manual" || (S.approval === "confirm_big" && big)) && reason !== "startup" ? "pending" : "active";
+    S.plans[date] = { status, source: "ai", plan, adjustments: adj };
+    event("info", "plan_created", `${date} 计划已生成（${status === "pending" ? "待确认" : "执行中"}，安全边界裁剪 ${adj.length} 处）`);
+    if (status === "pending") event("warning", "plan_pending", `${date} 的计划变化较大，等你在「管家」页确认`);
+    return S.plans[date];
+  }
+  function activePlan(date) {
+    const r = S.plans[date];
+    if (r && r.status === "active") return r.plan;
+    const prev = Object.values(S.plans).filter((x) => x.status === "active").sort((a, b) => (a.plan.date < b.plan.date ? 1 : -1))[0];
+    return prev ? { ...prev.plan, date, feedings: [] } : defaultPlan(date);
+  }
+
+  // ---------------------------------------------------------------- 虚拟龟缸（移植自 simulator.py）
+  function physics(dtS) {
+    const s = S.sim, hour = dt(S.t).getHours() + dt(S.t).getMinutes() / 60;
+    const room = 21 + 1.5 * Math.sin((2 * Math.PI * (hour - 9)) / 24), lamp = s.dev.basking_lamp;
+    const heaterW = s.dev.heater && !s.faults.has("level_low") && s.water < 28 ? 50 : 0;
+    const c = 40 * 40 * 12 / 1000 * 4186, loss = 3.5 * (s.water - room) + (s.dev.filter ? 1.5 : 0);
+    s.water += (heaterW + (lamp ? 6 : 0) - loss) / c * dtS;
+    s.air += (room + (lamp ? 3 : 0) + 0.3 * (s.water - room) - s.air) * Math.min(1, dtS / 600);
+    s.bask += (s.air + (lamp ? 7.5 : 0) - s.bask) * Math.min(1, dtS / 300);
+    s.hum += (62 + 1.5 * (s.water - s.air) - (s.dev.fan ? 6 : 0) - s.hum) * Math.min(1, dtS / 900);
+    s.tds += dtS / 86400 * 12 + s.food * dtS * 0.002;
+    if (s.dev.filter) s.food = Math.max(0, s.food - dtS * 0.0002);
+    const t = s.turtle, appetite = clamp((s.water - 20) / 6, 0, 1), mins = dtS / 60;
+    if (s.food > 0 && t.where === "water") { const eat = Math.min(s.food, dtS / 90 * appetite * (0.4 + t.hunger)); s.food -= eat; t.hunger = Math.max(0, t.hunger - eat * 0.3); t.weight += eat * 0.05; }
+    t.hunger = Math.min(1, t.hunger + dtS / 86400 * 0.8);
+    if (t.where === "water") {
+      let p = (lamp ? 0.035 : 0.002) * (s.water < 25 ? 1.3 : 1); if (s.food > 0.2) p *= 0.2;
+      if (rnd() < 1 - (1 - p) ** mins) t.where = "basking";
+      else { t.x = clamp(t.x + (rnd() - 0.5) * 0.08 * Math.sqrt(mins), 0.08, 0.6); t.y = clamp(t.y + (rnd() - 0.5) * 0.08 * Math.sqrt(mins), 0.15, 0.85); }
+    } else if (rnd() < 1 - (1 - (s.bask > 36 ? 0.3 : lamp ? 0.03 : 0.2)) ** mins) { t.where = "water"; t.x = 0.55; t.y = 0.5; } else { t.x = 0.82; t.y = 0.45; }
+  }
+  function readings() {
+    const s = S.sim, w = s.water;
+    return { water_temp_1: +(w + gauss(0.04)).toFixed(2), water_temp_2: s.faults.has("probe_fault") ? 85 : +(w + 0.05 + gauss(0.04)).toFixed(2),
+      air_temp: +(s.air + gauss(0.1)).toFixed(2), air_humidity: +clamp(s.hum + gauss(0.6), 30, 99).toFixed(1), bask_temp: +(s.bask + gauss(0.2)).toFixed(2),
+      uv_index: s.dev.uvb_lamp ? +(2.6 + gauss(0.05)).toFixed(2) : 0, tds: Math.round(s.tds + gauss(2)),
+      level_low: s.faults.has("level_low"), level_high: false, leak: s.faults.has("leak") };
+  }
+
+  // ---------------------------------------------------------------- 安全规则（移植自 safety.py）
+  const validT = (v) => typeof v === "number" && v > -5 && v < 50 && Math.abs(v - 85) > 1e-6;
+  function safety(r) {
+    const p = P(), res = { off: new Set(), on: new Set(), heater: "normal", water: null, alerts: [] };
+    const add = (code, level, message) => res.alerts.push({ code, level, message });
+    const temps = [r.water_temp_1, r.water_temp_2].filter(validT), bad = [r.water_temp_1, r.water_temp_2].filter((v) => v != null && !validT(v));
+    if (!temps.length) { res.heater = "thermostat"; add("S3_probe_invalid", "warning", "没有有效的水温读数，加热已切到恒温器模式"); }
+    else {
+      if (bad.length) add("S3_probe_fault", "warning", `有一个水温探头读数异常（${bad[0]}），请检查接线`);
+      if (temps.length === 2 && Math.abs(temps[0] - temps[1]) > 1.5) { res.heater = "thermostat"; res.water = Math.max(...temps); add("S3_probe_mismatch", "warning", "两个水温探头相差超过 1.5 ℃，加热已切到恒温器模式"); }
+      else res.water = temps.reduce((a, b) => a + b, 0) / temps.length;
+      if (Math.max(...temps) >= p.water.hardMax) { res.off.add("heater"); add("S1_water_too_hot", "critical", `水温 ${Math.max(...temps).toFixed(1)} ℃ 已达上限 ${p.water.hardMax} ℃，已关闭加热`); }
+      else if (Math.min(...temps) <= p.water.hardMin) { res.on.add("heater"); add("S2_water_too_cold", "critical", `水温 ${Math.min(...temps).toFixed(1)} ℃ 低于下限，加热棒可能故障`); }
+    }
+    if (r.level_low) { ["heater", "filter"].forEach((d) => res.off.add(d)); add("S4_level_low", "critical", "水位过低：已关闭加热和过滤，防止干烧和空转。请补水"); }
+    if (r.leak) { res.off.add("filter"); add("S5_leak", "critical", "检测到漏水：已关闭过滤器和所有水泵，请立刻检查缸体和管路"); }
+    if (r.bask_temp > p.bask[2] + 3) { S.bcool = S.t + 1200; add("S6_bask_overheat", "warning", `晒点 ${r.bask_temp.toFixed(1)} ℃ 过高，晒灯冷却 20 分钟`); }
+    else if (S.t < S.bcool) add("S6_bask_overheat", "warning", `晒灯冷却中（到 ${hmStr(S.bcool)}）`);
+    if (S.t < S.bcool) res.off.add("basking_lamp");
+    if (r.air_temp > p.airMax + 3) { res.off.add("basking_lamp"); res.on.add("fan"); add("S7_air_too_hot", "warning", "缸内气温过高，已关晒灯、开风扇"); }
+    if (r.air_humidity > 90) { res.on.add("fan"); add("S8_humidity_high", "info", "湿度偏高，已开风扇"); }
+    res.off.forEach((d) => res.on.delete(d));
+    if (res.off.has("heater")) res.heater = "off";
+    return res;
+  }
+  function checkFeeding(units) {
+    const f = P().feed, maxU = f[stage()][1], day0 = new Date(dt(S.t)).setHours(0, 0, 0, 0) / 1000;
+    const today = S.feedings.filter((x) => x.ts >= day0);
+    if (units > maxU) return `单次 ${units} 份超过上限 ${maxU} 份`;
+    if (today.length >= f.perDay) return `今天已经喂了 ${today.length} 次，达到上限`;
+    if (today.length && (S.t - today[0].ts) / 3600 < f.gapH) return `距上次喂食只有 ${((S.t - today[0].ts) / 3600).toFixed(1)} 小时，至少间隔 ${f.gapH} 小时`;
+    return null;
+  }
+
+  // ---------------------------------------------------------------- 控制循环（移植自 controller.py）
+  function setDevice(name, want, reason) {
+    const d = S.devices[name] || (S.devices[name] = { label: LABEL[name] });
+    if (d.state !== want) { d.changed_at = S.t; S.lastSwitch[name] = S.t; }
+    d.state = want; d.reason = reason; S.sim.dev[name] = want;
+  }
+  function feed(units, food, source, slot) {
+    const why = checkFeeding(units);
+    if (slot) S.done.add(slot);
+    if (why) { event("warning", "S10_feeding_blocked", "喂食被拒绝：" + why); return { ok: false, message: why }; }
+    S.sim.food += units;
+    const f = { id: S.feedings.length + 1, ts: S.t, units, food, source, eaten_ratio: null, before: S.sim.food - units };
+    S.feedings.unshift(f);
+    S.filterPauseUntil = S.t + (activePlan(dateStr(S.t)).filter_pause_min || 15) * 60;
+    setDevice("filter", false, "喂食后暂停");
+    S.reviews.push({ at: S.t + 1200, f });
+    event("info", "fed", `已喂 ${units} 份（${FOOD[food] || food}，${source === "manual" ? "手动" : "计划"}）`);
+    return { ok: true, message: "ok" };
+  }
+  function tick(dtS) {
+    physics(dtS);
+    S.t += dtS;
+    const date = dateStr(S.t), n = nowMin(), r = readings();
+    if (!S.plans[date] && n >= 330) generatePlan(date, "scheduled");
+    if (S.t - S.lastTel >= 60) { S.lastTel = S.t; S.tel.push({ t: S.t, ...r }); if (S.tel.length > 4000) S.tel.shift(); }
+    S.readings = r;
+    const res = safety(r);
+    const cur = new Map(res.alerts.map((a) => [a.code, a]));
+    cur.forEach((a, code) => { if (!S.alerts[code]) { S.alerts[code] = a; event(a.level, code, a.message); } });
+    Object.keys(S.alerts).forEach((code) => { if (!cur.has(code)) { event("info", code + "_cleared", "已恢复：" + S.alerts[code].message); delete S.alerts[code]; } });
+    S.mode = res.heater === "thermostat" ? "thermostat" : "normal";
+    const plan = activePlan(date), L = plan.lights, day = n >= minOf(L.basking_on) && n < minOf(L.basking_off);
+    const target = day ? plan.water_temp_day : plan.water_temp_night;
+    const want = { basking_lamp: [day, "计划"], uvb_lamp: [n >= minOf(L.uvb_on) && n < minOf(L.uvb_off), "计划"],
+      filter: [S.t >= S.filterPauseUntil, S.t >= S.filterPauseUntil ? "计划" : "喂食后暂停"], fan: [false, "计划"] };
+    const curH = (S.devices.heater || {}).state;
+    if (res.heater === "thermostat") want.heater = [true, "恒温器模式（由加热棒自带温控）"];
+    else if (res.heater === "off") want.heater = [false, "安全规则"];
+    else {
+      let h = !!curH;
+      if (res.water < target - 0.3) h = true; else if (res.water > target + 0.2) h = false;
+      if (curH !== undefined && h !== curH && S.t - (S.lastSwitch.heater || 0) < 120) h = curH;
+      want.heater = [h, `目标 ${target.toFixed(1)} ℃`];
+    }
+    Object.entries(S.manual).forEach(([k, m]) => { if (S.t < m.until) want[k] = [m.state, "手动"]; else delete S.manual[k]; });
+    res.on.forEach((k) => (want[k] = [true, "安全规则"]));
+    res.off.forEach((k) => (want[k] = [false, "安全规则"]));
+    Object.entries(want).forEach(([k, [v, why]]) => setDevice(k, v, why));
+    if (S.sim.dev.uvb_lamp) S.uvbHours += dtS / 3600;
+    // 喂食
+    plan.feedings.forEach((f) => {
+      const slot = `${date}@${f.time}`, t = minOf(f.time);
+      if (S.done.has(slot)) return;
+      if (n >= t + 60) { S.done.add(slot); event("info", "feeding_missed", `${f.time} 的喂食已错过，不再补喂`); }
+      else if (n >= t && !r.leak) feed(f.units, f.food, "plan", slot);
+    });
+    // 喂食复核
+    S.reviews = S.reviews.filter((rv) => {
+      if (S.t < rv.at) return true;
+      rv.f.eaten_ratio = +clamp(1 - S.sim.food / rv.f.units, 0, 1).toFixed(2);
+      if (rv.f.eaten_ratio < 0.5) event("info", "feeding_leftover", `这顿只吃了约 ${Math.round(rv.f.eaten_ratio * 100)}%，记得捞出残饵`);
+      return false;
+    });
+    // 视觉：每 15 分钟识别位置，每分钟活动度
+    if (S.t - S.lastPos >= 900) { S.lastPos = S.t; S.positions.push({ ts: S.t, where: S.sim.turtle.where }); }
+    if (S.t - S.lastAct >= 60) { S.lastAct = S.t; S.activity = { score: Math.round((S.sim.turtle.where === "water" ? 25 : 4) + rnd() * 30), ts: S.t }; }
+    ["10:30", "16:00"].forEach((h) => { const k = date + h; if (n >= minOf(h) && n < minOf(h) + 60 && !S.healthDone.has(k)) { S.healthDone.add(k); healthCheck(); } });
+  }
+  function advance(sec) { while (sec > 0) { const d = Math.min(30, sec); tick(d); sec -= d; } }
+  function baskMinutesToday() { const d = dateStr(S.t); return S.positions.filter((p) => dateStr(p.ts) === d && p.where === "basking").length * 15; }
+
+  // ---------------------------------------------------------------- 画面
+  const cv = document.createElement("canvas"); cv.width = 400; cv.height = 300;
+  function snapshot() {
+    const g = cv.getContext("2d"), W = 400, H = 300, s = S.sim, t = s.turtle;
+    g.fillStyle = "#2b6f71"; g.fillRect(0, 0, W, H);
+    g.fillStyle = "#d9c6a3"; g.fillRect(W * 0.7, H * 0.15, W * 0.27, H * 0.65);
+    if (s.dev.basking_lamp) { g.fillStyle = "rgba(232,163,61,0.25)"; g.beginPath(); g.arc(W * 0.84, H * 0.45, 95, 0, 7); g.fill(); }
+    g.fillStyle = "#6b4e2e"; for (let i = 0; i < Math.round(s.food * 4); i++) { g.beginPath(); g.arc(W * (0.3 + 0.05 * Math.sin(i * 1.7)), H * (0.45 + 0.08 * Math.cos(i * 2.3)), 3, 0, 7); g.fill(); }
+    const cx = t.x * W, cy = t.y * H, rr = 20 + (t.shell - 48) * 0.3;
+    g.fillStyle = "#3F6B4F"; g.beginPath(); g.ellipse(cx, cy, rr, rr * 0.8, 0, 0, 7); g.fill();
+    g.strokeStyle = "#2c4d38"; g.lineWidth = 2; g.stroke();
+    g.fillStyle = "#557f63"; g.beginPath(); g.arc(cx - rr - 6, cy, 7, 0, 7); g.fill();
+    g.fillStyle = "#f2f2ee"; g.font = "12px sans-serif";
+    g.fillText(`模拟画面 ${dateStr(S.t)} ${hmStr(S.t)} · 水温 ${s.water.toFixed(1)}℃ · 晒点 ${s.bask.toFixed(1)}℃`, 10, H - 10);
+    return cv.toDataURL("image/jpeg", 0.8);
+  }
+  function healthCheck() {
+    const vis = rnd() > 0.1;
+    S.health.unshift({ ts: S.t, risk: vis ? "normal" : "watch", summary: vis ? "（演示 AI）眼睛睁开无肿胀，甲壳未见白斑，活动正常。" : "（演示 AI）这张画面里看不清龟，下次巡检再看。", image_url: snapshot() });
+    S.health.length = Math.min(S.health.length, 20);
+  }
+
+  // ---------------------------------------------------------------- 对话（演示 AI，按当前数据回答）
+  function chat(msg) {
+    const r = S.readings, plan = activePlan(dateStr(S.t)), actions = [];
+    let reply;
+    if (/水温|温度|冷|热/.test(msg)) reply = `现在水温 ${r.water_temp_1.toFixed(1)} ℃，${nowMin() < minOf(plan.lights.basking_off) && nowMin() >= minOf(plan.lights.basking_on) ? "白天" : "夜间"}目标 ${(nowMin() >= minOf(plan.lights.basking_on) && nowMin() < minOf(plan.lights.basking_off) ? plan.water_temp_day : plan.water_temp_night).toFixed(1)} ℃，晒点 ${r.bask_temp.toFixed(1)} ℃（范围 ${P().bask[0]}–${P().bask[2]} ℃）。加热棒现在${S.sim.dev.heater ? "开着" : "关着"}，由滞回控制自动调节。`;
+    else if (/晒灯|灯/.test(msg)) { const off = /(关掉|关灯|关闭|熄)/.test(msg) && !/(晚关|晚点关|多开|延长)/.test(msg); reply = "可以临时调整，明天仍按计划。晒点上限仍由安全规则把关。"; actions.push({ type: "set_device", device: "basking_lamp", state: !off, minutes: 30, reason: off ? "按你的要求先关灯 30 分钟" : "按你的要求多开 30 分钟" }); }
+    else if (/喂|饿|吃/.test(msg)) { const why = checkFeeding(1); reply = `今天已经喂了 ${S.feedings.filter((f) => dateStr(f.ts) === dateStr(S.t)).length} 次。` + (why ? `现在不建议加喂：${why}。` : "可以少量加喂 1 份。"); if (!why) actions.push({ type: "feed", units: 1, reason: "少量加喂" }); }
+    else if (/计划|为什么|调整/.test(msg)) { const row = S.plans[dateStr(S.t)]; reply = (plan.summary || "") + (row && row.adjustments.length ? ` 安全边界改过 ${row.adjustments.length} 处：${row.adjustments.join("；")}。` : ""); actions.push({ type: "regenerate_plan", reason: "按最新数据重新规划" }); }
+    else if (/健康|生病|眼|壳|病/.test(msg)) { const h = S.health[0]; reply = (h ? `最近一次巡检（${hmStr(h.ts)}）：${h.summary.replace("（演示 AI）", "")}` : "今天还没做巡检，可以在「龟龟」页点「立即巡检」。") + " 如果看到眼睛肿胀、张口呼吸、游泳歪斜、甲壳变软或连续拒食，请尽快找爬宠兽医。"; }
+    else reply = `一切正常：${P().name}，今天晒背 ${baskMinutesToday()} 分钟，水温 ${r.water_temp_1.toFixed(1)} ℃，TDS ${r.tds} ppm。你可以问我水温、喂食、晒灯、计划或健康。`;
+    return { reply: "（演示 AI）" + reply, actions };
+  }
+
+  // ---------------------------------------------------------------- API
+  const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
+  function status() {
+    const date = dateStr(S.t), row = S.plans[date], r = S.readings, t = [r.water_temp_1, r.water_temp_2].filter(validT);
+    return { now: iso(S.t), simulation: true, sim_faults: [...S.sim.faults], role: "admin",
+      species: { id: S.species, name: P().name, stage: stage() }, mode: S.mode, node: { online: true, id: "sim" },
+      readings: r, water_temp: t.length ? +(t.reduce((a, b) => a + b, 0) / t.length).toFixed(2) : null,
+      devices: Object.fromEntries(Object.keys(LABEL).filter((k) => S.devices[k]).map((k) => [k, { ...S.devices[k] }])), alerts: Object.values(S.alerts),
+      turtle_position: { where: S.sim.turtle.where }, activity: S.activity,
+      plan: { date, status: row ? row.status : null, source: row ? row.source : null, active: activePlan(date) },
+      basking_minutes_today: baskMinutesToday(), uvb_lamp_hours: +S.uvbHours.toFixed(1), camera: { enabled: true, live_url: "" },
+      ai_provider: "demo", approval: S.approval };
+  }
+  function route(method, path, q, body) {
+    const today = dateStr(S.t);
+    if (path === "/api/status") return status();
+    if (path === "/api/telemetry") {
+      const keys = (q.get("keys") || "water_temp_1").split(","), hours = +(q.get("hours") || 24), b = Math.max(60, hours * 3600 / 240);
+      const pts = S.tel.filter((p) => p.t >= S.t - hours * 3600), series = {};
+      keys.forEach((k) => { const g = new Map(); pts.forEach((p) => { if (typeof p[k] !== "number" || !validT(p[k]) && k.startsWith("water")) return; const kk = Math.floor(p.t / b) * b; const a = g.get(kk) || [0, 0]; a[0] += p[k]; a[1]++; g.set(kk, a); }); series[k] = [...g].map(([t, [s, n]]) => ({ t, v: +(s / n).toFixed(3) })); });
+      return { bucket_s: b, series };
+    }
+    if (path === "/api/events") return { events: S.events.slice(0, +(q.get("limit") || 50)) };
+    if (path === "/api/plan" && method === "GET") {
+      const row = S.plans[today];
+      return { date: today, row: row ? { ...row } : null, active: activePlan(today),
+        recent: Object.values(S.plans).sort((a, b) => (a.plan.date < b.plan.date ? 1 : -1)).map((r) => ({ date: r.plan.date, status: r.status, summary: r.plan.summary })) };
+    }
+    if (path === "/api/plan/approve") { if (S.plans[today]) { S.plans[today].status = "active"; event("info", "plan_approved", `${today} 计划已批准`); } return { ok: true }; }
+    if (path === "/api/plan/regenerate") return { ok: true, row: generatePlan(today, "manual") };
+    const dm = path.match(/^\/api\/devices\/(\w+)$/);
+    if (dm) { if (body.state === "auto") delete S.manual[dm[1]]; else S.manual[dm[1]] = { state: !!body.state, until: S.t + (body.minutes || 30) * 60 }; advance(5); return { ok: true }; }
+    if (path === "/api/feed") { const r = feed(+body.units || 1, body.food || "pellet", "manual"); return [r, r.ok ? 200 : 409]; }
+    if (path === "/api/turtles" && method === "GET") return { turtles: S.turtles.map((t) => ({ id: t.id, name: t.name, weight_g: last(t).weight_g, shell_mm: last(t).shell_mm, measured_at: last(t).ts, history: t.history })), feedings: S.feedings.slice(0, 30) };
+    const mm = path.match(/^\/api\/turtles\/(\d+)\/measurements$/);
+    if (mm) { const t = S.turtles.find((x) => x.id === +mm[1]); if (t) t.history.push({ ts: S.t, weight_g: body.weight_g || last(t).weight_g, shell_mm: body.shell_mm || last(t).shell_mm }); if (body.shell_mm >= P().upgrade) event("info", "upgrade_tank", `背甲已到 ${body.shell_mm} mm，建议准备更大的缸`); return { ok: true }; }
+    if (path === "/api/health" && method === "GET") return { checks: S.health };
+    if (path === "/api/health/run") { healthCheck(); return { ok: true }; }
+    if (path === "/api/chat") return chat(String(body.message || ""));
+    if (path === "/api/actions/execute") {
+      const a = body.action || {};
+      if (a.type === "set_device") { S.manual[a.device] = { state: !!a.state, until: S.t + (a.minutes || 30) * 60 }; advance(5); return { ok: true }; }
+      if (a.type === "feed") return feed(a.units || 1, "pellet", "manual");
+      if (a.type === "regenerate_plan") { generatePlan(today, "chat"); return { ok: true }; }
+      return [{ error: "不支持的动作" }, 400];
+    }
+    if (path === "/api/settings") { if (SPECIES[body.species]) S.species = body.species; if (body.approval) S.approval = body.approval; if (body.owner_notes != null) S.notes = body.owner_notes; return { ok: true }; }
+    if (path === "/api/water-changed") { S.sim.tds = S.sim.tdsBase + 5; event("info", "water_changed", "已换水，TDS 基线已更新"); return { ok: true }; }
+    if (path === "/api/meta") return { species: Object.entries(SPECIES).map(([id, s]) => ({ id, name: s.name })), current: S.species, approval: S.approval, simulation: true };
+    if (path === "/api/sim/fault") { (body.on ? S.sim.faults.add(body.fault) : S.sim.faults.delete(body.fault)); advance(30); return { ok: true, faults: [...S.sim.faults] }; }
+    return [{ error: "not found" }, 404];
+  }
+  const realFetch = window.fetch.bind(window);
+  window.fetch = async (input, init = {}) => {
+    const url = new URL(typeof input === "string" ? input : input.url, location.href);
+    if (!url.pathname.startsWith("/api/")) return realFetch(input, init);
+    let body = {};
+    try { body = init.body ? JSON.parse(init.body) : {}; } catch { body = {}; }
+    const out = route((init.method || "GET").toUpperCase(), url.pathname, url.searchParams, body);
+    return Array.isArray(out) ? json(out[0], out[1]) : json(out);
+  };
+
+  // ---------------------------------------------------------------- 启动：从今天 0 点快进到 08:10，再按倍速实时运行
+  generatePlan(dateStr(S.t), "startup");
+  advance(8 * 3600 + 600);
+  window.GH_DEMO = { snapshotUrl: snapshot };
+  let lastReal = performance.now();
+  setInterval(() => { const now = performance.now(); advance(Math.min(3600, (now - lastReal) / 1000 * S.speed)); lastReal = now; updateBar(); }, 500);
+
+  // 演示控制条
+  const bar = document.createElement("div");
+  bar.className = "demo-bar";
+  bar.innerHTML = `<span>独立体验 · 刷新即重置 · 模拟时间 <b id="demoClock"></b></span>
+    <span class="demo-speed" role="group" aria-label="模拟倍速">${[1, 60, 600].map((v) => `<button type="button" data-speed="${v}">${v}×</button>`).join("")}</span>`;
+  document.addEventListener("DOMContentLoaded", () => {
+    document.querySelector("header.top").after(bar);
+    bar.querySelectorAll("[data-speed]").forEach((b) => b.addEventListener("click", () => { S.speed = +b.dataset.speed; updateBar(); }));
+    updateBar();
+  });
+  function updateBar() {
+    const c = document.getElementById("demoClock"); if (c) c.textContent = `${hmStr(S.t)}`;
+    bar.querySelectorAll("[data-speed]").forEach((b) => b.classList.toggle("on", +b.dataset.speed === S.speed));
+  }
+})();
+
+</script>
+<script>
+/* GrowingHome Web App：原生 JS，无需构建。所有数据来自 Hub 的 /api。 */
+(() => {
+  "use strict";
+  const $ = (s) => document.querySelector(s);
+  const $$ = (s) => Array.from(document.querySelectorAll(s));
+  let status = null;
+  let meta = null;
+  const POS = { basking: "正在晒台上晒背", water: "在水里活动", unknown: "暂时看不到" };
+  const RISK = { normal: ["正常", "ok"], watch: ["留意", "warn"], concern: ["需关注", "crit"], urgent: ["紧急", "crit"] };
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const fmt = (v, d = 1) => (typeof v === "number" ? v.toFixed(d) : "—");
+  const hm = (ts) => new Date(ts * 1000).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+
+  async function api(path, opts = {}) {
+    const headers = { "content-type": "application/json" };
+    const res = await fetch(path, { ...opts, headers, body: opts.body ? JSON.stringify(opts.body) : undefined });
+    if (res.status === 401) { toast("请刷新并重新登录"); throw new Error("401"); }
+    const ct = res.headers.get("content-type") || "";
+    const data = ct.includes("json") ? await res.json() : null;
+    if (!res.ok) throw new Error(data?.error || data?.message || "请求失败，请检查 Hub 连接");
+    return data;
+  }
+  function toast(msg) {
+    const t = $("#toast"); t.textContent = msg; t.hidden = false;
+    clearTimeout(toast._t); toast._t = setTimeout(() => (t.hidden = true), 2600);
+  }
+
+  // ---------------- 页签
+  $$(".tabs button").forEach((b) => b.addEventListener("click", () => {
+    $$(".tabs button").forEach((x) => x.classList.toggle("active", x === b));
+    $$(".tab").forEach((t) => t.classList.toggle("active", t.id === "tab-" + b.dataset.tab));
+    loadTab(b.dataset.tab);
+  }));
+  function loadTab(name) {
+    if (name === "live") refreshLive();
+    if (name === "keeper") loadPlan();
+    if (name === "turtle") loadTurtles();
+    if (name === "devices") loadEvents();
+  }
+
+  // ---------------- 总览
+  async function refreshStatus() {
+    try { status = await api("/api/status"); } catch { return; }
+    const s = status, r = s.readings || {};
+    const mode = { normal: ["运行正常", "ok"], safe: ["安全模式", "crit"], thermostat: ["恒温器模式", "warn"] }[s.mode] || [s.mode, ""];
+    $("#modeChip").textContent = (s.simulation ? "模拟 · " : "") + mode[0];
+    $("#modeChip").className = "chip " + mode[1];
+    $("#speciesLine").textContent = `${s.species.name} · ${s.species.stage === "juvenile" ? "幼体" : "成体"}`;
+    $("#whereLine").textContent = POS[s.turtle_position.where] || POS.unknown;
+    $("#baskLine").textContent = `今日晒背 ${Math.round(s.basking_minutes_today || 0)} 分钟 · 活动度 ${s.activity.score ?? "—"}`;
+    const plan = s.plan.active;
+    $("#tWater").textContent = fmt(s.water_temp) + "℃";
+    const nowT = (s.now || "").slice(11, 16);
+    const day = nowT >= plan.lights.basking_on && nowT < plan.lights.basking_off;
+    $("#tWaterSub").textContent = `目标 ${fmt(day ? plan.water_temp_day : plan.water_temp_night)}℃`;
+    $("#tBask").textContent = fmt(r.bask_temp) + "℃";
+    const lamp = s.devices.basking_lamp?.state;
+    $("#tBaskSub").textContent = lamp == null ? "晒灯状态未知" : lamp ? "晒灯开" : "晒灯关";
+    $("#tTds").textContent = r.tds != null ? Math.round(r.tds) : "—";
+    $("#tTdsSub").textContent = "ppm";
+    $("#tLevel").textContent = r.level_low ? "偏低" : r.level_high ? "偏高" :
+      r.level_low === false && s.node?.online !== false ? "正常" : "待确认";
+    $("#tAir").textContent = `气温 ${fmt(r.air_temp)}℃ · 湿度 ${fmt(r.air_humidity, 0)}%`;
+    $("#alerts").innerHTML = (s.alerts || []).map((a) => `<div class="alert ${a.level}">${esc(a.message)}</div>`).join("");
+    renderTimeline(plan, s.plan, nowT);
+    if (!refreshStatus._thumbAt || Date.now() - refreshStatus._thumbAt > 30000) {
+      refreshStatus._thumbAt = Date.now();
+      $("#heroThumb").src = snapUrl();
+    }
+  }
+  function renderTimeline(plan, info, now) {
+    const items = [
+      [plan.lights.basking_on, "晒灯开"], [plan.lights.uvb_on, "UVB 开"],
+      ...plan.feedings.map((f) => [f.time, `喂食 ${f.units} 份（${{ pellet: "龟粮", protein: "蛋白质", greens: "蔬菜" }[f.food] || f.food}）`]),
+      [plan.lights.uvb_off, "UVB 关"], [plan.lights.basking_off, `晒灯关，夜间水温 ${fmt(plan.water_temp_night)}℃`],
+    ].sort((a, b) => a[0].localeCompare(b[0]));
+    $("#timeline").innerHTML = items.map(([t, txt]) => `<li class="${t <= now ? "past" : ""}"><span class="t">${t}</span>${esc(txt)}</li>`).join("");
+    const st = { active: ["执行中", "ok"], pending: ["待你确认", "warn"] }[info.status] || ["默认", ""];
+    $("#planChip").textContent = st[0]; $("#planChip").className = "chip " + st[1];
+    const tasks = plan.human_tasks || [];
+    $("#todo").innerHTML = tasks.length ? `<p class="muted">待你处理：${tasks.map((t) => esc(t.title)).join("、")}</p>` : "";
+  }
+  async function drawChart() {
+    let d; try { d = await api("/api/telemetry?keys=water_temp_1,bask_temp&hours=24"); } catch { return; }
+    const svg = $("#chart"), W = Math.max(200, Math.round(svg.clientWidth || 340)), H = 140, P = 6;
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    const all = [...d.series.water_temp_1, ...d.series.bask_temp];
+    if (!all.length) { svg.innerHTML = `<text x="10" y="70" fill="currentColor" font-size="12">还没有数据</text>`; return; }
+    const t0 = Math.min(...all.map((p) => p.t)), t1 = Math.max(...all.map((p) => p.t)) || t0 + 1;
+    const v0 = Math.floor(Math.min(...all.map((p) => p.v)) - 1), v1 = Math.ceil(Math.max(...all.map((p) => p.v)) + 1);
+    const x = (t) => P + ((t - t0) / Math.max(1, t1 - t0)) * (W - 2 * P);
+    const y = (v) => H - P - ((v - v0) / Math.max(1, v1 - v0)) * (H - 2 * P);
+    const path = (pts) => pts.map((p, i) => `${i ? "L" : "M"}${x(p.t).toFixed(1)},${y(p.v).toFixed(1)}`).join("");
+    svg.innerHTML = `<path d="${path(d.series.water_temp_1)}" fill="none" stroke="#2E8C8C" stroke-width="2"/>
+      <path d="${path(d.series.bask_temp)}" fill="none" stroke="#E8A33D" stroke-width="2"/>
+      <text x="${W - P}" y="12" text-anchor="end" font-size="10" fill="currentColor">${v1}℃</text>
+      <text x="${W - P}" y="${H - 8}" text-anchor="end" font-size="10" fill="currentColor">${v0}℃</text>`;
+    $("#chartNote").textContent = `每 ${Math.round(d.bucket_s / 60)} 分钟一个点`;
+  }
+
+  // ---------------- 直播
+  const snapUrl = () => (window.GH_DEMO ? window.GH_DEMO.snapshotUrl() : "/api/snapshot.jpg?t=" + Date.now());
+  function refreshLive() {
+    const live = status && status.camera.live_url;
+    $("#liveFrame").hidden = !live; $("#liveImg").hidden = !!live;
+    if (live) { if ($("#liveFrame").src !== live) $("#liveFrame").src = live; return; }
+    $("#liveImg").src = snapUrl();
+    $("#liveTime").textContent = "画面时间 " + new Date().toLocaleTimeString("zh-CN");
+  }
+  $("#refreshImg").addEventListener("click", refreshLive);
+  $$("[data-feed]").forEach((b) => b.addEventListener("click", async () => {
+    b.disabled = true;
+    try {
+      const r = await fetch("/api/feed", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ units: +b.dataset.feed }) }).then((x) => x.json());
+      $("#feedMsg").textContent = r.ok ? "投喂指令已确认，请观察实际出料" : (r.message || r.error || "未确认投喂结果");
+    } finally { b.disabled = false; }
+  }));
+
+  // ---------------- 管家
+  async function loadPlan() {
+    const d = await api("/api/plan");
+    const row = d.row, plan = d.active;
+    const st = row ? ({ active: ["执行中", "ok"], pending: ["待你确认", "warn"] }[row.status] || [row.status, ""]) : ["默认", ""];
+    $("#planStatus").textContent = st[0] + (row ? ` · ${{ ai: "AI", fallback_yesterday: "沿用昨日", default: "物种默认" }[row.source] || row.source}` : "");
+    $("#planStatus").className = "chip " + st[1];
+    $("#planSummary").textContent = plan.summary || "";
+    $("#planAdj").innerHTML = (row?.adjustments || []).map((a) => `<div class="adj">安全边界调整：${esc(a)}</div>`).join("");
+    $("#approveBtn").hidden = !(row && row.status === "pending");
+    $("#planHistory").innerHTML = d.recent.map((p) => `<li><span>${p.date}</span><span class="muted">${esc((p.summary || "").slice(0, 40))}</span></li>`).join("");
+  }
+  $("#approveBtn").addEventListener("click", async () => { await api("/api/plan/approve", { method: "POST", body: {} }); toast("已批准"); loadPlan(); });
+  $("#regenBtn").addEventListener("click", async (e) => {
+    e.target.disabled = true; toast("龟管家正在重新规划…");
+    try { await api("/api/plan/regenerate", { method: "POST", body: {} }); loadPlan(); refreshStatus(); } finally { e.target.disabled = false; }
+  });
+  function addMsg(text, who, actions = []) {
+    const div = document.createElement("div");
+    div.className = "msg " + who; div.textContent = text;
+    actions.forEach((a) => {
+      const box = document.createElement("div"); box.className = "action";
+      const devName = (status && status.devices[a.device] && status.devices[a.device].label) || a.device;
+      const label = a.type === "set_device" ? `${a.state ? "打开" : "关闭"}${devName} ${a.minutes} 分钟` : a.type === "feed" ? `喂 ${a.units} 份` : "重新生成今日计划";
+      box.innerHTML = `建议：${esc(label)}<br><span class="muted">${esc(a.reason)}</span><br>`;
+      const btn = document.createElement("button"); btn.className = "btn small"; btn.textContent = "确认执行";
+      btn.onclick = async () => { btn.disabled = true; const r = await api("/api/actions/execute", { method: "POST", body: { action: a } }); toast(r.ok ? "已执行" : "没有执行：" + (r.message || "")); };
+      box.appendChild(btn); div.appendChild(box);
+    });
+    $("#chatLog").appendChild(div); $("#chatLog").scrollTop = 1e9;
+  }
+  $("#chatForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = $("#chatInput").value.trim(); if (!msg) return;
+    $("#chatInput").value = ""; addMsg(msg, "me");
+    try { const r = await api("/api/chat", { method: "POST", body: { message: msg } }); addMsg(r.reply, "ai", r.actions || []); }
+    catch (err) { addMsg("出错了：" + err.message, "ai"); }
+  });
+
+  // ---------------- 龟龟
+  async function loadTurtles() {
+    const [t, h] = await Promise.all([api("/api/turtles"), api("/api/health")]);
+    $("#turtleCards").innerHTML = t.turtles.map((x) => `<div class="card"><div class="card-head"><h3>${esc(x.name)}</h3><span class="muted">${x.measured_at ? "更新于 " + hm(x.measured_at) : ""}</span></div>
+      <div class="tiles"><div class="tile"><div class="label">体重</div><div class="value">${fmt(x.weight_g)} g</div></div>
+      <div class="tile"><div class="label">背甲</div><div class="value">${fmt(x.shell_mm, 0)} mm</div></div></div>
+      <p class="muted">${x.history.length} 条测量记录</p></div>`).join("") || `<div class="card muted">还没有龟档案</div>`;
+    $("#mTurtle").innerHTML = t.turtles.map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join("");
+    $("#healthList").innerHTML = h.checks.map((c) => {
+      const [label, cls] = RISK[c.risk] || [c.risk, ""];
+      const src = c.image_url || (c.image ? `/api/snapshots/${encodeURIComponent(c.image)}` : "");
+      const img = src ? `<img class="thumb" src="${src}" alt="巡检抓拍">` : "";
+      return `<li>${img}<span style="flex:1">${esc(c.summary)}<br><span class="muted">${hm(c.ts)}</span></span><span class="chip ${cls}">${label}</span></li>`;
+    }).join("") || `<li class="muted">还没有巡检记录</li>`;
+    $("#feedList").innerHTML = t.feedings.map((f) => `<li><span>${hm(f.ts)} · ${f.units} 份 · ${f.source === "manual" ? "手动" : "计划"}</span><span class="muted">${f.eaten_ratio != null ? "吃掉约 " + Math.round(f.eaten_ratio * 100) + "%" : "待复核"}</span></li>`).join("") || `<li class="muted">还没有喂食记录</li>`;
+  }
+  $("#measureForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const id = $("#mTurtle").value; if (!id) return;
+    await api(`/api/turtles/${id}/measurements`, { method: "POST", body: { weight_g: +$("#mWeight").value || null, shell_mm: +$("#mShell").value || null } });
+    toast("已记录"); loadTurtles();
+  });
+  $("#healthBtn").addEventListener("click", async (e) => {
+    e.target.disabled = true; toast("正在巡检…");
+    try { await api("/api/health/run", { method: "POST", body: {} }); loadTurtles(); } finally { e.target.disabled = false; }
+  });
+
+  // ---------------- 设备
+  setupTuya({ api, toast, refresh: async () => { await refreshStatus(); renderDevices(); } });
+  function meterText(d) {
+    const parts = [];
+    if (d.power_w != null) parts.push(fmt(d.power_w) + " W");
+    if (d.energy_kwh != null) parts.push(fmt(d.energy_kwh, 3) + " kWh");
+    if (!parts.length) return "";
+    return "<br><span class='why'>" + (d.power_scope === "total" ? "整排合计" : "单孔") + " · " + parts.join(" / ") + "</span>";
+  }
+  function renderDevices() {
+    if (!status) return;
+    $("#tuyaOpen").hidden = !status.tuya_setup || status.simulation;
+    $("#tuyaHint").hidden = window.GH_DEMO || !$("#tuyaOpen").hidden;
+    $("#tuyaHint").textContent = status.simulation ? "模拟模式不会连接真实设备。关闭模拟后可接入涂鸦。" : "请设置 Hub 管理员令牌并登录，再接入涂鸦。";
+    $("#feederStatus").textContent = status.feeder?.driver === "tuya_feeder" ? "喂食器已绑定 · 前往直播页手动投喂" : "";
+    $("#deviceList").innerHTML = Object.entries(status.devices).map(([name, d]) => `<li>
+      <span><span class="state ${d.state == null ? "unknown" : d.state ? "on" : ""}"></span><span class="name">${esc(d.label)} · ${d.state == null ? "待确认" : d.state ? "开" : "关"}</span>
+      <br><span class="why">${d.driver === "tuya" ? "DP " + esc(d.dp ?? 1) + " · " : ""}${esc(d.error || d.reason || "等待回读")}</span>${meterText(d)}</span>
+      <span class="ctrl" ${status.role === "viewer" ? "hidden" : ""}><button class="btn small" data-dev="${esc(name)}" data-state="on">开</button><button class="btn small ghost" data-dev="${esc(name)}" data-state="off">关</button><button class="btn small ghost" data-dev="${esc(name)}" data-state="auto">自动</button></span></li>`).join("") || '<li class="muted">暂无开关设备</li>';
+    $$("[data-dev]").forEach((b) => b.addEventListener("click", async () => {
+      const st = b.dataset.state;
+      b.disabled = true;
+      try {
+        await api(`/api/devices/${b.dataset.dev}`, { method: "POST", body: { state: st === "auto" ? "auto" : st === "on", minutes: 30 } });
+        toast(st === "auto" ? "已交回自动控制" : "手动控制 30 分钟（安全规则仍然优先）");
+      } catch (e) { toast(e.message); }
+      await refreshStatus(); renderDevices();
+    }));
+    $("#simCard").hidden = !status.simulation;
+    $$("[data-fault]").forEach((c) => { c.checked = (status.sim_faults || []).includes(c.dataset.fault); });
+  }
+  async function loadEvents() {
+    renderDevices();
+    const d = await api("/api/events?limit=60");
+    $("#eventList").innerHTML = d.events.map((e) => `<li><span>${esc(e.message)}<br><span class="muted">${hm(e.ts)}</span></span><span class="chip ${e.level === "critical" ? "crit" : e.level === "warning" ? "warn" : ""}">${{ info: "信息", warning: "警告", critical: "紧急" }[e.level]}</span></li>`).join("");
+  }
+  $("#waterChanged").addEventListener("click", async () => { await api("/api/water-changed", { method: "POST", body: {} }); toast("已记录换水"); });
+  $$("[data-fault]").forEach((c) => c.addEventListener("change", async () => {
+    await api("/api/sim/fault", { method: "POST", body: { fault: c.dataset.fault, on: c.checked } });
+    toast(c.checked ? "已注入故障，看看安全规则怎么处理" : "已解除故障"); await refreshStatus(); loadEvents();
+  }));
+
+  // ---------------- 设置
+  $("#settingsBtn").addEventListener("click", async () => {
+    try { meta = await api("/api/meta"); } catch { meta = null; }
+    if (meta) {
+      $("#sSpecies").innerHTML = meta.species.map((s) => `<option value="${s.id}" ${s.id === meta.current ? "selected" : ""}>${esc(s.name)}</option>`).join("");
+      $("#sApproval").value = meta.approval;
+    }
+    $("#settings").showModal();
+  });
+  $("#settings").addEventListener("close", async () => {
+    if ($("#settings").returnValue !== "save") return;
+    try {
+      await api("/api/settings", { method: "POST", body: { species: $("#sSpecies").value, approval: $("#sApproval").value, owner_notes: $("#sNotes").value } });
+      toast("已保存");
+    } catch (e) { toast("保存失败：" + e.message); }
+    refreshStatus().then(renderDevices);
+  });
+
+  // ---------------- 启动
+  refreshStatus().then(() => { drawChart(); renderDevices(); });
+  setInterval(() => { refreshStatus().then(() => { if ($("#tab-devices").classList.contains("active")) renderDevices(); }); }, 5000);
+  setInterval(drawChart, window.GH_DEMO ? 5000 : 60000);
+  setInterval(() => { if ($("#tab-live").classList.contains("active")) refreshLive(); }, 5000);
+})();
+
+</script>
+</body>
+</html>

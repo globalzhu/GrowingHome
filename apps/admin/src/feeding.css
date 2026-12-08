@@ -1,0 +1,109 @@
+.feeding .feed-title {
+  padding: 20px 22px;
+  border-radius: 18px;
+  background: var(--pine);
+  color: #fff;
+}
+.feeding .feed-title p {
+  font-size: 14px;
+  color: #e4f4e9;
+}
+.feeding .feed-title button {
+  color: #203f34;
+  background: #ffcf89;
+  border: 0;
+}
+.feeding .feed-filter,
+.feeding .feed-pair {
+  display: grid;
+  gap: 12px;
+  align-items: end;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+.feeding .feed-filter {
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+}
+.feeding .feed-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 350px), 1fr));
+  gap: 14px;
+  align-items: start;
+}
+.feeding .feed-grid:empty {
+  display: none;
+}
+.feeding .feed-breakdown {
+  background: #f3f7f1;
+  border-radius: 13px;
+  padding: 14px;
+}
+.feeding .feed-line {
+  display: grid;
+  grid-template-columns: 55px minmax(0, 1fr);
+  gap: 8px;
+}
+.feeding .feed-line strong {
+  color: #186146;
+  font-size: 16px;
+}
+.feeding .feed-line + .feed-line {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+  margin-top: 5px;
+}
+.feeding .feed-line small {
+  font-size: 13px;
+}
+.feeding .feed-entry input[type="time"] {
+  min-width: 0;
+  appearance: none;
+}
+.feeding .feed-entry select {
+  padding-inline: 8px;
+}
+.feeding .feed-entry label {
+  font-size: 14px;
+}
+.cards .planned-portion {
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: #eef4ea;
+  color: #264b3a;
+  line-height: 1.55;
+}
+.cards .meal-time {
+  width: 100%;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+@media (max-width: 570px) {
+  .feeding .feed-title {
+    padding: 16px;
+    gap: 10px;
+  }
+  .feeding .feed-title h2 {
+    font-size: 18px;
+  }
+  .feeding .feed-title button {
+    padding-inline: 10px;
+  }
+  .feeding .feed-filter {
+    grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+    gap: 9px;
+  }
+  .feeding .feed-pair {
+    gap: 9px;
+  }
+  .feeding .feed-entry {
+    padding: 12px;
+  }
+  .feeding .feed-pair :is(input, select) {
+    padding-inline: 6px;
+  }
+}
+@media (max-width: 355px) {
+  .feeding .feed-pair,
+  .feeding .feed-filter {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

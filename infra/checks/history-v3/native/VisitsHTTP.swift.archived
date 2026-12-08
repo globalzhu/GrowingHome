@@ -1,0 +1,96 @@
+import Foundation
+
+@main struct VisitsHTTP {
+    static func main() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let url = URL(string: env["GH_CHECK_ORIGIN"]!)!
+        let owner = "visitor"
+        func session(_ user: String, _ token: String) -> Client {
+            Client(testOrigin: url, testIdentity: Tokens(access_token: token,
+                refresh_token: "unused", user_id: user, device_token: nil))
+        }
+        let client = session(owner, env["GH_CHECK_TOKEN"]!)
+        let other = session("other", env["GH_CHECK_OTHER"]!)
+        let schedule: VisitSchedule = try await client.request(.visitSlots, owner: owner)
+        let initial: VisitWallet = try await client.request(.myVisits, owner: owner)
+        switch env["GH_CHECK_STAGE"] {
+        case "book":
+            precondition(schedule.enabled && !schedule.guardian && !schedule.keeper_priority && initial.enabled && initial.items.isEmpty)
+            precondition(schedule.items.count == 3)
+            let free = schedule.items[0], paid = schedule.items[1], early = schedule.items[2]
+            precondition(free.bookable && free.price_minor == 0 && paid.bookable && paid.price_minor == 650)
+            precondition(free.site_id == "garden" && free.site_name == "Garden" && free.guide == "Guided tour")
+            precondition(free.start.timeIntervalSince(free.admission) == 900)
+            precondition(free.end.timeIntervalSince(free.start) == 3600)
+            precondition(!early.bookable && early.priority_only && early.remaining == 1)
+            do {
+                _ = try await VisitAttempt(owner: owner, slot: early).book(client: client)
+                fatalError("Early admission without guardian status")
+            } catch let error as APIError { precondition(error.error.code == "VISIT_PRIORITY") }
+            for pet in ["pip", "clover"] {
+                let order: Order = try await client.request(.createOrder,
+                    body: payload(["slot_id": pet + "-2027-02-03-snack"]), key: pet, owner: owner)
+                let _: Order = try await client.request(.pay, id: order.id, body: payload(), key: order.id, owner: owner)
+            }
+            let admission = VisitAttempt(owner: owner, slot: free)
+            let pass = try await admission.book(client: client)
+            let repeatPass = try await admission.book(client: client)
+            precondition(pass.can_cancel && pass.state == "approved" && pass.admissionCode != nil)
+            precondition(pass.id == repeatPass.id && pass.admissionCode == repeatPass.admissionCode)
+            let purchase = VisitAttempt(owner: owner, slot: paid)
+            do {
+                _ = try await purchase.book(client: other)
+                fatalError("Checkout followed a different account")
+            } catch is CancellationError {}
+            do {
+                _ = try await purchase.book(client: client)
+                fatalError("Late-night visit charge missing confirmation")
+            } catch let error as APIError { precondition(error.error.code == "NIGHT_CONFIRMATION_REQUIRED") }
+            let before: VisitWallet = try await client.request(.myVisits, owner: owner)
+            precondition(before.items.count == 1 && before.active(for: paid.id) == nil)
+            let ticket = try await purchase.book(client: client, confirmed: true)
+            let recovered = try await purchase.book(client: client)
+            precondition(ticket.id == recovered.id && ticket.admissionCode != nil && ticket.slot.remaining == 0)
+            let after: SpendingStatus = try await client.request(.spendingStatus, owner: owner)
+            precondition(after.spent_minor == 850 && after.reserved_minor == 0 && !after.night_confirmation)
+            let isolated: VisitWallet = try await other.request(.myVisits, owner: "other")
+            precondition(isolated.items.isEmpty)
+            let priority: VisitSchedule = try await other.request(.visitSlots, owner: "other")
+            precondition(!priority.guardian && priority.keeper_priority)
+            let unlocked = priority.items.first { $0.id == early.id }!
+            precondition(unlocked.priority_only && unlocked.bookable)
+            let earlyPass = try await VisitAttempt(owner: "other", slot: unlocked).book(client: other)
+            precondition(earlyPass.admissionCode != nil && earlyPass.can_cancel)
+            _ = try await earlyPass.cancel(client: other, owner: "other")
+            do {
+                _ = try await ticket.cancel(client: other, owner: "other")
+                fatalError("Cancellation crossed accounts")
+            } catch let error as APIError { precondition(error.error.code == "NOT_FOUND") }
+            for _ in 0..<2 {
+                let cancelled = try await ticket.cancel(client: client, owner: owner)
+                precondition(cancelled.state == "declined" && cancelled.cancelled_ms != nil)
+                precondition(cancelled.refunded_minor == 650 && cancelled.admissionCode == nil && !cancelled.can_cancel)
+            }
+            let net: SpendingStatus = try await client.request(.spendingStatus, owner: owner)
+            precondition(net.spent_minor == 200 && net.reserved_minor == 0)
+            let refreshed: VisitSchedule = try await client.request(.visitSlots, owner: owner)
+            precondition(refreshed.items[1].remaining == 1 && refreshed.items[1].bookable)
+            // Only the parent process receives this temporary code for the simulated gate.
+            print(pass.admissionCode!)
+        case "history":
+            precondition(!schedule.enabled && schedule.items.isEmpty && !initial.enabled && initial.items.count == 2)
+            let used = initial.items.first { $0.state == "completed" }!
+            let cancelled = initial.items.first { $0.state == "declined" }!
+            precondition(used.redeemed_ms != nil && used.refunded_minor == 0)
+            precondition(cancelled.refunded_minor == 650 && cancelled.cancelled_ms != nil)
+            precondition(initial.items.allSatisfy { $0.admissionCode == nil && $0.code == nil && !$0.can_cancel })
+            let notes: Items<Note> = try await client.request(.notices, owner: owner)
+            let refs = notes.items.filter { $0.kind == "visit.booked" }.map(\.ref)
+            precondition(Set(refs) == Set([used.id, cancelled.id]) && refs.count == 2)
+            precondition(notes.items.filter { $0.kind == "visit.redeemed" && $0.ref == used.id }.count == 1)
+            precondition(notes.items.filter { $0.kind == "visit.cancelled" && $0.ref == cancelled.id }.count == 1)
+            print("Swift verified free and paid visits, night consent, account isolation, replay, refunds, admission and ticket history.")
+        default: fatalError("Unknown test stage")
+        }
+    }
+}

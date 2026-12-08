@@ -1,0 +1,432 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { operations } from "../packages/contracts/operations";
+import { database, type Row } from "../services/api/db";
+import { DAY, nonce, one, sha } from "../services/api/base";
+import { server } from "../services/api/server";
+import { openStock } from "../services/api/retail";
+
+const start = Date.parse("2026-12-08T12:00:00Z");
+const cards = { good: "park-postcards", quantity: 2, expected_price: 400 },
+  tote = { good: "tote", quantity: 1, expected_price: 650 };
+const contents = [cards, tote];
+async function setup(t: test.TestContext) {
+  const db = await database(),
+    clock = { now: start };
+  const env = {
+    now: () => clock.now,
+    local: true,
+    secret: nonce(),
+    staffKeys: { operations: nonce() },
+    mail: async () => {},
+    mediaBase: "",
+  };
+  const app = await server(db, env, ".local/media");
+  await app.listen(0, "127.0.0.1");
+  const url = await app.getUrl();
+  t.after(async () => {
+    await app.close();
+    await db.close();
+  });
+  const headers: Record<string, Record<string, string>> = {};
+  await db.tx(async (sql) => {
+    for (const user of ["alice", "bob", "teen", "guest"]) {
+      await sql(
+        "insert into users(id,nickname,adult,guest,created_ms) values($1,$1,$2,$3,$4)",
+        [user, user !== "teen", user === "guest", start],
+      );
+      await sql(
+        "insert into sessions(id,user_id,access_hash,refresh_hash,access_until,refresh_until) values($1,$1,$2,$2,$3,$3)",
+        [user, sha(user), start + 7 * DAY],
+      );
+      headers[user] = { authorization: "Bearer " + user };
+    }
+    await sql(
+      "insert into goods(id,kind,name,price,stock,state) values('tote','physical','周末帆布袋',650,10,'open')",
+    );
+    await openStock(sql, start);
+  });
+  async function api(
+    role: string,
+    op: keyof typeof operations,
+    id = "",
+    body?: Row,
+    status: number | number[] = 200,
+    key: string | null = nonce(),
+  ) {
+    const route = operations[op];
+    const r = await fetch(
+      url + route.path.replace("{id}", encodeURIComponent(id)),
+      {
+        method: route.method,
+        headers: {
+          "content-type": "application/json",
+          ...headers[role],
+          ...(key ? { "idempotency-key": key } : {}),
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      },
+    );
+    const value = await r.json();
+    assert.ok(
+      [status].flat().includes(r.status),
+      op + " " + r.status + " " + JSON.stringify(value.error),
+    );
+    if (op === "staffLogin")
+      headers[role] = {
+        cookie: r.headers.get("set-cookie")!.split(";")[0],
+        "x-csrf-token": value.csrf,
+      };
+    if (r.ok && ["cartOrders", "cartOrder"].includes(op))
+      assert.match(r.headers.get("cache-control") ?? "", /no-store/);
+    return value;
+  }
+  const addresses: Record<string, string> = {};
+  for (const user of ["alice", "bob", "teen"]) {
+    addresses[user] = (
+      await api(user, "address", "", {
+        recipient: user,
+        delivery: user + " private delivery",
+      })
+    ).id;
+  }
+  const draft = (user = "alice", items: Row[] = contents) => ({
+    address: addresses[user],
+    items,
+  });
+  const stock = () =>
+    db.tx(async (sql) =>
+      Object.fromEntries(
+        (
+          await sql(
+            "select id,stock from goods where kind='physical' and id in ('tote','park-postcards')",
+          )
+        ).map((r) => [r.id, r.stock]),
+      ),
+    );
+  return { api, db, stock, clock, env, draft };
+}
+
+test("cart locks one price and allocates stock once, even with checkout and payment retries or separate shipments", async (t) => {
+  const { api, db, stock, draft, env } = await setup(t);
+  const key = nonce();
+  const [first, replay] = await Promise.all([
+    api("alice", "cartCheckout", "", draft(), 200, key),
+    api("alice", "cartCheckout", "", draft("alice", [tote, cards]), 200, key),
+  ]);
+  assert.deepEqual(first, replay);
+  assert.equal(first.state, "pending");
+  assert.equal(first.amount, 1450);
+  assert.equal(first.expires_ms, start + 900000);
+  assert.equal(first.items.length, 2);
+  assert.deepEqual(await stock(), { "park-postcards": 13, tote: 9 });
+  assert.equal(
+    (await api("alice", "cartCheckout", "", draft("alice", [tote]), 409, key))
+      .error.code,
+    "IDEMPOTENCY_CONFLICT",
+  );
+  const child = first.items[0].id;
+  for (const op of ["retailPay", "cancelRetail"] as const) {
+    assert.equal(
+      (await api("alice", op, child, {}, 409)).error.code,
+      "CART_ORDER_REQUIRED",
+    );
+    await api("bob", op, child, {}, 404);
+  }
+  await api(
+    "alice",
+    "purchase",
+    "",
+    { ...cards, address: first.address },
+    400,
+    "cart-line:" + first.id + ":0",
+  );
+  const receipts = await api("alice", "retailOrders");
+  assert.equal(receipts.items.length, 2);
+  assert.ok(receipts.items.every((i: Row) => i.cart_id === first.id));
+  await db.tx((sql) =>
+    sql("update goods set price=900,name='新款',listed=false where id='tote'"),
+  );
+  assert.deepEqual(
+    await api("alice", "cartCheckout", "", draft(), 200, key),
+    first,
+  );
+  const charge = nonce();
+  const paid = await Promise.all(
+    [charge, charge, nonce()].map((k) =>
+      api("alice", "cartPay", first.id, {}, 200, k),
+    ),
+  );
+  assert.deepEqual(paid[0], paid[1]);
+  assert.deepEqual(paid[0], paid[2]);
+  assert.equal(paid[0].amount, 1450);
+  assert.equal(paid[0].state, "paid");
+  assert.ok(paid[0].items.every((r: Row) => r.state === "paid"));
+  const bag = paid[0].items.find((r: Row) => r.good === "tote");
+  assert.equal(bag.name, "周末帆布袋");
+  assert.equal(bag.unit_price, 650);
+  await api("alice", "cartCancel", first.id, {}, 409);
+  await api("operations", "staffLogin", "", {
+    role: "operations",
+    password: env.staffKeys.operations,
+  });
+  await api("operations", "ship", child, { tracking: "LOCAL-TRACK" });
+  const shipped = await api("alice", "cartOrder", first.id);
+  assert.equal(shipped.state, "paid");
+  assert.deepEqual(shipped.items.map((r: Row) => r.state).sort(), [
+    "paid",
+    "shipped",
+  ]);
+  assert.deepEqual(
+    await api("alice", "cartPay", first.id, {}, 200, charge),
+    shipped,
+  );
+  assert.deepEqual(await stock(), { "park-postcards": 13, tote: 9 });
+  await db.tx(async (sql) => {
+    assert.deepEqual(await sql("select cart_id,amount from cart_payments"), [
+      { cart_id: first.id, amount: 1450 },
+    ]);
+    assert.deepEqual(
+      await sql("select ref from notices where kind='shop.paid'"),
+      [{ ref: first.id }],
+    );
+    assert.deepEqual(
+      await sql(
+        "select kind,count(*)::int n,sum(delta)::int d from stock_events where kind in ('reserve','sale','release') group by kind order by kind",
+      ),
+      [
+        { kind: "reserve", n: 2, d: -3 },
+        { kind: "sale", n: 2, d: 0 },
+      ],
+    );
+    const details = JSON.stringify(
+      await sql("select detail from audit where action like 'cart.%'"),
+    );
+    assert.ok(
+      !details.includes(first.address) &&
+        !details.includes(key) &&
+        !details.includes("private delivery"),
+    );
+  });
+});
+
+test("cart validates roles, owner, quantities, current price and cumulative cap and rolls back earlier reservations on any line failure", async (t) => {
+  const { api, db, draft, stock } = await setup(t);
+  const before = await stock();
+  await api("", "cartOrders", "", undefined, 401);
+  await api("guest", "cartCheckout", "", draft(), 403);
+  await api("teen", "cartCheckout", "", draft("teen"), 403);
+  await api("alice", "cartCheckout", "", draft(), 400, null);
+  assert.equal(
+    (await api("alice", "cartCheckout", "", draft("bob"), 404)).error.code,
+    "ADDRESS_NOT_FOUND",
+  );
+  for (const bad of [
+    [],
+    Array(21).fill(cards),
+    [{ ...cards, quantity: 0 }],
+    [{ ...cards, quantity: 21 }],
+    [{ ...cards, quantity: 1.2 }],
+    [{ ...cards, expected_price: 0 }],
+    [{ ...cards, expected_price: 1_000_001 }],
+    [{ ...cards, amount: 1 }],
+  ])
+    await api("alice", "cartCheckout", "", draft("alice", bad), 422);
+  for (const [items, status, code] of [
+    [[cards, cards], 422, "DUPLICATE_GOOD"],
+    [
+      [cards, { good: "pond-hide", quantity: 1, expected_price: 100 }],
+      422,
+      "CART_PHYSICAL_ONLY",
+    ],
+    [[cards, { ...tote, expected_price: 649 }], 409, "PRICE_CHANGED"],
+    [[cards, { ...tote, quantity: 11 }], 409, "OUT_OF_STOCK"],
+  ] as const)
+    assert.equal(
+      (
+        await api(
+          "alice",
+          "cartCheckout",
+          "",
+          draft("alice", [...items]),
+          status,
+        )
+      ).error.code,
+      code,
+    );
+  const cap = (value: number) =>
+    db.tx((sql) =>
+      sql(
+        "update users set settings=jsonb_build_object('daily_cap_minor',$1::int) where id='alice'",
+        [value],
+      ),
+    );
+  await cap(1449);
+  const key = nonce();
+  assert.equal(
+    (await api("alice", "cartCheckout", "", draft(), 409, key)).error.code,
+    "SPENDING_LIMIT",
+  );
+  assert.deepEqual(await stock(), before);
+  await db.tx(async (sql) => {
+    for (const table of [
+      "retail",
+      "cart_orders",
+      "cart_lines",
+      "cart_requests",
+      "retail_snapshots",
+    ])
+      assert.deepEqual(await sql("select 1 from " + table), [], table);
+    assert.deepEqual(
+      await sql("select 1 from stock_events where kind<>'opening'"),
+      [],
+    );
+  });
+  await cap(1450);
+  const valid = await api("alice", "cartCheckout", "", draft(), 200, key);
+  assert.equal(valid.amount, 1450);
+  assert.equal(
+    (
+      await api(
+        "alice",
+        "purchase",
+        "",
+        { ...tote, address: valid.address },
+        409,
+      )
+    ).error.code,
+    "SPENDING_LIMIT",
+  );
+  for (const op of ["cartPay", "cartCancel"] as const) {
+    await api("bob", op, valid.id, {}, 404);
+    await api("alice", op, valid.id, {}, 400, null);
+  }
+  await api("bob", "cartOrder", valid.id, undefined, 404);
+  assert.deepEqual((await api("bob", "cartOrders")).items, []);
+  const other = await api("bob", "cartCheckout", "", draft("bob"), 200, key);
+  assert.notEqual(other.id, valid.id);
+  assert.equal((await api("alice", "cartOrders")).items.length, 1);
+});
+
+test("cart cancellation, expiry at the exact cutoff and purchase races restore inventory once without partially settling", async (t) => {
+  const { api, db, draft, clock, stock } = await setup(t);
+  const before = await stock();
+  const first = await api("alice", "cartCheckout", "", draft());
+  const cancel = nonce();
+  const both = await Promise.all(
+    [cancel, cancel, nonce()].map((key) =>
+      api("alice", "cartCancel", first.id, {}, 200, key),
+    ),
+  );
+  assert.ok(
+    both.every(
+      (r) =>
+        r.state === "cancelled" &&
+        r.items.every((i: Row) => i.state === "cancelled"),
+    ),
+  );
+  await api("alice", "cartPay", first.id, {}, 409);
+  assert.deepEqual(await stock(), before);
+  const second = await api("alice", "cartCheckout", "", draft());
+  assert.equal(
+    (await api("alice", "cartCancel", second.id, {}, 409, cancel)).error.code,
+    "IDEMPOTENCY_CONFLICT",
+  );
+  clock.now = second.expires_ms - 1;
+  assert.equal((await api("alice", "cartOrder", second.id)).state, "pending");
+  clock.now++;
+  assert.equal(
+    (await api("alice", "cartPay", second.id, {}, 409)).error.code,
+    "ORDER_EXPIRED",
+  );
+  assert.deepEqual(await stock(), before);
+  assert.equal((await api("alice", "cartOrder", second.id)).state, "cancelled");
+  await api("alice", "cartCancel", second.id, {});
+  await db.tx(async (sql) => {
+    assert.equal(
+      (await sql("select order_id from stock_events where kind='release'"))
+        .length,
+      4,
+    );
+    assert.deepEqual(await sql("select 1 from cart_payments"), []);
+    await sql("update goods set stock=1 where id='tote'");
+  });
+  const buyers = await Promise.all(
+    ["alice", "bob"].map((role) =>
+      api(role, "cartCheckout", "", draft(role), [200, 409]),
+    ),
+  );
+  assert.equal(buyers.filter((r) => r.state === "pending").length, 1);
+  assert.equal(buyers.find((r) => r.error).error.code, "OUT_OF_STOCK");
+  const winner = buyers[0].id ? "alice" : "bob",
+    id = buyers.find((r) => r.id).id;
+  assert.deepEqual(await stock(), { "park-postcards": 13, tote: 0 });
+  const race = await Promise.all(
+    (["cartPay", "cartCancel"] as const).map((op) =>
+      api(winner, op, id, {}, [200, 409]),
+    ),
+  );
+  assert.equal(race.filter((r) => r.error).length, 1);
+  const result = await api(winner, "cartOrder", id);
+  assert.ok(result.state === "paid" || result.state === "cancelled");
+  assert.ok(result.items.every((r: Row) => r.state === result.state));
+  const paid = result.state === "paid";
+  assert.deepEqual(await stock(), {
+    "park-postcards": paid ? 13 : 15,
+    tote: paid ? 0 : 1,
+  });
+  assert.equal(
+    (await db.tx((sql) => sql("select * from cart_payments"))).length,
+    Number(paid),
+  );
+});
+
+test("cart list retains older open reservations, limits closed history and keeps maximum USD totals integral", async (t) => {
+  const { api, db, draft, clock } = await setup(t);
+  const held = await api("alice", "cartCheckout", "", draft());
+  clock.now++;
+  await db.tx(async (sql) => {
+    // Simulate a long settled history without issuing 120 HTTP mutations.
+    await sql(
+      "insert into cart_orders select 'old-'||i,'alice',$1::bigint+i,$1::bigint+i+900000,650 from generate_series(1,60) i",
+      [clock.now],
+    );
+    await sql(
+      "insert into retail(id,owner_id,good,qty,amount,idem,address,state,ts) select id,'alice','tote',1,650,id,$1,'cancelled',created_ms from cart_orders where id like 'old-%'",
+      [held.address],
+    );
+    await sql(
+      "insert into cart_lines select id,id,0 from cart_orders where id like 'old-%'",
+    );
+    await sql(
+      "insert into goods(id,kind,name,price,stock,state) select 'bulk-'||i,'physical','Item '||i,1000000,20,'open' from generate_series(1,20) i",
+    );
+    await openStock(sql, clock.now);
+  });
+  const list = await api("alice", "cartOrders");
+  assert.equal(list.items.length, 51);
+  assert.equal(list.items[0].id, held.id);
+  assert.equal(list.items[1].id, "old-60");
+  assert.equal((await api("alice", "cartOrder", "old-1")).state, "cancelled");
+  const items = Array.from({ length: 20 }, (_, i) => ({
+    good: "bulk-" + (i + 1),
+    expected_price: 1_000_000,
+    quantity: 20,
+  }));
+  const bulk = await api("alice", "cartCheckout", "", draft("alice", items));
+  assert.equal(bulk.amount, 400_000_000);
+  assert.equal(bulk.items.length, 20);
+  const payment = await api("alice", "cartPay", bulk.id, {});
+  assert.equal(payment.amount, 400_000_000);
+  assert.equal(payment.currency, "USD");
+  assert.equal(
+    (
+      await db.tx((sql) =>
+        one(sql, "select amount from cart_payments where cart_id=$1", [
+          bulk.id,
+        ]),
+      )
+    ).amount,
+    bulk.amount,
+  );
+});

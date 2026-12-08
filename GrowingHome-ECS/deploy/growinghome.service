@@ -1,0 +1,30 @@
+[Unit]
+Description=GrowingHome private simulator
+After=network.target
+
+[Service]
+Type=simple
+User=growinghome
+Group=growinghome
+WorkingDirectory=/opt/growinghome/hub
+EnvironmentFile=/etc/growinghome/hub.env
+Environment=PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+ExecStart=/opt/growinghome/venv/bin/python /opt/growinghome/hub/shared.py
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/growinghome
+MemoryMax=512M
+TasksMax=64
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

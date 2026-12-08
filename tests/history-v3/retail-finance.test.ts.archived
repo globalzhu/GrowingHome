@@ -1,0 +1,392 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { operations } from "../packages/contracts/operations";
+import { DAY, day, sha, uuid } from "../services/api/base";
+import { database, type Row } from "../services/api/db";
+import { financeTick } from "../services/api/finance";
+import { server } from "../services/api/server";
+
+async function setup(t: test.TestContext) {
+  const db = await database();
+  let now = Date.parse("2027-03-01T13:00:00Z");
+  const keys: Record<string, string> = {
+    support: uuid(),
+    finance: uuid(),
+    admin: uuid(),
+    operations: uuid(),
+    keeper: uuid(),
+  };
+  const env = {
+    now: () => now,
+    local: true,
+    staffKeys: keys,
+    secret: uuid(),
+    mediaBase: "",
+    mail: async () => {},
+  };
+  const app = await server(db, env, ".local/media");
+  await app.listen(0, "127.0.0.1");
+  t.after(async () => {
+    await app.close();
+    await db.close();
+  });
+  const origin = await app.getUrl();
+  const sql = (q: string, ...params: any[]) => db.tx((s) => s(q, params));
+  await sql(
+    "insert into users(id,nickname,adult,guest,created_ms) values('buyer','secret-name',true,false,$1)",
+    now,
+  );
+  await sql(
+    "insert into sessions(id,user_id,access_hash,refresh_hash,access_until,refresh_until) values('buyer','buyer',$1,$2,$3,$3)",
+    sha("token"),
+    sha(uuid()),
+    now + 10 * DAY,
+  );
+  await sql(
+    "insert into goods(id,kind,name,price,stock,state) values('bag','physical','Canvas',200,10,'open')",
+  );
+  const sessions: Record<string, Record<string, string>> = {
+    buyer: { authorization: "Bearer token" },
+  };
+  async function api(
+    who: string,
+    op: keyof typeof operations,
+    id = "",
+    data?: object,
+    status: number | number[] = 200,
+    query = "",
+  ) {
+    const spec = operations[op];
+    const r = await fetch(origin + spec.path.replace("{id}", id) + query, {
+      method: spec.method,
+      headers: {
+        "content-type": "application/json",
+        "idempotency-key": uuid(),
+        ...sessions[who],
+      },
+      body: data === undefined ? undefined : JSON.stringify(data),
+    });
+    const v = await r.json();
+    assert.ok(
+      [status].flat().includes(r.status),
+      op + " " + r.status + " " + JSON.stringify(v),
+    );
+    if (op === "staffLogin")
+      sessions[who] = {
+        cookie: r.headers.get("set-cookie")!.split(";")[0],
+        "x-csrf-token": v.csrf,
+      };
+    return v;
+  }
+  const login = (role: string) =>
+    api(role, "staffLogin", "", { role, password: keys[role] });
+  for (const role of Object.keys(keys)) await login(role);
+  const address = (
+    await api("buyer", "address", "", {
+      recipient: "secret-recipient",
+      delivery: "secret-delivery",
+    })
+  ).id;
+  const cart = async () => {
+    const order = await api("buyer", "cartCheckout", "", {
+      address,
+      items: [
+        { good: "bag", quantity: 2, expected_price: 200 },
+        { good: "park-postcards", quantity: 1, expected_price: 400 },
+      ],
+    });
+    return api("buyer", "cartPay", order.id, {});
+  };
+  const single = async () => {
+    const o = await api("buyer", "purchase", "", {
+      good: "bag",
+      quantity: 1,
+      expected_price: 200,
+      address,
+    });
+    return api("buyer", "retailPay", o.id, {});
+  };
+  const ticket = async (retail_id: string) => {
+    const q = await api("buyer", "createTicket", "", {
+      retail_id,
+      category: "order",
+      body: "private ticket text",
+      request_id: uuid(),
+    });
+    await api("support", "claimTicket", q.id, {});
+    return q.id as string;
+  };
+  const ask = (id: string, amount_minor: number, status = 200, key = uuid()) =>
+    api(
+      "support",
+      "requestRefund",
+      id,
+      { amount_minor, reason: "private grounds", request_id: key },
+      status,
+    );
+  const review = (
+    role: string,
+    id: string,
+    status = 200,
+    decision = "approved",
+  ) =>
+    api(
+      role,
+      "reviewRefund",
+      id,
+      { decision, note: "private resolution" },
+      status,
+    );
+  const check = async (ms: number) => {
+    now += ms;
+    await db.tx((s) => financeTick(s, env, now));
+  };
+  const report = (date?: string) =>
+    api(
+      "finance",
+      "financeReconciliation",
+      "",
+      undefined,
+      200,
+      date ? "?day=" + date : "",
+    );
+  const stock = async () =>
+    Number((await sql("select stock from goods where id='bag'"))[0].stock);
+  return {
+    sql,
+    api,
+    cart,
+    single,
+    ticket,
+    ask,
+    review,
+    stock,
+    report,
+    check,
+    login,
+    now: () => now,
+  };
+}
+
+test("one checkout, two support cases, cumulative approval tier and independently fulfilled lines", async (t) => {
+  const {
+    api,
+    sql,
+    cart,
+    ticket,
+    ask,
+    review,
+    stock,
+    report,
+    check,
+    login,
+    now,
+  } = await setup(t);
+  const o = await cart();
+  const a = o.items.find((l: Row) => l.good === "bag"),
+    b = o.items.find((l: Row) => l.good === "park-postcards");
+  const [ta, tb] = await Promise.all([ticket(a.id), ticket(b.id)]);
+  const desk = await api(
+    "finance",
+    "financeDesk",
+    "",
+    undefined,
+    200,
+    "?q=" + o.id,
+  );
+  assert.equal(desk.items.length, 2);
+  assert.ok(
+    desk.items.every(
+      (i: Row) =>
+        i.kind === "physical" &&
+        i.remaining_minor === 400 &&
+        i.cart_id === o.id,
+    ),
+  );
+  const key = uuid(),
+    [ra, repeat, rb] = await Promise.all([
+      ask(ta, 60, 200, key),
+      ask(ta, 60, 200, key),
+      ask(tb, 60),
+    ]);
+  assert.equal(ra.id, repeat.id);
+  assert.equal(ra.order_id, a.id);
+  assert.equal(ra.cart_id, o.id);
+  assert.equal(ra.order_kind, "physical");
+  assert.equal(
+    (await ask(ta, 61, 409, key)).error.code,
+    "IDEMPOTENCY_CONFLICT",
+  );
+  assert.equal((await ask(ta, 1, 409)).error.code, "REFUND_PENDING");
+  await api(
+    "support",
+    "handleTicket",
+    ta,
+    { action: "resolve", body: "not yet", request_id: uuid() },
+    409,
+  );
+  const hold = (await api("operations", "shippingDesk")).items.find(
+    (i: Row) => i.id === a.id,
+  );
+  assert.equal(hold.refund_pending, true);
+  assert.equal(hold.can_ship, false);
+  await api("operations", "shippingAddress", a.id, undefined, 404);
+  await api("operations", "ship", a.id, { tracking: "TEST-TRACK-01" }, 409);
+  assert.equal(ra.required_role, "finance");
+  assert.equal(rb.required_role, "finance");
+  await review("finance", ra.id);
+  assert.deepEqual((await review("finance", ra.id)).id, ra.id);
+  assert.equal(
+    (await review("finance", rb.id, 403)).error.code,
+    "REFUND_ADMIN_REQUIRED",
+  );
+  const pending = (
+    await api("finance", "refundDesk", "", undefined, 200, "?state=pending")
+  ).items;
+  assert.equal(pending[0].required_role, "admin");
+  assert.equal(pending[0].can_review, false);
+  await review("admin", rb.id);
+  assert.equal(await stock(), 8);
+  const detail = await api("support", "financeOrder", a.id);
+  assert.equal(detail.checkout_refunded_minor, 120);
+  assert.equal(detail.remaining_minor, 340);
+  assert.equal(detail.payments.length, 1);
+  assert.equal(detail.capture.amount_minor, 400);
+  assert.equal(detail.capture.ts, now());
+  assert.equal(detail.job, null);
+  assert.doesNotMatch(
+    JSON.stringify(detail),
+    /secret-|TEST-TRACK|private ticket/,
+  );
+  assert.equal(
+    (await ask(ta, 341, 409)).error.code,
+    "REFUND_EXCEEDS_REMAINING",
+  );
+  const rest = await ask(ta, 340);
+  await Promise.all([review("admin", rest.id), review("admin", rest.id)]);
+  assert.equal(await stock(), 10);
+  assert.equal(
+    (
+      await sql(
+        "select * from stock_events where order_id=$1 and kind='release'",
+        a.id,
+      )
+    ).length,
+    1,
+  );
+  await api("operations", "ship", a.id, { tracking: "TEST-TRACK-01" }, 409);
+  const line = (await api("buyer", "retailOrders")).items.find(
+    (r: Row) => r.id === a.id,
+  );
+  assert.equal(line.refunded_minor, 400);
+  assert.equal(line.state, "refunded");
+  assert.equal(line.refund_state, "full");
+  assert.equal(
+    (await api("buyer", "ticketDetail", ta)).retail.refunded_minor,
+    400,
+  );
+  await api("operations", "ship", b.id, {
+    carrier: "Demo",
+    tracking: "TEST-TRACK-02",
+  });
+  const parcel = await api("buyer", "shipment", b.id);
+  assert.equal(parcel.state, "shipped");
+  const last = await ask(tb, 340);
+  await review("admin", last.id);
+  assert.deepEqual(await api("buyer", "shipment", b.id), parcel);
+  await api("operations", "deliver", b.id, {});
+  const history = await api("finance", "financeOrder", b.id);
+  assert.equal(history.state, "delivered");
+  assert.equal(history.remaining_minor, 0);
+  assert.equal(history.shipped_ms, now());
+  assert.equal(history.delivered_ms, now());
+  assert.equal(history.refund_state, "full");
+  assert.equal(
+    (await sql("select stock from goods where id='park-postcards'"))[0].stock,
+    14,
+  );
+  const final = await api("buyer", "cartOrder", o.id);
+  assert.equal(final.refunded_minor, 800);
+  assert.equal(final.fulfillment, "fulfilled");
+  assert.equal(
+    (
+      await sql(
+        "select id from notices where kind='shop.refund' and ref=$1",
+        a.id,
+      )
+    ).length,
+    2,
+  );
+  const daily = await report();
+  assert.equal(daily.captured_minor, 800);
+  assert.equal(daily.refunded_minor, 800);
+  assert.equal(daily.net_minor, 0);
+  assert.equal(daily.discrepancies, 0);
+  assert.equal(daily.items.length, 6);
+  assert.ok(
+    daily.items.every(
+      (i: Row) =>
+        i.matched && i.cart_id === o.id && i.order_kind === "physical",
+    ),
+  );
+  const csv = (await api("finance", "financeExport")).csv;
+  assert.match(csv, /order_kind,cart_id/);
+  assert.ok(csv.includes(o.id));
+  assert.doesNotMatch(csv, /secret-|private |TEST-TRACK/);
+  const date = day(now());
+  await check(DAY);
+  await login("finance");
+  assert.equal(
+    (await report(date)).daily.find((r: Row) => r.day === date).net_minor,
+    0,
+  );
+  await api("keeper", "financeDesk", "", undefined, 401);
+  await login("keeper");
+  await api("keeper", "financeDesk", "", undefined, 403);
+});
+
+test("a shipment racing a refund request either leaves the warehouse once or returns stock once, never both", async (t) => {
+  const { single, sql, api, review, ticket, ask, stock } = await setup(t);
+  const order = await single();
+  const id = await ticket(order.id);
+  const [refund, sent] = await Promise.all([
+    ask(id, 200),
+    api("operations", "ship", order.id, { tracking: "RACE-TRACK" }, [200, 409]),
+  ]);
+  await review("admin", refund.id);
+  const row = await api("finance", "financeOrder", order.id);
+  assert.equal(row.refunded_minor, 200);
+  assert.equal(row.state, sent.ok ? "shipped" : "refunded");
+  assert.equal(await stock(), sent.ok ? 9 : 10);
+  assert.equal(
+    (await sql("select * from shipments where order_id=$1", order.id)).length,
+    sent.ok ? 1 : 0,
+  );
+  const another = await single(),
+    otherTicket = await ticket(another.id);
+  const pending = await ask(otherTicket, 80);
+  await review("finance", pending.id, 200, "rejected");
+  assert.equal(
+    (await api("operations", "shippingAddress", another.id)).recipient,
+    "secret-recipient",
+  );
+  const input = { reason: "test", amount_minor: 80, request_id: uuid() };
+  const own = await api("admin", "requestRefund", otherTicket, input);
+  await review("admin", own.id, 403);
+  await review("finance", own.id);
+  const mixed = await api("buyer", "createOrder", "", {
+    slot_id: "pip-2027-03-01-snack",
+  });
+  await api("buyer", "pay", mixed.id, {});
+  const report = await api("finance", "financeReconciliation");
+  assert.equal(report.net_minor, 220);
+  assert.equal(report.discrepancies, 0);
+  assert.deepEqual(
+    new Set(report.items.map((r: Row) => r.order_kind)),
+    new Set(["physical", "feeding"]),
+  );
+  assert.doesNotMatch(
+    JSON.stringify(await sql("select detail from audit")),
+    /secret-recipient|secret-delivery|private grounds|private resolution|RACE-TRACK/,
+  );
+});

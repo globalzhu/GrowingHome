@@ -1,0 +1,15 @@
+"anniversaries" = "纪念日卡片";
+"detail" = "纪念日卡片";
+"adoption" = "相伴 100 天";
+"birthday" = "生日快乐！";
+"arrival" = "入园纪念日";
+"hundred" = "今天，关注%@满 100 天了。";
+"birthdayMessage" = "%@今天 %d 岁啦！";
+"firstYear" = "一年前的今天，%@来到了乐园。";
+"arrivalMessage" = "%@来到乐园已经 %d 年了。";
+"empty" = "还没有纪念日卡片";
+"emptyHelp" = "关注满 100 天时会收到卡片。如果有确切的出生和入园日期，生日和入园周年也会收到卡片。";
+"unavailable" = "暂时无法查看卡片";
+"loadError" = "请检查网络，或从小屋打开纪念日卡片。";
+"share" = "分享卡片";
+"privacy" = "图片仅展示小家伙的名字和纪念日，不含你的账号信息。";

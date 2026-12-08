@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+bundled="$HOME/.cache/codex-runtimes/codex-primary-runtime/dependencies"
+if [[ -x "$bundled/node/bin/node" ]]; then export PATH="$bundled/node/bin:$PATH"; fi
+export NEXT_TELEMETRY_DISABLED=1
+node_modules/.bin/tsx packages/contracts/generate.ts
+node_modules/.bin/tsc --noEmit
+# Each test file may host an independent in-memory PostgreSQL engine.
+node_modules/.bin/tsx --test --test-concurrency="${GH_TEST_CONCURRENCY:-5}" tests/*.test.ts
+.tools/py312/bin/python infra/checks/transcription.py
+.tools/py312/bin/python infra/checks/highlight-media.py
+.tools/py312/bin/python -B infra/checks/field-video.py
+.tools/py312/bin/pytest -q GrowingHome-ECS/hub/tests edge/gateway
+node_modules/.bin/tsx infra/checks/fleet-broker.ts
+node_modules/.bin/tsx infra/checks/fleet-mqtt.ts
+node_modules/.bin/vite build apps/admin --base=/staff/
+node_modules/.bin/next build apps/site --webpack
+if [[ "$(uname)" == Darwin ]]; then
+  ./infra/checks/native-offline
+  ./infra/checks/native-voice
+  ./infra/checks/native-growth
+  ./infra/checks/native-companion
+  ./infra/checks/native-onboarding
+  ./infra/checks/native-support
+  ./infra/checks/native-residents
+  ./infra/checks/native-companion-meals
+  ./infra/checks/native-aquatic-companion
+  ./infra/checks/native-home-trial
+  .tools/py312/bin/python infra/checks/localizations.py
+  plutil -lint apps/ios/GrowingHome.xcodeproj/project.pbxproj apps/ios/GrowingHome/*.lproj/*.strings
+  if xcrun --sdk iphonesimulator --show-sdk-path >/dev/null 2>&1; then
+    xcodebuild -project apps/ios/GrowingHome.xcodeproj -scheme GrowingHome -sdk iphonesimulator CODE_SIGNING_ALLOWED=NO build
+  else
+    swiftc -typecheck -target "$(uname -m)-apple-macos15.0" -D DEBUG apps/ios/GrowingHome/*.swift
+    echo "Swift typechecked using the macOS SDK. iOS build and benchmarks remain unverified."
+  fi
+fi

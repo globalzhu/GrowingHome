@@ -1,0 +1,82 @@
+import Foundation
+
+@main
+struct FeedingHTTP {
+    static func main() async throws {
+        let env=ProcessInfo.processInfo.environment
+        let owner="sponsor"
+        let client=Client(testOrigin:URL(string:env["GH_CHECK_ORIGIN"]!)!,testIdentity:
+            Tokens(access_token:env["GH_CHECK_TOKEN"]!,refresh_token:"unused",user_id:owner,device_token:nil))
+        let now=Date(timeIntervalSince1970:Double(env["GH_CHECK_NOW"]!)!/1000)
+        let page: Items<Meal> = try await client.request(.petProducts,id:"pip",authenticated:false,query:[
+            URLQueryItem(name:"date",value:ResidentRecord.day(offset:0,now:now))
+        ])
+        let meals=page.items.filter { $0.kind=="meal" }
+        precondition(meals.map(\.timeUTC) == ["08:00 UTC","13:15 UTC","18:30 UTC"])
+        precondition(meals.map(\.grams) == [17,21,17])
+        precondition(meals[2].preparation=="fresh" && meals[2].capacity==3)
+        let breakfast=meals[0]
+        let orders:Items<Order>=try await client.request(.orders,owner:owner)
+        switch env["GH_CHECK_STAGE"] {
+        case "reserve":
+            precondition(orders.items.isEmpty && breakfast.open && breakfast.remaining==2)
+            let body=try breakfast.reserveBody(anonymous:true,message:"  Enjoy breakfast!  ")
+            do {
+                let _:Order=try await client.request(.createOrder,body:body,key:"breakfast",owner:"previous")
+                fatalError("checkout crossed accounts")
+            } catch is CancellationError {}
+            let hold:Order=try await client.request(.createOrder,body:body,key:"breakfast",owner:owner)
+            let again:Order=try await client.request(.createOrder,body:body,key:"breakfast",owner:owner)
+            precondition(hold.anonymous==true && hold.message_state=="pending")
+            precondition(hold.id==again.id && hold.amount_minor==150 && hold.product_name=="Morning")
+            precondition(hold.payable(at:now.addingTimeInterval(299.99)) && !hold.payable(at:now.addingTimeInterval(300)))
+            print("Swift read three meal times and booked one share with a five-minute hold.")
+        case "recover":
+            precondition(orders.items.count==1 && breakfast.amount_minor==185 && breakfast.remaining==1)
+            let held=orders.items[0]
+            precondition(held.payable(at:now) && held.product_name=="Morning" && held.quoted_minor==150 && held.pet=="pip")
+            let paid:Order=try await client.request(.pay,id:held.id,body:payload(),key:held.id,owner:owner)
+            precondition(paid.state=="paid" && paid.amount_minor==150 && paid.cancellable)
+            let lunch:Order=try await client.request(.createOrder,body:meals[1].reserveBody(),key:"lunch",owner:owner)
+            let _:Order=try await client.request(.pay,id:lunch.id,body:payload(),key:lunch.id,owner:owner)
+            let cancelled:Order=try await client.request(.cancel,id:lunch.id,body:payload(),owner:owner)
+            precondition(cancelled.refunded_minor==185 && cancelled.state=="refunded")
+            print("Swift recovered the original price after repricing, then cancelled another paid meal.")
+        case "snacks":
+            let info:ResidentRecord=try await client.request(.pet,id:"pip",authenticated:false)
+            precondition(!info.pet.available && info.welfare.waiting_for_pet==true && info.firstBookingOffset(now:now)==0)
+            let snack=page.items.first{$0.kind=="snack"}!
+            precondition(snack.open && snack.grams==3)
+            for action in ["next_meal","refund"] {
+                let body=try snack.reserveBody(message:"meal only",timeoutAction:action)
+                let hold:Order=try await client.request(.createOrder,body:body,key:action,owner:owner)
+                let paid:Order=try await client.request(.pay,id:hold.id,body:payload(),key:hold.id,owner:owner)
+                precondition(paid.timeout_action==action && paid.message_state==nil)
+            }
+        case "waiting":
+            let snacks=orders.items.filter{$0.kind=="snack"}
+            precondition(snacks.count==2 && snacks.allSatisfy{$0.execution=="waiting_pet" && $0.waiting_since_ms != nil})
+            precondition(snacks.compactMap(\.queue_position).sorted()==[1,2])
+        case "deferred":
+            let snacks=orders.items.filter{$0.kind=="snack"}
+            let later=snacks.first{$0.timeout_action=="next_meal"}!
+            let cancelled=snacks.first{$0.timeout_action=="refund"}!
+            precondition(cancelled.state=="refunded" && cancelled.refunded_minor==65)
+            precondition(later.execution=="deferred" && later.waiting_since_ms==nil && later.queue_position==nil)
+            precondition(later.deferred_until_ms==Int64(now.timeIntervalSince1970+1800)*1000)
+            print("Swift confirmed live queue positions, a 30-minute timeout, refund and next-meal transfer.")
+        case "served":
+            let order=orders.items.first { $0.slot==breakfast.id }!
+            precondition(breakfast.status=="served" && !breakfast.open)
+            precondition(order.state=="served" && order.grams==17 && !order.cancellable)
+            let receipts:Items<Receipt>=try await client.request(.receipts,owner:owner)
+            let receipt=receipts.items.first{$0.id==order.receipt_id}!
+            precondition(receipt.pet=="pip" && receipt.sponsors==["Anonymous"])
+            precondition(order.message_state=="approved" && receipt.messages?.first?.nickname=="Anonymous")
+            precondition(receipt.messages?.first?.message=="Enjoy breakfast!")
+            precondition(orders.items.contains{$0.kind=="snack" && $0.state=="served" && $0.timeout_action=="next_meal"})
+            print("Swift matched the fulfilled breakfast to the sponsor’s receipt.")
+        default: fatalError("unknown stage")
+        }
+    }
+}

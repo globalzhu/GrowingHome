@@ -1,0 +1,658 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { operations } from "../packages/contracts/operations";
+import { DAY, day, sha, sign, uuid, type Runtime } from "../services/api/base";
+import { database } from "../services/api/db";
+import { financeTick } from "../services/api/finance";
+import { server } from "../services/api/server";
+import { expireAccounts } from "../services/api/auth";
+import { eraseSupport } from "../services/api/ticket-data";
+import { Worker } from "../services/worker/worker";
+
+test("ticket refunds, meal fulfilment and sandbox settlement", async (t) => {
+  const mealAt = Date.parse("2026-12-10T18:00:00Z");
+  let now = mealAt - 10 * 60000;
+  const db = await database();
+  const env: Runtime = {
+    now: () => now,
+    local: true,
+    secret: "sandbox-test",
+    staffKeys: {
+      support: "help",
+      finance: "ledger",
+      admin: "owner",
+      keeper: "care",
+    },
+    mediaBase: "http://local.invalid/media",
+    mail: async () => {},
+  };
+  const app = await server(db, env, ".local/media");
+  await app.listen(0, "127.0.0.1");
+  const host = await app.getUrl();
+  t.after(async () => {
+    await app.close();
+    await db.close();
+  });
+  const buyer = "test-buyer",
+    stranger = "test-stranger";
+  await db.tx(async (sql) => {
+    for (const id of [buyer, stranger]) {
+      await sql(
+        "insert into users(id,nickname,adult,guest,created_ms) values($1,$1,true,false,$2)",
+        [id, now],
+      );
+      await sql(
+        "insert into sessions(id,user_id,access_hash,refresh_hash,access_until,refresh_until) values($1,$1,$2,$2,$3,$3)",
+        [id, sha(id), now + 7 * DAY],
+      );
+    }
+  });
+  type Session = { cookie: string; csrf: string };
+  async function call(
+    who: Session | string,
+    op: keyof typeof operations,
+    id = "",
+    body?: object,
+    query = "",
+    signature = "",
+  ) {
+    const spec = operations[op];
+    const response = await fetch(
+      host + spec.path.replace("{id}", encodeURIComponent(id)) + query,
+      {
+        method: spec.method,
+        headers: {
+          "content-type": "application/json",
+          "idempotency-key": uuid(),
+          "x-signature": signature,
+          ...(typeof who === "string"
+            ? { authorization: "Bearer " + who }
+            : { cookie: who.cookie, "x-csrf-token": who.csrf }),
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      },
+    );
+    return {
+      s: response.status,
+      v: await response.json(),
+      headers: response.headers,
+    };
+  }
+  async function yes(...args: Parameters<typeof call>) {
+    const r = await call(...args);
+    assert.equal(r.s, 200, args[1] + " " + JSON.stringify(r.v));
+    return r.v;
+  }
+  async function login(role: string) {
+    const r = await call("", "staffLogin", "", {
+      role,
+      password: env.staffKeys[role],
+    });
+    assert.equal(r.s, 200);
+    return {
+      cookie: r.headers.get("set-cookie")!.split(";")[0],
+      csrf: r.v.csrf as string,
+    };
+  }
+  const [support, other, admin, finance, keeper] = await Promise.all(
+    ["support", "support", "admin", "finance", "keeper"].map(login),
+  );
+  const slot = (pet: string, kind = "meal") =>
+    pet + "-" + day(now) + "-" + kind;
+  async function buy(slot_id: string, pay = true) {
+    const { id } = await yes(buyer, "createOrder", "", {
+      slot_id,
+      sponsored: false,
+    });
+    if (pay) await yes(buyer, "pay", id, {});
+    return id as string;
+  }
+  async function ticket(order_id?: string, claim = true) {
+    const { id } = await yes(buyer, "createTicket", "", {
+      order_id,
+      body: "Please check my order",
+      category: "order",
+      request_id: uuid(),
+    });
+    if (claim) await yes(support, "claimTicket", id, {});
+    return id as string;
+  }
+  const request = (amount_minor: number) => ({
+    request_id: uuid(),
+    reason: "private customer reason",
+    amount_minor,
+  });
+  const approve = { decision: "approved", note: "private review note" },
+    reject = { decision: "rejected", note: "could not verify" };
+  const check = () => db.tx((sql) => financeTick(sql, env, now));
+  const jobs: string[] = [];
+  const worker = new Worker(
+    db,
+    env,
+    async (job) => {
+      jobs.push(job.id);
+      return { status: "served", units: 1 };
+    },
+    async (id) => ({ kind: "video", media: { landscape: id + ".mp4" } }),
+  );
+  await t.test(
+    "claims, tiered approval, idempotency and the last sponsor withdrawing",
+    async () => {
+      const order = await buy(slot("pip")),
+        id = await ticket(order, false);
+      const input = request(60);
+      assert.equal((await call(support, "requestRefund", id, input)).s, 403);
+      assert.equal((await call(finance, "requestRefund", id, input)).s, 403);
+      assert.equal((await call(keeper, "financeOrder", order)).s, 403);
+      assert.equal((await call(support, "financeExport")).s, 403);
+      assert.equal((await call(support, "refundDesk")).s, 403);
+      assert.equal(
+        (
+          await call(stranger, "createTicket", "", {
+            order_id: order,
+            category: "order",
+            body: "not mine",
+            request_id: uuid(),
+          })
+        ).s,
+        404,
+      );
+      assert.equal(
+        (await call(support, "requestRefund", await ticket(), input)).s,
+        409,
+      );
+      await yes(support, "claimTicket", id, {});
+      assert.equal((await call(other, "requestRefund", id, input)).s, 403);
+      assert.equal(
+        (await call({ ...support, csrf: "" }, "requestRefund", id, input)).s,
+        403,
+      );
+      assert.equal(
+        (await call(support, "requestRefund", id, request(151))).s,
+        409,
+      );
+      assert.equal(
+        (await call(support, "requestRefund", id, request(0))).s,
+        422,
+      );
+      const [a, b] = await Promise.all([
+        yes(support, "requestRefund", id, input),
+        yes(support, "requestRefund", id, input),
+      ]);
+      assert.equal(a.id, b.id);
+      assert.equal(a.required_role, "finance");
+      assert.equal(
+        (
+          await call(support, "requestRefund", id, {
+            ...input,
+            amount_minor: 61,
+          })
+        ).s,
+        409,
+      );
+      assert.equal(
+        (await call(support, "requestRefund", id, request(1))).s,
+        409,
+      );
+      assert.equal(
+        (
+          await call(support, "handleTicket", id, {
+            action: "resolve",
+            request_id: uuid(),
+            body: "close",
+          })
+        ).s,
+        409,
+      );
+      assert.equal((await call(support, "reviewRefund", a.id, approve)).s, 403);
+      const desk = await yes(
+        finance,
+        "financeDesk",
+        "",
+        undefined,
+        "?q=" + order.slice(0, 12),
+      );
+      assert.equal(desk.items[0].pending_refund.id, a.id);
+      const pending = await yes(
+        finance,
+        "refundDesk",
+        "",
+        undefined,
+        "?state=pending",
+      );
+      assert.equal(pending.items[0].can_review, true);
+      assert.equal(pending.threshold_minor, 100);
+      const responses = await Promise.all([
+        yes(finance, "reviewRefund", a.id, approve),
+        yes(finance, "reviewRefund", a.id, approve),
+      ]);
+      assert.ok(responses.every((r) => r.state === "approved"));
+      assert.equal((await call(finance, "reviewRefund", a.id, reject)).s, 409);
+      const detail = await yes(support, "financeOrder", order);
+      assert.equal(detail.state, "paid");
+      assert.equal(detail.refund_state, "partial");
+      assert.equal(detail.remaining_minor, 90);
+      assert.equal(detail.transactions.length, 1);
+      assert.equal(detail.payments.length, 1);
+      assert.equal((await yes(buyer, "order", order)).refunded_minor, 60);
+      const publicDetail = await yes(buyer, "ticketDetail", id);
+      assert.equal(publicDetail.refunds[0].state, "approved");
+      assert.doesNotMatch(JSON.stringify(publicDetail), /private/);
+      await yes(support, "handleTicket", id, {
+        action: "reply",
+        body: "checking",
+        request_id: uuid(),
+      });
+      assert.equal(
+        (await call(support, "requestRefund", id, request(91))).s,
+        409,
+      );
+      const second = await yes(support, "requestRefund", id, request(90));
+      assert.equal(second.required_role, "admin");
+      assert.equal(
+        (await call(finance, "reviewRefund", second.id, approve)).s,
+        403,
+      );
+      now = mealAt - 120000;
+      await worker.tick();
+      await yes(admin, "reviewRefund", second.id, approve);
+      assert.equal(
+        (await call(support, "requestRefund", id, request(1))).s,
+        409,
+      );
+      assert.equal((await yes(buyer, "cancel", order, {})).state, "refunded");
+      now = mealAt;
+      await worker.tick();
+      await worker.tick();
+      assert.equal(jobs.filter((x) => x === slot("pip")).length, 1);
+      const done = await yes(finance, "financeOrder", order);
+      assert.equal(done.job.state, "served");
+      assert.equal(done.refund_state, "full");
+      assert.equal(done.refunded_minor, 150);
+      assert.equal(done.transactions.length, 2);
+      assert.equal((await yes(buyer, "order", order)).receipt_id, null);
+      await db.tx(async (sql) => {
+        assert.deepEqual(
+          await sql("select sponsors from receipts where job=$1", [
+            slot("pip"),
+          ]),
+          [{ sponsors: ["GrowingHome"] }],
+        );
+        assert.equal(
+          (
+            await sql("select id from notices where ref=$1 and kind='refund'", [
+              order,
+            ])
+          ).length,
+          2,
+        );
+        assert.doesNotMatch(
+          JSON.stringify(await sql("select * from audit")),
+          /private customer reason|private review note/,
+        );
+      });
+    },
+  );
+  await t.test(
+    "served orders keep the receipt, rejection is final and only another session can approve",
+    async () => {
+      const order = await buy(slot("moss", "snack"));
+      await worker.tick();
+      const original = await yes(buyer, "order", order);
+      assert.ok(original.receipt_id);
+      const id = await ticket(order);
+      const first = await yes(admin, "requestRefund", id, request(100));
+      assert.equal(
+        (await call(admin, "reviewRefund", first.id, approve)).s,
+        403,
+      );
+      assert.equal(
+        (
+          await call(finance, "reviewRefund", first.id, {
+            ...reject,
+            note: " ",
+          })
+        ).s,
+        422,
+      );
+      await yes(finance, "reviewRefund", first.id, reject);
+      assert.equal(
+        (await call(finance, "reviewRefund", first.id, approve)).s,
+        409,
+      );
+      assert.equal(
+        (await yes(finance, "financeOrder", order)).transactions.length,
+        0,
+      );
+      const second = await yes(support, "requestRefund", id, request(100));
+      await yes(finance, "reviewRefund", second.id, approve);
+      const result = await yes(buyer, "order", order);
+      assert.equal(result.state, "served");
+      assert.equal(result.refund_state, "full");
+      assert.equal(result.receipt_id, original.receipt_id);
+      assert.equal((await call(buyer, "cancel", order, {})).s, 409);
+      assert.equal(
+        (await call(support, "requestRefund", id, request(1))).s,
+        409,
+      );
+      assert.equal(
+        (await yes(finance, "refundDesk", "", undefined, "?state=rejected"))
+          .items[0].id,
+        first.id,
+      );
+    },
+  );
+  await t.test(
+    "a partial refund followed by cancellation pays only the balance and closes stale reviews",
+    async () => {
+      const order = await buy(slot("clover", "snack")),
+        id = await ticket(order);
+      const r = await yes(support, "requestRefund", id, request(30));
+      await yes(finance, "reviewRefund", r.id, approve);
+      const race = await Promise.all([
+        call(support, "requestRefund", id, request(60)),
+        call(support, "requestRefund", id, request(70)),
+      ]);
+      assert.deepEqual(race.map((x) => x.s).sort(), [200, 409]);
+      const pending = race.find((x) => x.s === 200)!.v;
+      await Promise.all([
+        yes(buyer, "cancel", order, {}),
+        yes(buyer, "cancel", order, {}),
+      ]);
+      assert.equal(
+        (await call(finance, "reviewRefund", pending.id, approve)).s,
+        409,
+      );
+      const final = await yes(admin, "financeOrder", order);
+      assert.equal(final.job.state, "refunded");
+      assert.deepEqual(
+        final.transactions.map((x: any) => x.amount_minor).sort(),
+        [30, 70],
+      );
+      assert.equal(
+        final.refunds.find((x: any) => x.id === pending.id).state,
+        "superseded",
+      );
+    },
+  );
+  await t.test(
+    "provider-only payments are reconciled after five minutes without duplicate service or duplicate cash",
+    async () => {
+      const id = await buy(slot("pip", "snack"), false),
+        cancelled = await buy(slot("clover", "snack"), false);
+      assert.equal(
+        (await call(stranger, "simulateMissingCallback", id, {})).s,
+        404,
+      );
+      for (const order of [id, cancelled]) {
+        const before = await yes(buyer, "simulateMissingCallback", order, {});
+        assert.equal(
+          (await yes(buyer, "simulateMissingCallback", order, {})).captured_ms,
+          before.captured_ms,
+        );
+      }
+      const event = {
+        event_id: "sandbox-" + id,
+        order_id: id,
+        amount_minor: 100,
+        currency: "USD",
+        result: "succeeded",
+      };
+      const webhook = (e: object) =>
+        call(
+          "",
+          "webhook",
+          "",
+          e,
+          "",
+          sign(env.secret, "payment:" + JSON.stringify(e)),
+        );
+      assert.equal((await webhook({ ...event, result: "failed" })).s, 409);
+      assert.equal((await webhook({ ...event, amount_minor: 101 })).s, 422);
+      env.local = false;
+      assert.equal(
+        (await call(buyer, "simulateMissingCallback", id, {})).s,
+        404,
+      );
+      assert.equal((await webhook(event)).s, 404);
+      env.local = true;
+      await yes(buyer, "cancel", cancelled, {});
+      const first = await yes(finance, "financeReconciliation");
+      assert.equal(first.discrepancies, 2);
+      assert.equal(first.provider_net_minor - first.net_minor, 200);
+      now += 299999;
+      await check();
+      assert.equal((await yes(buyer, "order", id)).state, "pending");
+      now++;
+      await worker.tick();
+      await check();
+      const fixed = await yes(buyer, "order", id);
+      assert.equal(fixed.state, "paid");
+      assert.equal(fixed.service_day, day(now + DAY));
+      assert.equal((await yes(buyer, "order", cancelled)).state, "refunded");
+      assert.equal((await call("", "webhook", "", event)).s, 401);
+      assert.equal((await webhook(event)).s, 200);
+      assert.equal((await webhook({ ...event, order_id: cancelled })).s, 409);
+      const report = await yes(finance, "financeReconciliation");
+      assert.equal(report.discrepancies, 0);
+      assert.equal(report.captured_minor, 550);
+      assert.equal(report.refunded_minor, 450);
+      assert.equal(report.net_minor, 100);
+      assert.equal(report.provider_net_minor, 100);
+      assert.equal(
+        report.items.filter((x: any) => x.order_id === id).length,
+        1,
+      );
+      const csv = await yes(finance, "financeExport");
+      assert.match(csv.filename, /2026-12-10\.csv$/);
+      assert.doesNotMatch(csv.csv, /private|test-buyer/);
+      assert.equal(
+        csv.csv.trim().split("\r\n").length,
+        report.items.length + 1,
+      );
+      assert.equal(
+        (
+          await call(
+            finance,
+            "financeReconciliation",
+            "",
+            undefined,
+            "?day=2026-02-30",
+          )
+        ).s,
+        422,
+      );
+      assert.equal(
+        (await call(finance, "financeDesk", "", undefined, "?cursor=invalid"))
+          .s,
+        422,
+      );
+      await db.tx((sql) =>
+        sql(
+          "update sandbox_transactions set amount_minor=99 where order_id=$1",
+          [id],
+        ),
+      );
+      const anomaly = await yes(finance, "financeReconciliation");
+      assert.equal(anomaly.discrepancies, 1);
+      assert.equal(anomaly.provider_net_minor, 99);
+      const old = await ticket(id);
+      now += 30 * 60000;
+      const expired = await call(support, "requestRefund", old, request(10));
+      assert.equal(expired.s, 403);
+      await yes(other, "claimTicket", old, {});
+      const renewed = await yes(other, "requestRefund", old, request(10));
+      assert.equal(renewed.state, "pending");
+      now += DAY;
+      await check();
+      await check();
+      const account = await login("finance");
+      const { daily } = await yes(
+        account,
+        "financeReconciliation",
+        "",
+        undefined,
+        "?day=2026-12-10",
+      );
+      assert.equal(
+        daily.find((x: any) => x.day === "2026-12-10").discrepancies,
+        1,
+      );
+      await db.tx(async (sql) => {
+        assert.equal(
+          (
+            await sql(
+              "select * from audit where action='payment.daily' and target='2026-12-10'",
+            )
+          ).length,
+          1,
+        );
+        assert.equal(
+          (await sql("select * from audit where action='payment.recovered'"))
+            .length,
+          2,
+        );
+        await eraseSupport(sql, buyer, now);
+      });
+      assert.doesNotMatch(
+        JSON.stringify(await yes(account, "refundDesk")),
+        /private/,
+      );
+      assert.equal(
+        (await call(account, "reviewRefund", renewed.id, approve)).s,
+        409,
+      );
+    },
+  );
+  await t.test(
+    "a cross-midnight callback corrects the original daily close once",
+    async () => {
+      now = Date.parse("2026-12-11T23:59:00Z");
+      const order = await buy(slot("moss", "snack"), false);
+      await yes(buyer, "simulateMissingCallback", order, {});
+      const account = await login("finance");
+      const closed = async () =>
+        (
+          await yes(
+            account,
+            "financeReconciliation",
+            "",
+            undefined,
+            "?day=2026-12-11",
+          )
+        ).daily.find((r: any) => r.day === "2026-12-11");
+      now += 60000;
+      await check();
+      const unmatched = await closed();
+      assert.equal(unmatched.discrepancies, 1);
+      assert.equal(unmatched.net_minor, 0);
+      assert.equal(unmatched.provider_net_minor, 100);
+      now += 240000;
+      await check();
+      const fixed = await closed();
+      assert.equal(fixed.discrepancies, 0);
+      assert.equal(fixed.net_minor, 100);
+      assert.equal(fixed.checked_ms, now);
+      now += 60000;
+      await check();
+      assert.deepEqual(await closed(), fixed);
+    },
+  );
+  await t.test(
+    "late meal payments after a ban, deletion request or erasure settle once without new bookings or messages",
+    async () => {
+      await worker.tick();
+      const orders = [];
+      for (const pet of ["pip", "moss", "clover"]) {
+        const slot_id = slot(pet);
+        const held = await yes(stranger, "createOrder", "", {
+          slot_id,
+          sponsored: false,
+        });
+        orders.push({ id: held.id, slot_id, amount: held.amount_minor });
+      }
+      now += 16 * 60000;
+      await worker.tick();
+      for (const [i, order] of orders.entries()) {
+        await db.tx(async (sql) => {
+          const [expired] = await sql(
+            "select state,cancel_reason from orders where id=$1",
+            [order.id],
+          );
+          assert.deepEqual(expired, {
+            state: "cancelled",
+            cancel_reason: "expired",
+          });
+          if (i === 0)
+            await sql(
+              "insert into customer_bans values($1,$2,'admin','test')",
+              [stranger, now],
+            );
+          if (i === 1) {
+            await sql("delete from customer_bans where user_id=$1", [stranger]);
+            await sql("update users set deletion_ms=$2 where id=$1", [
+              stranger,
+              now + 14 * DAY,
+            ]);
+          }
+          if (i === 2) {
+            now += 14 * DAY;
+            await expireAccounts(sql, now, stranger);
+          }
+        });
+        const event = {
+          event_id: uuid(),
+          order_id: order.id,
+          amount_minor: order.amount,
+          currency: "USD",
+          result: "succeeded",
+        };
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const charge = await yes(
+            "",
+            "webhook",
+            "",
+            event,
+            "",
+            sign(env.secret, "payment:" + JSON.stringify(event)),
+          );
+          assert.equal(charge.state, "refunded");
+          assert.equal(charge.refunded_minor, order.amount);
+        }
+        await db.tx(async (sql) => {
+          const [after] = await sql("select slot from orders where id=$1", [
+            order.id,
+          ]);
+          assert.equal(after.slot, order.slot_id);
+          assert.deepEqual(
+            await sql(
+              "select kind,amount_minor from finance_entries where order_id=$1 order by kind",
+              [order.id],
+            ),
+            [
+              { kind: "payment", amount_minor: order.amount },
+              { kind: "refund", amount_minor: order.amount },
+            ],
+          );
+          assert.equal(
+            (
+              await sql("select 1 from job_orders where order_id=$1", [
+                order.id,
+              ])
+            ).length,
+            0,
+          );
+          assert.equal(
+            (
+              await sql(
+                "select 1 from notices where user_id=$1 and ref=$2 and kind in ('order.paid','order.deferred','refund')",
+                [stranger, order.id],
+              )
+            ).length,
+            0,
+          );
+        });
+      }
+    },
+  );
+});

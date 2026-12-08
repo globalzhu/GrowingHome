@@ -1,0 +1,649 @@
+// Isolated Vite output, empty in-memory database and ephemeral loopback API.
+// All postal details, tracking numbers and accounts are synthetic fixtures.
+import assert from "node:assert/strict";
+import { mkdtemp, mkdir, rm, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { build } from "vite";
+import {
+  chromium,
+  type Browser,
+  type Page,
+  type Locator,
+} from "playwright-core";
+import { operations } from "../../packages/contracts/operations";
+import { DAY, day, nonce, sha, sign, uuid } from "../../services/api/base";
+import { database } from "../../services/api/db";
+import { server } from "../../services/api/server";
+
+const root = await mkdtemp(join(tmpdir(), "gh-retail-refunds-"));
+const work = process.cwd(),
+  shots = process.env.GH_RETAIL_REFUND_SHOTS;
+const staffKeys = {
+    operations: nonce(),
+    finance: nonce(),
+    admin: nonce(),
+    support: nonce(),
+  },
+  secret = nonce(),
+  token = nonce(),
+  stranger = nonce();
+const db = await database();
+let now = Date.parse(day(Date.now()) + "T10:30:00Z"),
+  app: Awaited<ReturnType<typeof server>> | undefined,
+  chrome: Browser | undefined;
+const recipient = "验收专用收件人",
+  delivery = "仅供测试的配送信息（请勿寄送）";
+const errors: string[] = [];
+type Op = keyof typeof operations;
+try {
+  await build({
+    configFile: false,
+    root: resolve("apps/admin"),
+    base: "/staff/",
+    logLevel: "error",
+    build: { outDir: join(root, "apps/admin/dist") },
+  });
+  // The API resolves its staff static folder once at startup.
+  process.chdir(root);
+  try {
+    app = await server(
+      db,
+      {
+        now: () => now,
+        local: true,
+        secret,
+        staffKeys,
+        mediaBase: "",
+        mail: async () => {
+          throw Error("Unexpected outbound email");
+        },
+      },
+      root,
+    );
+  } finally {
+    process.chdir(work);
+  }
+  await app.listen(0, "127.0.0.1");
+  const host = await app.getUrl();
+  if (shots) await mkdir(shots, { recursive: true });
+  await db.tx(async (sql) => {
+    for (const [id, access] of [
+      ["shopper", token],
+      ["other", stranger],
+    ]) {
+      await sql(
+        "insert into users(id,nickname,adult,guest,created_ms) values($1,$1,true,false,$2)",
+        [id, now],
+      );
+      await sql(
+        "insert into sessions(id,user_id,access_hash,refresh_hash,access_until,refresh_until) values($1,$1,$2,$3,$4,$4)",
+        [id, sha(access), sha(nonce()), now + DAY],
+      );
+    }
+  });
+  const path = (op: Op, id = "") =>
+    operations[op].path.replace("{id}", encodeURIComponent(id));
+  async function member(
+    op: Op,
+    id = "",
+    body?: object,
+    bearer = token,
+    expected = 200,
+  ) {
+    const response = await fetch(host + path(op, id), {
+      method: operations[op].method,
+      headers: {
+        authorization: "Bearer " + bearer,
+        "idempotency-key": uuid(),
+        "content-type": "application/json",
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const data = await response.json();
+    assert.equal(
+      response.status,
+      expected,
+      op + " " + JSON.stringify(data.error),
+    );
+    return data;
+  }
+  const browser = (chrome = await chromium.launch({
+    headless: true,
+    ...(process.platform === "darwin" ? { channel: "chrome" } : {}),
+  }));
+  const button = (scope: Page | Locator, name: string) =>
+    scope.getByRole("button", { name, exact: true });
+  const secretFree = (data: unknown) => {
+    const encoded = JSON.stringify(data);
+    for (const value of [recipient, delivery, token, stranger])
+      assert.ok(!encoded.includes(value), "Unexpected private data");
+  };
+  const csrf = new Map<Page, string>();
+  async function act(
+    page: Page,
+    op: Op,
+    trigger: Locator,
+    id = "",
+    expected = 200,
+  ) {
+    const [response] = await Promise.all([
+      page.waitForResponse(
+        (r) =>
+          new URL(r.url()).pathname === path(op, id) &&
+          r.request().method() === operations[op].method,
+      ),
+      trigger.click(),
+    ]);
+    const data = await response.json();
+    assert.equal(
+      response.status(),
+      expected,
+      op + " " + JSON.stringify(data.error),
+    );
+    if (op !== "staffLogin")
+      assert.match(response.headers()["cache-control"] ?? "", /no-store/);
+    secretFree(data);
+    return data;
+  }
+  async function direct(
+    page: Page,
+    op: Op,
+    id = "",
+    expected = 200,
+    body?: object,
+  ) {
+    const r = await page.request.fetch(host + path(op, id), {
+      method: operations[op].method,
+      data: body,
+      headers: { "x-csrf-token": csrf.get(page)! },
+    });
+    const data = await r.json();
+    assert.equal(r.status(), expected, op + " " + JSON.stringify(data.error));
+    secretFree(data);
+    return data;
+  }
+
+  async function login(role: keyof typeof staffKeys, width: number) {
+    const page = await browser.newPage({
+      locale: "zh-CN",
+      timezoneId: "UTC",
+      viewport: { width, height: width === 390 ? 844 : 920 },
+      isMobile: width === 390,
+      hasTouch: width === 390,
+      reducedMotion: "reduce",
+    });
+    page.setDefaultTimeout(12000);
+    page.on("pageerror", (e) => errors.push(e.message));
+    page.on("request", (r) => {
+      if (new URL(r.url()).pathname.endsWith("/address"))
+        errors.push("A refund action requested a private shipping label");
+    });
+    await page.goto(host + "/staff/");
+    await page.getByLabel("当班角色").selectOption(role);
+    await page.getByLabel("本地开发密码").fill(staffKeys[role]);
+    const session = await act(page, "staffLogin", button(page, "进入工作台"));
+    csrf.set(page, session.csrf);
+    await button(page, "退出").waitFor();
+    return page;
+  }
+  async function fits(page: Page) {
+    const sizes = await page.evaluate(async () => {
+      await document.fonts.ready;
+      return {
+        w: innerWidth,
+        doc: document.documentElement.scrollWidth,
+        modal: [...document.querySelectorAll("dialog[open]")].map(
+          (r) => r.scrollWidth - r.clientWidth,
+        ),
+      };
+    });
+    assert.ok(
+      sizes.w === page.viewportSize()!.width &&
+        sizes.doc <= sizes.w &&
+        sizes.modal.every((x) => x <= 1),
+      "Overflow " + JSON.stringify(sizes),
+    );
+    assert.deepEqual(errors, []);
+  }
+  async function capture(page: Page, label: string, modal?: Locator) {
+    await fits(page);
+    secretFree(await page.content());
+    if (!modal) {
+      assert.ok(
+        await page.evaluate(() => {
+          const nav = document.querySelector("main>nav"),
+            tab = nav?.querySelector('button[aria-pressed="true"]');
+          if (!tab || !nav) return false;
+          const box = tab.getBoundingClientRect(),
+            bounds = nav.getBoundingClientRect();
+          return box.left >= bounds.left - 1 && box.right <= bounds.right + 1;
+        }),
+        "Active navigation hidden on " + label,
+      );
+    }
+    if (!shots) return;
+    if (modal) await modal.evaluate((el) => el.scrollTo(0, 0));
+    else await page.evaluate(() => window.scrollTo(0, 0));
+    await page.screenshot({
+      path: join(shots, "retail-refunds-" + label + ".png"),
+      animations: "disabled",
+      caret: "hide",
+    });
+  }
+  const dialog = (page: Page, name: string) =>
+    page.getByRole("dialog", { name, exact: true });
+  const card = (page: Page, id: string) =>
+    page.locator(".support article").filter({ hasText: id });
+  const parcel = (id: string) =>
+    ops.locator(".ship-row").filter({ hasText: id });
+  const ops = await login("operations", 390),
+    support = await login("support", 390),
+    finance = await login("finance", 390),
+    admin = await login("admin", 1280);
+  const stock = [
+    {
+      good: "pond-pouch",
+      name: "池畔棉布收纳袋",
+      quantity: 2,
+      expected_price: 40,
+    },
+    {
+      good: "garden-badge",
+      name: "草地小屋纪念徽章",
+      quantity: 1,
+      expected_price: 70,
+    },
+  ];
+  for (const g of stock)
+    await direct(ops, "saveGood", g.good, 200, {
+      request_id: uuid(),
+      version: 0,
+      kind: "physical",
+      name: g.name,
+      price: g.expected_price,
+      stock: 12,
+      listed: true,
+    });
+  const addr = await member("address", "", { recipient, delivery });
+  const held = await member("cartCheckout", "", {
+    address: addr.id,
+    items: stock.map(({ name, ...s }) => s),
+  });
+  const cart = await member("cartPay", held.id, {});
+  assert.equal(cart.amount, 150);
+  assert.equal(cart.state, "paid");
+  const [a, b] = stock.map(
+    (g) =>
+      cart.items.find((r: { good: string }) => r.good === g.good).id as string,
+  );
+  const shipBody = { carrier: "演示物流", tracking: "SIM-BADGE-12" };
+  const ticketBody = (retail_id: string) => ({
+    category: "order",
+    request_id: uuid(),
+    retail_id,
+    body: "请协助核实这件商品的售后申请。",
+  });
+  await member("createTicket", "", ticketBody(a), stranger, 404);
+  const ta = await member("createTicket", "", ticketBody(a)),
+    tb = await member("createTicket", "", ticketBody(b));
+  // An unrelated meal proves searches narrow line items without changing daily totals.
+  const meal = await member("createOrder", "", {
+    slot_id: "pip-" + day(now) + "-meal",
+  });
+  await member("pay", meal.id, {});
+  for (const label of ["财务对账", "退款审批", "实物履约"])
+    assert.equal(await button(support, label).count(), 0);
+  assert.equal(await button(finance, "客服工单").count(), 0);
+  assert.equal(await button(ops, "退款审批").count(), 0);
+  await direct(support, "financeReconciliation", "", 403);
+  await direct(ops, "financeOrder", a, 403);
+  await direct(finance, "staffTicket", ta.id, 403);
+  await act(support, "ticketDesk", button(support, "客服工单"));
+  await card(support, a)
+    .getByText(/池畔棉布收纳袋/)
+    .waitFor();
+  await capture(support, "tickets");
+  const claimReason = "客服核对后申请商品退款";
+  async function request(
+    page: Page,
+    t: { id: string; retail_id: string },
+    cents: number,
+    all: boolean,
+    proof?: string,
+  ) {
+    const id = t.retail_id;
+    const thread = dialog(page, "工单详情");
+    await act(page, "staffTicket", button(card(page, id), "查看工单"), t.id);
+    if (page === support) {
+      assert.equal(await button(thread, "申请退款").count(), 0);
+      await act(page, "claimTicket", button(thread, "领取工单"), t.id);
+    }
+    const order = await act(
+      page,
+      "financeOrder",
+      button(thread, "申请退款"),
+      id,
+    );
+    assert.equal(order.kind, "physical");
+    assert.equal(order.cart_id, cart.id);
+    assert.equal(order.job, null);
+    const form = dialog(page, "申请退款");
+    await form.getByLabel("退款原因").fill(claimReason);
+    await form.getByLabel("退款金额（美元）").fill("3.00");
+    assert.ok(await button(form, "提交退款申请").isDisabled());
+    if (all) await button(form, "退还全部余额").click();
+    else
+      await form.getByLabel("退款金额（美元）").fill((cents / 100).toFixed(2));
+    if (all && id === a) await form.getByText(/库存返还 2 件/).waitFor();
+    if (all && id === b) await form.getByText(/保留物流记录/).waitFor();
+    if (proof) await capture(page, proof, form);
+    const result = await act(
+      page,
+      "requestRefund",
+      button(form, "提交退款申请"),
+      t.id,
+    );
+    assert.equal(result.order_kind, "physical");
+    assert.equal(result.order_id, id);
+    assert.equal(result.amount_minor, cents);
+    await thread.getByText(/退款审批期间/).waitFor();
+    if (page === support)
+      assert.ok(
+        await thread.getByRole("checkbox", { name: "回复后结案" }).isDisabled(),
+      );
+    await button(thread, "关闭").click();
+    return result;
+  }
+  const first = await request(support, ta, 80, true, "request");
+  const partial = await request(support, tb, 30, false);
+  assert.deepEqual(
+    [first.required_role, partial.required_role],
+    ["finance", "finance"],
+  );
+  await act(ops, "shippingDesk", button(ops, "实物履约"));
+  for (const id of [a, b]) {
+    await parcel(id)
+      .getByText(/已暂停发货/)
+      .waitFor();
+    assert.equal(await button(parcel(id), "确认发货").count(), 0);
+    assert.equal(await button(parcel(id), "查看收货信息").count(), 0);
+    await direct(ops, "shippingAddress", id, 404);
+    assert.equal(
+      (await direct(ops, "ship", id, 409, shipBody)).error.code,
+      "SHIPPING_UNAVAILABLE",
+    );
+  }
+  await capture(ops, "hold");
+  const approval = { decision: "approved", note: "核实后批准本行退款。" };
+  async function prepare(page: Page, orderId: string) {
+    const form = dialog(page, "退款申请");
+    await act(
+      page,
+      "financeOrder",
+      button(card(page, orderId), "处理申请"),
+      orderId,
+    );
+    await form.getByLabel("审批决定").selectOption("approved");
+    await form.getByLabel("审批意见").fill(approval.note);
+    assert.ok(await button(form, "提交审批").isDisabled());
+    await form.getByRole("checkbox").check();
+    return form;
+  }
+  async function approve(page: Page, form: Locator, id: string) {
+    const result = await act(
+      page,
+      "reviewRefund",
+      button(form, "提交审批"),
+      id,
+    );
+    assert.equal(result.state, "approved");
+    await form.waitFor({ state: "hidden" });
+  }
+  const stale = await login("finance", 390);
+  await act(stale, "refundDesk", button(stale, "退款审批"));
+  const staleForm = await prepare(stale, b);
+  await act(finance, "refundDesk", button(finance, "退款审批"));
+  const approvalA = await prepare(finance, a);
+  await approve(finance, approvalA, first.id);
+  // An already-open approval must also respect the newly crossed cart tier.
+  const denied = await act(
+    stale,
+    "reviewRefund",
+    button(staleForm, "提交审批"),
+    partial.id,
+    403,
+  );
+  assert.equal(denied.error.code, "REFUND_ADMIN_REQUIRED");
+  await staleForm
+    .getByRole("alert")
+    .filter({ hasText: "管理员审批" })
+    .waitFor();
+  await act(finance, "refundDesk", button(finance, "刷新"));
+  await button(card(finance, b), "查看申请").click();
+  const limited = dialog(finance, "退款申请");
+  await limited.getByText("此金额需要管理员审批。").waitFor();
+  assert.equal(await button(limited, "提交审批").count(), 0);
+  await limited.getByText(/含本次共 \$1.10/).waitFor();
+  await capture(finance, "tier", limited);
+  await button(limited, "关闭").click();
+  await act(admin, "refundDesk", button(admin, "退款审批"));
+  const approvalB = await prepare(admin, b);
+  await capture(admin, "approval", approvalB);
+  await approve(admin, approvalB, partial.id);
+  const pending = await act(ops, "shippingDesk", button(ops, "刷新"));
+  assert.equal(pending.items.length, 1);
+  assert.equal(pending.items[0].id, b);
+  assert.equal(pending.items[0].refunded_minor, 30);
+  assert.ok(pending.items[0].can_ship);
+  await parcel(b)
+    .getByText(/部分退款后仍需发货/)
+    .waitFor();
+  await parcel(b).getByLabel("物流商").fill(shipBody.carrier);
+  await parcel(b).getByLabel("运单号").fill(shipBody.tracking);
+  now += 60000;
+  await act(ops, "ship", button(parcel(b), "确认发货"), b);
+  await parcel(b).waitFor({ state: "detached" });
+  await act(admin, "ticketDesk", button(admin, "客服工单"));
+  const balance = await request(admin, tb, 40, true);
+  assert.equal(balance.required_role, "admin");
+  await act(admin, "refundDesk", button(admin, "退款审批"));
+  await button(card(admin, b), "查看申请").click();
+  const own = dialog(admin, "退款申请");
+  await own.getByText(/其他会话审批/).waitFor();
+  assert.equal(await button(own, "提交审批").count(), 0);
+  assert.equal(
+    (await direct(admin, "reviewRefund", balance.id, 403, approval)).error.code,
+    "REFUND_SELF_REVIEW",
+  );
+  await button(own, "关闭").click();
+  const peer = await login("admin", 390);
+  await act(peer, "refundDesk", button(peer, "退款审批"));
+  await approve(peer, await prepare(peer, b), balance.id);
+  const trail = await member("shipment", b);
+  assert.equal(trail.state, "shipped");
+  assert.equal(trail.tracking, shipBody.tracking);
+  const stockRows = (await direct(ops, "catalogueDesk")).items;
+  assert.deepEqual(
+    stock.map(
+      (g) => stockRows.find((r: { id: string }) => r.id === g.good).stock,
+    ),
+    [12, 11],
+  );
+  const final = await member("cartOrder", cart.id);
+  assert.equal(final.refunded_minor, 150);
+  await act(ops, "shippingDesk", button(ops, "运输中"));
+  await parcel(b)
+    .getByText(/已退 \$0.70.*物流记录保留/)
+    .waitFor();
+  await parcel(b).getByText(new RegExp(shipBody.tracking)).waitFor();
+  await capture(ops, "shipped");
+  await button(parcel(b), "登记送达").click();
+  await act(ops, "deliver", button(parcel(b), "确认送达"), b);
+  assert.equal((await member("shipment", b)).state, "delivered");
+  await act(finance, "financeDesk", button(finance, "订单"));
+  await finance.getByRole("searchbox").fill(cart.id);
+  const found = await act(finance, "financeDesk", button(finance, "搜索"));
+  assert.deepEqual(
+    found.items.map((r: { id: string }) => r.id).sort(),
+    [a, b].sort(),
+  );
+  assert.ok(
+    found.items.every(
+      (r: any) => r.checkout_refunded_minor === 150 && r.remaining_minor === 0,
+    ),
+  );
+  await card(finance, b).getByText("已送达").waitFor();
+  await capture(finance, "orders");
+  const info = await act(
+    finance,
+    "financeOrder",
+    button(card(finance, b), "订单详情"),
+    b,
+  );
+  assert.ok(info.shipped_ms && info.delivered_ms);
+  assert.equal(info.capture.amount_minor, 70);
+  assert.equal(info.payments.length, 1);
+  assert.ok(!("tracking" in info || "recipient" in info));
+  const detail = dialog(finance, "订单详情");
+  await detail.getByText(/保留物流记录/).waitFor();
+  assert.ok(!(await detail.innerText()).includes(shipBody.tracking));
+  await button(detail, "关闭").click();
+  const report = await act(
+    admin,
+    "financeReconciliation",
+    button(admin, "财务对账"),
+  );
+  assert.equal(report.discrepancies, 0);
+  assert.deepEqual(
+    [
+      report.captured_minor,
+      report.refunded_minor,
+      report.net_minor,
+      report.provider_net_minor,
+    ],
+    [300, 150, 150, 150],
+  );
+  assert.equal(
+    report.items.filter(
+      (r: any) => r.order_kind === "physical" && r.cart_id === cart.id,
+    ).length,
+    5,
+  );
+  const filter = admin.getByLabel("按购物车、订单或交易编号筛选");
+  await filter.fill(cart.id);
+  await admin.getByText(/匹配 5 笔/).waitFor();
+  assert.equal(await card(admin, meal.id).count(), 0);
+  await capture(admin, "reconciliation");
+  await filter.fill(a);
+  await admin.getByText(/匹配 2 笔/).waitFor();
+  await act(
+    admin,
+    "financeOrder",
+    button(card(admin, a).first(), "订单详情"),
+    a,
+  );
+  await dialog(admin, "订单详情")
+    .getByText(/库存已返还/)
+    .waitFor();
+  await button(dialog(admin, "订单详情"), "关闭").click();
+  const [download, out] = await Promise.all([
+    admin.waitForEvent("download"),
+    act(admin, "financeExport", button(admin, "导出 CSV")),
+  ]);
+  const csv = await readFile(await download.path(), "utf8");
+  assert.equal(csv, out.csv);
+  for (const id of [cart.id, a, b, meal.id, "physical", "feeding"])
+    assert.ok(csv.includes(id));
+  for (const secret of [approval.note, claimReason, shipBody.tracking])
+    assert.ok(!csv.includes(secret));
+  secretFree(csv);
+
+  // A provider capture can precede our callback by a day. A second
+  // successful event is a notification only, not another payment.
+  const late = await member("purchase", "", {
+    good: "park-postcards",
+    quantity: 1,
+    expected_price: 400,
+    address: addr.id,
+  });
+  const payment = await member("retailCapture", late.id, {});
+  const pendingCapture = await direct(finance, "financeOrder", late.id);
+  assert.equal(pendingCapture.capture, null);
+  assert.equal(pendingCapture.payments.length, 0);
+  const capturedOn = day(payment.captured_ms);
+  now = Date.parse(day(now + DAY) + "T09:15:00Z");
+  for (const event_id of [payment.event_id, uuid()]) {
+    const body = JSON.stringify({
+      event_id,
+      order_id: late.id,
+      amount_minor: late.amount,
+      currency: "USD",
+      result: "succeeded",
+    });
+    const response = await fetch(host + path("retailWebhook"), {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-signature": sign(secret, "retail-payment:" + body),
+      },
+      body,
+    });
+    assert.equal(response.status, 200);
+    now += 60000;
+  }
+  const nextDay = await login("finance", 390);
+  await act(nextDay, "financeDesk", button(nextDay, "订单"));
+  const after = await act(
+    nextDay,
+    "financeOrder",
+    button(card(nextDay, late.id), "订单详情"),
+    late.id,
+  );
+  assert.equal(after.capture.ts, payment.captured_ms);
+  assert.equal(after.capture.amount_minor, late.amount);
+  assert.equal(after.payments.length, 2);
+  assert.ok(
+    after.payments.every((p: { ts: number }) => day(p.ts) === day(now)),
+  );
+  const popup = dialog(nextDay, "订单详情");
+  const ledger = popup.getByRole("group", { name: "实际入账" });
+  const callbacks = popup.getByRole("group", { name: "支付回调" });
+  await ledger.getByText("入账时间 · " + capturedOn + " 10:31 UTC").waitFor();
+  assert.equal(await ledger.getByText("$4.00", { exact: true }).count(), 1);
+  assert.equal(
+    await callbacks.getByText(new RegExp("成功回调 · " + day(now))).count(),
+    2,
+  );
+  assert.doesNotMatch(await callbacks.innerText(), /\$|已扣款/);
+  await callbacks.scrollIntoViewIfNeeded();
+  await fits(nextDay);
+  if (shots)
+    await nextDay.screenshot({
+      path: join(shots, "retail-refunds-capture.png"),
+      animations: "disabled",
+      caret: "hide",
+    });
+  await button(popup, "关闭").click();
+  const nextReport = await act(
+    nextDay,
+    "financeReconciliation",
+    button(nextDay, "财务对账"),
+  );
+  assert.deepEqual(
+    [nextReport.captured_minor, nextReport.refunded_minor],
+    [0, 400],
+  );
+  await nextDay.getByLabel("对账日期（UTC）").fill(capturedOn);
+  await card(nextDay, late.id).getByText("收款", { exact: true }).waitFor();
+  assert.equal(await card(nextDay, late.id).count(), 1);
+  assert.deepEqual(errors, []);
+  console.log(
+    "Retail refunds passed in mobile and desktop Chrome: line tickets, cumulative tier promotion, self-review, stock, shipping, mixed statements and CSV.",
+  );
+} finally {
+  await chrome?.close();
+  await app?.close();
+  await db.close();
+  await rm(root, { recursive: true, force: true });
+}

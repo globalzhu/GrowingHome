@@ -1,0 +1,161 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  color: #26382f;
+  background: #f3f5ef;
+  font:
+    16px -apple-system,
+    BlinkMacSystemFont,
+    sans-serif;
+}
+header,
+main {
+  max-width: 1000px;
+  margin: auto;
+  padding: 20px;
+}
+header {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  border-bottom: 1px solid #bcc8bc;
+}
+header b {
+  font-size: 24px;
+  letter-spacing: -0.05em;
+}
+header button {
+  margin-left: auto;
+}
+main {
+  padding-top: 40px;
+}
+.label,
+dt {
+  color: #516650;
+  font-weight: 600;
+  font-size: 13px;
+  letter-spacing: 0.08em;
+}
+h1 {
+  font-size: 34px;
+}
+section {
+  background: white;
+  border: 1px solid #c7d2c6;
+  border-radius: 20px;
+  padding: 24px;
+  margin-bottom: 16px;
+}
+main > section {
+  max-width: 500px;
+}
+label {
+  display: block;
+  margin: 12px 0;
+}
+input,
+select,
+button {
+  font: inherit;
+  padding: 9px 14px;
+  border: 1px solid #a5b6a4;
+  border-radius: 10px;
+}
+input,
+select {
+  display: block;
+  max-width: 100%;
+  margin-top: 6px;
+}
+button {
+  background: #e7f0e3;
+  cursor: pointer;
+}
+button[aria-pressed="true"],
+form button {
+  background: #2f593c;
+  color: white;
+}
+nav {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 20px;
+}
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(310px, 100%), 1fr));
+  gap: 12px;
+}
+summary {
+  cursor: pointer;
+  margin-top: 18px;
+}
+dd {
+  margin: 3px 0 12px;
+  overflow-wrap: anywhere;
+}
+[role="alert"] {
+  color: #962d1c;
+}
+
+details {
+  margin: 0.7rem 0;
+}
+summary {
+  cursor: pointer;
+}
+textarea {
+  font: inherit;
+  width: 100%;
+  max-width: 100%;
+  border-radius: 0.6rem;
+  padding: 0.5rem;
+  box-sizing: border-box;
+}
+.cards section {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.dispatch {
+  border-top: 1px solid #dce3d8;
+  padding-top: 16px;
+  margin-top: 24px;
+}
+.submission,
+.dispatch p {
+  white-space: pre-wrap;
+  line-height: 1.65;
+}
+.signal {
+  display: inline-block;
+  margin: 0 6px 4px 0;
+  padding: 4px 8px;
+  color: #843f17;
+  background: #fff0db;
+  border-radius: 8px;
+  font-size: 13px;
+}
+.review-media {
+  width: 100%;
+  display: block;
+  border-radius: 12px;
+  margin: 12px 0;
+}
+.desk-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 16px 0;
+}
+.desk-actions button:first-child {
+  color: white;
+  background: #2f593c;
+}
+button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}

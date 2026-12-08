@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# A real local API, simulator and encoder with no access to the preview DB.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+bundled="$HOME/.cache/codex-runtimes/codex-primary-runtime/dependencies"
+if [[ -x "$bundled/node/bin/node" ]]; then export PATH="$bundled/node/bin:$PATH"; fi
+unset DATABASE_URL GH_PASSKEY_ORIGIN
+export PORT=4386 GH_RTC_PORT=4387 GH_API_ORIGIN=http://127.0.0.1:4386
+for port in "$PORT" "$GH_RTC_PORT"; do
+  if lsof -nP -sTCP:LISTEN -iTCP:"$port" >/dev/null; then echo "Test port $port is in use" >&2; exit 1; fi
+done
+GH_DATA="$(mktemp -d)"
+export GH_DATA
+node --import tsx services/api/main.ts >"$GH_DATA/server.log" 2>&1 & api=$!
+cleanup() {
+  result=$?
+  kill -TERM "$api" 2>/dev/null || true
+  wait "$api" || true
+  if [[ "$result" -ne 0 ]]; then tail -20 "$GH_DATA/server.log" >&2; fi
+  rm -rf "$GH_DATA"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+for i in {1..120}; do
+  kill -0 "$api"
+  if grep -q "GrowingHome simulation at $GH_API_ORIGIN" "$GH_DATA/server.log" && curl --max-time 2 -fsS "$GH_API_ORIGIN/healthz" >/dev/null; then
+    GH_CHECK_MANUAL_UI=1 node infra/checks/manual-smoke.mjs
+    exit 0
+  fi
+  sleep 1
+done
+echo "Test API did not start" >&2
+exit 1

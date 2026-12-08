@@ -1,0 +1,68 @@
+.visits .visits-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 335px), 1fr));
+  gap: 14px;
+}
+.visits .visits-grid .pane {
+  grid-template-rows: auto auto 1fr auto auto;
+}
+.visits .intro button {
+  background: #ffe0a8;
+  color: #294333;
+  border-color: #ffe0a8;
+}
+.visits .visits-when {
+  font-size: 17px;
+  color: var(--pine);
+}
+.visits .visits-guide {
+  white-space: pre-wrap;
+  line-height: 1.65;
+  font-size: 15px;
+}
+.visits progress {
+  display: block;
+  height: 8px;
+  width: min(100%, 190px);
+  accent-color: #397455;
+}
+.visits label input.visits-code {
+  letter-spacing: 0.09em;
+  font-size: 21px;
+  font-weight: 650;
+}
+.visits .visits-code::placeholder {
+  font-size: 16px;
+  letter-spacing: normal;
+  font-weight: 400;
+}
+.visits .record strong {
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 570px) {
+  .visits .intro {
+    align-items: start;
+  }
+  .visits .intro .stretch {
+    flex-basis: 100%;
+  }
+  .visits .intro button {
+    width: 100%;
+  }
+  .visits .visits-when {
+    font-size: 16px;
+  }
+  .visits .segmented {
+    width: 100%;
+  }
+  .visits .segmented button {
+    padding-inline: 7px;
+  }
+  .visits .rule .flow {
+    width: 100%;
+  }
+  .visits .rule .flow button {
+    flex: 1;
+  }
+}

@@ -1,0 +1,442 @@
+// A standalone production build, disposable database and loopback Chromium.
+// No development previews, credentials, media or databases are reused.
+import assert from "node:assert/strict";
+import { spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
+import { cp, mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
+import net from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { chromium, type Browser, type Page } from "playwright-core";
+import { hash } from "../../services/api/password";
+import { expireAccounts } from "../../services/api/auth";
+import { Worker } from "../../services/worker/worker";
+import { child } from "../../services/worker/gateway";
+import { DAY, day, nonce, sha, uuid } from "../../services/api/base";
+import { operations } from "../../packages/contracts/operations";
+import { database } from "../../services/api/db";
+import { server } from "../../services/api/server";
+
+const root = await mkdtemp(join(tmpdir(), "growinghome-receipt-site-"));
+const db = await database();
+let now = Date.parse("2026-12-10T17:20:00Z");
+const staffKeys = { admin: nonce() };
+const env = {
+  now: () => now,
+  secret: nonce(),
+  mediaBase: "",
+  staffKeys,
+  local: true,
+  mail: async (_email: string, subject: string) => {
+    assert.equal(subject, "deletion-requested");
+  },
+};
+const app = await server(db, env, root);
+let chrome: Browser | undefined, site: ChildProcess | undefined;
+try {
+  await app.listen(0, "127.0.0.1");
+  const api = await app.getUrl();
+  env.mediaBase = api + "/media";
+  const dir = join(root, "apps/site");
+  await mkdir(dir, { recursive: true });
+  for (const path of ["app", "public", "tsconfig.json", "next.config.mjs"])
+    await cp(join("apps/site", path), join(dir, path), { recursive: true });
+  await cp("packages/contracts", join(root, "packages/contracts"), {
+    recursive: true,
+  });
+  await cp("package.json", join(root, "package.json"));
+  await symlink(resolve("node_modules"), join(root, "node_modules"), "dir");
+  const run = (args: string[]) =>
+    spawn(
+      process.execPath,
+      [resolve("node_modules/next/dist/bin/next"), ...args],
+      {
+        cwd: root,
+        env: {
+          ...process.env,
+          GH_API_ORIGIN: api,
+          NEXT_TELEMETRY_DISABLED: "1",
+          TZ: "UTC",
+        },
+        stdio: ["ignore", "inherit", "inherit"],
+      },
+    );
+  const build = run(["build", "apps/site", "--webpack"]);
+  assert.equal(
+    (await once(build, "exit"))[0],
+    0,
+    "Temporary site build failed",
+  );
+
+  const socket = net.createServer();
+  await new Promise<void>((ok) => socket.listen(0, "127.0.0.1", ok));
+  const port = (socket.address() as net.AddressInfo).port;
+  await new Promise<void>((ok) => socket.close(() => ok()));
+  site = run([
+    "start",
+    "apps/site",
+    "--hostname",
+    "127.0.0.1",
+    "-p",
+    String(port),
+  ]);
+  const base = "http://127.0.0.1:" + port;
+  let ready = false;
+  for (let i = 0; i < 100 && site.exitCode === null; i++) {
+    if (
+      await fetch(base + "/stories")
+        .then((r) => r.ok)
+        .catch(() => false)
+    ) {
+      ready = true;
+      break;
+    }
+    await sleep(200);
+  }
+  assert.ok(ready, "Isolated Next server failed to start");
+  const keys: Record<string, Record<string, string>> = {};
+  async function call(
+    who: string,
+    op: keyof typeof operations,
+    id = "",
+    body?: object,
+    status = 200,
+  ) {
+    const spec = operations[op];
+    const res = await fetch(
+      api + spec.path.replace(/\{(id|token)\}/, encodeURIComponent(id)),
+      {
+        method: spec.method,
+        headers: {
+          "content-type": "application/json",
+          "idempotency-key": uuid(),
+          ...keys[who],
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      },
+    );
+    const data = await res.json();
+    assert.equal(res.status, status, op + " " + JSON.stringify(data.error));
+    if (op === "staffLogin")
+      keys[who] = {
+        cookie: res.headers.get("set-cookie")!.split(";")[0],
+        "x-csrf-token": data.csrf,
+      };
+    if (op === "shared" || op === "receipts")
+      assert.match(res.headers.get("cache-control") ?? "", /no-store/);
+    return data;
+  }
+  const owner = "hidden-claim-owner",
+    friend = "public-claim-member",
+    password = nonce(),
+    name = "不能泄露的昵称",
+    publicName = "山间的风",
+    words = "慢慢吃，愿你今天也能晒到暖暖的太阳。",
+    denied = "没有通过复核的这条文字不应出现在分享页",
+    reason = "仅供审核团队查看的内部意见";
+  const digest = await hash(password);
+  // Synthetic local credentials only. Orders, moderation, sharing,
+  // account privacy changes and withdrawal all go through the HTTP API.
+  await db.tx(async (sql) => {
+    for (const [id, nick] of [
+      [owner, name],
+      [friend, publicName],
+    ]) {
+      const auth = nonce();
+      await sql(
+        "insert into users(id,nickname,email,password_hash,guest,adult,created_ms) values($1,$2,$3,$4,false,true,$5)",
+        [id, nick, id + "@example.test", digest, now],
+      );
+      await sql(
+        "insert into sessions(id,user_id,access_hash,refresh_hash,access_until,refresh_until) values($1,$1,$2,$3,$4,$4)",
+        [id, sha(auth), sha(nonce()), now + 20 * DAY],
+      );
+      keys[id] = { authorization: "Bearer " + auth };
+    }
+  });
+  const privateData = [
+    name,
+    owner,
+    friend,
+    "@example.test",
+    denied,
+    reason,
+    "user_id",
+    "order_id",
+    "message_state",
+    "reviewed_ms",
+    "recorded_by",
+    "password_hash",
+    "receipt_id",
+  ];
+  for (const [who, message] of [
+    [owner, words],
+    [friend, denied],
+  ]) {
+    const { id } = await call(who, "createOrder", "", {
+      slot_id: "moss-" + day(now) + "-meal",
+      anonymous: who === owner,
+      message,
+    });
+    privateData.push(id);
+    assert.equal((await call(who, "pay", id, {})).state, "paid");
+    now += 100;
+  }
+  now = Date.parse(day(now) + "T18:00:01Z");
+  const media = (command: string, input = "") =>
+    child(
+      process.env.GH_PYTHON ?? ".tools/py312/bin/python",
+      ["services/worker/media.py", command],
+      input,
+      { ...process.env, GH_MEDIA_DIR: root },
+      120000,
+    );
+  await media("fixtures");
+  const rendered: string[][] = [];
+  const worker = new Worker(
+    db,
+    env,
+    async () => ({ status: "served", units: 1 }),
+    async (job, names, pet) => {
+      rendered.push(names);
+      return pet === "moss"
+        ? JSON.parse(await media("clip", JSON.stringify({ job, names, pet })))
+        : { kind: "snapshot", media: { image: "poster-" + pet + ".png" } };
+    },
+  );
+  await worker.tick();
+  assert.ok(rendered.length > 0);
+  for (const names of rendered) assert.deepEqual(names, ["GrowingHome"]);
+  const receipt = (await call(owner, "receipts")).items[0];
+  assert.equal(receipt.kind, "video");
+  const { token, path } = await call(owner, "share", "", {
+    receipt_id: receipt.id,
+  });
+  privateData.push(receipt.id);
+  await call("admin", "staffLogin", "", {
+    role: "admin",
+    password: staffKeys.admin,
+  });
+  const queue = (await call("admin", "mealMessageDesk")).items;
+  const approve = queue.find((m: { message: string }) => m.message === words);
+  const reject = queue.find((m: { message: string }) => m.message === denied);
+  assert.ok(approve.anonymous && !reject.anonymous);
+  privateData.push(approve.id, reject.id);
+  const link = base + path;
+  const shared = () => call("public", "shared", token);
+  const shots = process.env.GH_RECEIPT_SITE_EVIDENCE;
+  if (shots) await mkdir(shots, { recursive: true });
+  chrome = await chromium.launch({
+    headless: true,
+    ...(process.platform === "darwin" ? { channel: "chrome" } : {}),
+  });
+  const page = await chrome.newPage({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+    timezoneId: "UTC",
+    locale: "zh-CN",
+    reducedMotion: "reduce",
+  });
+  page.setDefaultTimeout(12000);
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  const inspect = async (p: Page, shown: boolean, hidden: string[] = []) => {
+    const article = p.locator("article");
+    await article.getByRole("heading", { name: "一次请客的回忆" }).waitFor();
+    const markup = await p.content();
+    for (const secret of [...privateData, ...hidden])
+      assert.ok(
+        !markup.includes(secret),
+        "Page exposes private data: " + secret,
+      );
+    assert.equal(markup.includes(words), shown);
+    assert.equal(
+      await article.getByRole("region", { name: "餐桌寄语" }).count(),
+      shown ? 1 : 0,
+    );
+    assert.equal(await article.locator("blockquote").count(), shown ? 1 : 0);
+    assert.ok((await article.innerText()).includes("匿名朋友"));
+    assert.ok(!(await article.innerText()).includes("Anonymous"));
+    if (shown)
+      assert.ok(
+        (await article.locator("blockquote").innerText()).includes("匿名朋友"),
+      );
+    assert.match(
+      (await p
+        .locator('meta[name="robots"]')
+        .first()
+        .getAttribute("content")) ?? "",
+      /noindex/,
+    );
+    assert.equal(
+      await p.locator('meta[name="referrer"]').first().getAttribute("content"),
+      "no-referrer",
+    );
+    assert.ok(
+      await p.evaluate(async () => {
+        await document.fonts.ready;
+        return (
+          document.documentElement.scrollWidth <= window.innerWidth + 1 &&
+          [...document.querySelectorAll("article,blockquote,video")].every(
+            (e) =>
+              e.getBoundingClientRect().width <= window.innerWidth &&
+              e.scrollWidth <= e.clientWidth + 1,
+          )
+        );
+      }),
+      "Receipt overflows the viewport",
+    );
+  };
+  async function visit(shown: boolean, hidden: string[] = []) {
+    const res = await page.goto(link);
+    assert.equal(res?.status(), 200);
+    assert.match(res!.headers()["cache-control"], /no-store/);
+    const raw = await res!.text();
+    for (const value of [...privateData, ...hidden])
+      assert.ok(!raw.includes(value), "Private content in Next response");
+    assert.equal(raw.includes(words), shown);
+    await inspect(page, shown, hidden);
+  }
+  const before = await shared();
+  assert.deepEqual(before.messages, []);
+  assert.deepEqual(before.sponsors, ["Anonymous", publicName]);
+  await visit(false);
+  const video = page.locator("video");
+  await page.waitForFunction(
+    () => (document.querySelector("video")?.readyState ?? 0) >= 2,
+  );
+  const ribbon = page.getByLabel("本餐请客人");
+  await ribbon.filter({ hasText: "山间的风" }).waitFor();
+  const clip = await video.evaluate(async (v: HTMLVideoElement) => {
+    await v.play();
+    await new Promise<void>((resolve) =>
+      v.addEventListener("timeupdate", () => resolve(), { once: true }),
+    );
+    v.pause();
+    return { seconds: v.duration, progress: v.currentTime, src: v.currentSrc };
+  });
+  assert.equal(clip.seconds, 24);
+  assert.ok(clip.progress > 0);
+  await video.evaluate((v: HTMLVideoElement) => {
+    v.currentTime = 2.8;
+  });
+  await video.evaluate((v: HTMLVideoElement) => v.play());
+  await ribbon.waitFor({ state: "hidden" });
+  assert.ok(
+    (await video.evaluate((v: HTMLVideoElement) => v.currentTime)) >= 3,
+  );
+  await video.evaluate((v: HTMLVideoElement) => {
+    v.pause();
+    v.currentTime = 0;
+  });
+  await ribbon.waitFor();
+  assert.match(await ribbon.innerText(), /匿名朋友、山间的风/);
+  const range = await fetch(clip.src, { headers: { range: "bytes=0-255" } });
+  assert.equal(range.status, 206);
+  assert.match(range.headers.get("cache-control") ?? "", /no-store/);
+  await range.arrayBuffer();
+  await call("admin", "reviewMealMessage", approve.id, {
+    decision: "approved",
+  });
+  await call("admin", "reviewMealMessage", reject.id, {
+    decision: "rejected",
+    reason,
+  });
+  assert.equal(
+    (
+      await call(
+        "admin",
+        "reviewMealMessage",
+        approve.id,
+        { decision: "rejected", reason },
+        409,
+      )
+    ).error.code,
+    "MEAL_MESSAGE_REVIEWED",
+  );
+  assert.deepEqual((await shared()).messages, [
+    { nickname: "Anonymous", message: words },
+  ]);
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    await visit(true);
+    await page.waitForFunction(
+      () => (document.querySelector("video")?.readyState ?? 0) >= 2,
+    );
+    const strip = await ribbon.boundingBox(),
+      frame = await video.boundingBox();
+    assert.ok(
+      strip &&
+        frame &&
+        strip.x >= frame.x &&
+        strip.x + strip.width <= frame.x + frame.width + 1 &&
+        strip.y + strip.height < frame.y + frame.height / 2,
+      "Overlay must stay above the player controls",
+    );
+    if (shots)
+      await page.screenshot({
+        path: join(shots, "receipt-site-" + width + ".png"),
+        animations: "disabled",
+        fullPage: true,
+      });
+  }
+  await call(friend, "updateSettings", "", {
+    anonymous: true,
+    daily_cap_minor: 5000,
+  });
+  await call(friend, "updateSettings", "", {
+    anonymous: false,
+    daily_cap_minor: 5000,
+  });
+  assert.deepEqual((await shared()).sponsors, ["Anonymous", "Anonymous"]);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await visit(true, [publicName]);
+  assert.doesNotMatch(await ribbon.innerText(), /山间的风/);
+  assert.match(await ribbon.innerText(), /匿名朋友/);
+  await page.goto(base + "/guide");
+  await call(owner, "deletion", "", { password });
+  assert.deepEqual((await shared()).messages, []);
+  await page.goBack();
+  await page.waitForURL(link);
+  await page.getByRole("heading", { name: "一次请客的回忆" }).waitFor();
+  await page.locator("blockquote").waitFor({ state: "detached" });
+  await inspect(page, false, [publicName]);
+  await call(owner, "undoDeletion", "", {});
+  await visit(true, [publicName]);
+  await page.locator("article").getByRole("link", { name: "获取 App" }).click();
+  await page.waitForURL(base + "/download");
+  await call(owner, "deletion", "", { password });
+  await page.goBack();
+  await page.waitForURL(link);
+  await page.getByRole("heading", { name: "一次请客的回忆" }).waitFor();
+  await page.locator("blockquote").waitFor({ state: "detached" });
+  await inspect(page, false, [publicName]);
+  await visit(false, [publicName]);
+  now += 14 * DAY + 1;
+  await db.tx((sql) => expireAccounts(sql, now, owner));
+  await call("public", "shared", token, undefined, 404);
+  const gone = await page.goto(link);
+  assert.equal(gone?.status(), 404);
+  assert.match(gone!.headers()["cache-control"], /no-store/);
+  assert.equal(await page.locator("article,video,blockquote").count(), 0);
+  const finalHTML = await page.content();
+  for (const value of [...privateData, words, publicName])
+    assert.ok(!finalHTML.includes(value));
+  assert.equal((await fetch(clip.src)).status, 403);
+  assert.deepEqual(errors, []);
+  console.log(
+    "Receipt site passed on mobile and desktop: real clip playback, no-store, moderated dedications, anonymity changes, deletion withdrawal and retired links.",
+  );
+} finally {
+  await chrome?.close();
+  if (site && site.exitCode === null) {
+    const stopped = once(site, "exit");
+    site.kill("SIGTERM");
+    await stopped;
+  }
+  await app.close();
+  await db.close();
+  await rm(root, { recursive: true, force: true });
+}
