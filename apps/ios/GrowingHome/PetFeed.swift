@@ -54,7 +54,7 @@ struct PetFeed: View {
                     }
                     Spacer()
                 }.padding(.horizontal, 20).padding(.top, 10)
-            }.foregroundStyle(.white)
+            }.frame(width: geo.size.width, height: geo.size.height).foregroundStyle(.white)
         }
         .background(Color.black.ignoresSafeArea())
         .task(id: scene) {

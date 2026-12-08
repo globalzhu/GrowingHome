@@ -65,13 +65,17 @@ struct PetMovie: View {
     let playing: Bool
     @State private var ready = false
     @State private var failed = false
+    @State private var localReady = false
     static let fallback = Bundle.main.url(forResource: "Bloom", withExtension: "mp4")
     var body: some View {
         ZStack {
-            Image("BloomPoster.jpg").resizable().scaledToFill()
-                .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
+            GeometryReader { geo in
+                Image("BloomPoster.jpg").resizable().scaledToFill()
+                    .frame(width: geo.size.width, height: geo.size.height).clipped()
+            }
             if !ready || failed {
-                MovieLayer(url: Self.fallback, playing: playing) { _ in }
+                MovieLayer(url: Self.fallback, playing: playing) { localReady = $0 }
+                    .opacity(localReady ? 1 : 0)
             }
             if let clip, !failed {
                 MovieLayer(url: clip, playing: playing) { ok in
