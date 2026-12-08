@@ -1,3 +1,4 @@
+import { mountMobile } from "./mobile";
 import {unitKits} from "./unit-kits";
 import { equipment } from "./equipment";
 import { aquatic } from "./aquatic";
@@ -70,7 +71,7 @@ export async function server(
   db: Store,
   env: Runtime,
   mediaDir: string,
-  options?: { staffOrigin: string },
+  options?: { staffOrigin: string; mobile?: boolean },
 ) {
   const app = express();
   app.disable("x-powered-by");
@@ -98,6 +99,7 @@ export async function server(
         return reject(403, "FORBIDDEN");
       const read = req.method === "GET" || req.method === "HEAD";
       if (!(
+        (options.mobile && req.path.startsWith("/app/v1/")) ||
         req.path.startsWith("/admin/v1/") ||
         (read &&
           (req.path === "/healthz" ||
@@ -145,6 +147,7 @@ export async function server(
       },
     }),
   );
+  if (options?.mobile) mountMobile(app, db, env);
   const closePlayMedia = staffOnly ? undefined : mountPlayMedia(app, db, env);
   app.use("/staff", express.static(resolve("apps/admin/dist")));
   if (!staffOnly) mountPublicMedia(app, db, env, mediaDir);

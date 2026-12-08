@@ -127,8 +127,8 @@ import ImageIO
     var body:some Scene {WindowGroup {
         if HomeTrialState.localMode {
             HomeTrialView()
-        } else if Bundle.main.object(forInfoDictionaryKey: "GHAPIOrigin") as? String == RoomAPI.origin {
-            CloudRoomView()
+        } else if Bundle.main.object(forInfoDictionaryKey: "GHAPIOrigin") as? String == PetService.origin {
+            PetFeed()
         } else {
             connectedHome
         }

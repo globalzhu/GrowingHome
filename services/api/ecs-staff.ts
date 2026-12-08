@@ -35,7 +35,7 @@ try {
       },
     },
     root + "/media",
-    { staffOrigin: origin },
+    { staffOrigin: origin, mobile: true },
   );
   await app.listen(4100, "127.0.0.1");
   let closing = false;
