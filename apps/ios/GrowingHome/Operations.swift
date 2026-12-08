@@ -354,6 +354,7 @@ enum Operation {
     case transparency
     case waitlist
     case staffLogin
+    case staffSession
     case staffLogout
     case dashboard
     case staffOrders
@@ -724,6 +725,7 @@ enum Operation {
         case .transparency: return ("GET", "/api/v1/public/transparency")
         case .waitlist: return ("POST", "/api/v1/public/waitlist")
         case .staffLogin: return ("POST", "/admin/v1/auth/login")
+        case .staffSession: return ("GET", "/admin/v1/auth/session")
         case .staffLogout: return ("POST", "/admin/v1/auth/logout")
         case .dashboard: return ("GET", "/admin/v1/dashboard")
         case .staffOrders: return ("GET", "/admin/v1/orders")

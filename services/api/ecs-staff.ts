@@ -25,6 +25,7 @@ try {
     db,
     {
       local: false,
+      singleRoom: true,
       now: Date.now,
       secret,
       staffKeys: { admin: staff.admin },

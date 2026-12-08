@@ -311,7 +311,15 @@ export async function staff(op: Op, c: Context, secureCookie = false) {
     now,
   } = c;
   switch (op) {
+    case "staffSession":
+      return {
+        role: c.staff!.actor,
+        csrf: c.staff!.csrf,
+        remaining_ms: Number(c.staff!.expires) - now,
+        ...(c.env.singleRoom ? { single_room: true } : {}),
+      };
     case "staffLogin": {
+      const staffLifetime = 7 * DAY;
       if (
         !c.env.staffKeys[b.role] ||
         !equal(b.password, c.env.staffKeys[b.role])
@@ -323,15 +331,21 @@ export async function staff(op: Op, c: Context, secureCookie = false) {
         sha(t),
         b.role,
         csrf,
-        now + 3600000,
+        now + staffLifetime,
       ]);
       c.cookie =
         "gh_staff=" +
         t +
-        "; HttpOnly; SameSite=Strict; Path=/admin/v1; Max-Age=3600" +
+        "; HttpOnly; SameSite=Strict; Path=/admin/v1; Max-Age=" +
+        staffLifetime / 1000 +
         (secureCookie ? "; Secure" : "");
       await log(sql, b.role, "login", "staff", {}, now);
-      return { role: b.role, csrf };
+      return {
+        role: b.role,
+        csrf,
+        remaining_ms: staffLifetime,
+        ...(c.env.singleRoom ? { single_room: true } : {}),
+      };
     }
     case "staffLogout":
       await sql("delete from staff_sessions where token=$1", [c.staff!.token]);

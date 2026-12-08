@@ -8,11 +8,12 @@ test("ECS staff-only server requires same-origin writes, no consumer or simulato
   const db = await database();
   const origin = "https://petgrowing.com";
   const password = nonce();
+  let now = Date.now();
   const app = await server(
     db,
     {
       local: false,
-      now: Date.now,
+      now: () => now,
       secret: nonce(),
       staffKeys: { admin: password },
       mediaBase: origin + "/media",
@@ -76,7 +77,22 @@ test("ECS staff-only server requires same-origin writes, no consumer or simulato
     await call("/admin/v1/equipment", 401);
     const { json, cookie } = await call(auth + "login", 200, login);
     assert.match(cookie, /; Secure/);
+    assert.match(cookie, /Max-Age=604800/);
+    assert.match(cookie, /HttpOnly; SameSite=Strict/);
     const session = { Cookie: cookie.split(";")[0] };
+    await call(auth + "session", 401);
+    await call(auth + "session", 403, undefined, {
+      ...session,
+      Origin: "https://other.test",
+    });
+    const restored = await call(auth + "session", 200, undefined, session);
+    assert.deepEqual(restored.json, {
+      role: "admin",
+      csrf: json.csrf,
+      remaining_ms: 604800000,
+    });
+    assert.equal(restored.cookie, "");
+
     assert.equal(
       (await call("/admin/v1/equipment", 200, undefined, session)).json.plans
         .length,
@@ -90,6 +106,17 @@ test("ECS staff-only server requires same-origin writes, no consumer or simulato
       { ...session, "X-CSRF-Token": json.csrf },
     );
     assert.match(logout.cookie, /; Secure/);
+    await call(auth + "session", 401, undefined, session);
+    const next = await call(auth + "login", 200, login);
+    const saved = { Cookie: next.cookie.split(";")[0] };
+    now += 604800000 - 1;
+    assert.equal(
+      (await call(auth + "session", 200, undefined, saved)).json.remaining_ms,
+      1,
+    );
+    now += 1;
+    await call(auth + "session", 401, undefined, saved);
+    await call("/admin/v1/equipment", 401, undefined, saved);
     await call("/admin/v1/equipment", 401, undefined, session);
     assert.equal(
       (await db.tx((sql) => sql("select count(*)::int n from pets")))[0].n,

@@ -36,6 +36,7 @@ export interface Runtime {
   mail: (email: string, subject: string, body: string) => Promise<void>;
   mediaBase: string;
   local: boolean;
+  singleRoom?: boolean;
   fieldReceipts?: import("../worker/field-receipts").FieldReceipts;
   fleet?: import("./fleet-data").FleetTransport;
   rtc?: { origin: string; key: string };

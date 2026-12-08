@@ -1,3 +1,4 @@
+import { RoomHome } from "./RoomHome";
 import { AchievementDesk } from "./AchievementDesk";
 import { CompanionMetrics } from "./CompanionMetrics";
 import { WorkspaceNav, Icon, Brand, readHash, routeHash } from "./WorkspaceNav";
@@ -162,6 +163,67 @@ function Desk() {
     [vetAlerts, setVetAlerts] = useState(0),
     [error, fail] = useState(""),
     [busy, loading] = useState(false);
+  const [singleRoom, roomMode] = useState(false);
+  const [restoring, restore] = useState(true);
+  const expires = useRef(0);
+  function leaveSession() {
+    window.clearTimeout(expires.current);
+    login(null);
+    roomMode(false);
+    selectResident(undefined);
+    setCsrf("");
+    setResult(null);
+  }
+  function enter(session: {
+    role: Role;
+    csrf: string;
+    remaining_ms: number;
+    single_room?: boolean;
+  }) {
+    const actor = session.role;
+    roomMode(actor === "admin" && !!session.single_room);
+    const dest = readHash();
+    const permit = tabsFor(actor).includes(dest.tab);
+    setCsrf(session.csrf);
+    select(actor);
+    login(actor);
+    owner.current = Date.now();
+    setTab(
+      permit ? dest.tab : landings[actor],
+      permit ? dest.id : undefined,
+      true,
+      actor,
+    );
+    window.clearTimeout(expires.current);
+    expires.current = window.setTimeout(() => {
+      leaveSession();
+      fail("登录已满 7 天，请重新登录。");
+    }, session.remaining_ms);
+  }
+  useEffect(() => {
+    const abort = new AbortController();
+    void (async () => {
+      try {
+        const r = await fetch(operations.staffSession.path, {
+          cache: "no-store",
+          credentials: "same-origin",
+          signal: abort.signal,
+        });
+        if (r.status === 401) return;
+        if (!r.ok) throw Error();
+        const session = await r.json();
+        if (!abort.signal.aborted) enter(session);
+      } catch {
+        if (!abort.signal.aborted) fail("暂时无法恢复登录，请刷新重试。");
+      } finally {
+        if (!abort.signal.aborted) restore(false);
+      }
+    })();
+    return () => {
+      abort.abort();
+      window.clearTimeout(expires.current);
+    };
+  }, []);
   const [depth, updateDepth] = useState(0);
   const owner = useRef(0);
   function setTab(next: string, id?: string, replace = false, actor = active) {
@@ -205,6 +267,7 @@ function Desk() {
   const farmTab = ["养殖经营", "养护观测"].includes(tab);
   const feedingTab = ["饲料管理", "养护餐表"].includes(tab);
   const selfLoaded =
+    (singleRoom && tab === "小屋与设备" && !selectedId) ||
     tab === "工作概览" ||
     tab === "设备台账" ||
     feedingTab ||
@@ -239,7 +302,7 @@ function Desk() {
     );
     const v = await r.json();
     if (!r.ok) {
-      if (r.status === 401) login(null);
+      if (r.status === 401) leaveSession();
       const code = v.error?.code;
       const careMessages: Record<string, string> = {
         FISH_REVIEW_TIME:
@@ -344,7 +407,13 @@ function Desk() {
     }
   }
   useEffect(() => {
-    if (!active || !["今日照护", "小屋与设备"].includes(tab) || busy) return;
+    if (
+      !active ||
+      !["今日照护", "小屋与设备"].includes(tab) ||
+      busy ||
+      (singleRoom && tab === "小屋与设备" && !selectedId)
+    )
+      return;
     const update = () => {
       if (!document.hidden) void refresh();
     };
@@ -358,7 +427,11 @@ function Desk() {
   useEffect(() => {
     setVetAlerts(0);
     setWeightAlerts(0);
-    if (!["admin", "vet"].includes(active ?? "")) return;
+    if (
+      !["admin", "vet"].includes(active ?? "") ||
+      (singleRoom && ["工作概览", "设备台账", "小屋与设备"].includes(tab))
+    )
+      return;
     let live = true;
     let reading = false;
     const update = async () => {
@@ -453,9 +526,7 @@ function Desk() {
             onClick={() =>
               submit(async () => {
                 await api("staffLogout", {});
-                login(null);
-                selectResident(undefined);
-                setCsrf("");
+                leaveSession();
               })
             }
           >
@@ -465,7 +536,9 @@ function Desk() {
         )}
       </header>
       <main>
-        {!active ? (
+        {restoring ? (
+          <p role="status">正在恢复登录…</p>
+        ) : !active ? (
           <section>
             <p className="label">GrowingHome · 员工登录</p>
             <h1>进入养殖与照护工作台</h1>
@@ -478,18 +551,7 @@ function Desk() {
                 const password = new FormData(e.currentTarget).get("password");
                 void submit(async () => {
                   const res = await api("staffLogin", { role, password });
-                  setCsrf(res.csrf);
-                  login(res.role);
-                  owner.current = Date.now();
-                  const dest = readHash();
-                  const actor = res.role as Role;
-                  const permit = tabsFor(actor).includes(dest.tab);
-                  setTab(
-                    permit ? dest.tab : landings[actor],
-                    permit ? dest.id : undefined,
-                    true,
-                    actor,
-                  );
+                  enter(res);
                 });
               }}
             >
@@ -547,6 +609,8 @@ function Desk() {
                 </div>
               )}
             <WorkspaceNav
+              singleRoom={singleRoom}
+              kits={selectedId === "kits"}
               tabs={tabs}
               tab={tab}
               change={setTab}
@@ -557,7 +621,23 @@ function Desk() {
             {error && <p role="alert">{error}</p>}
             <DeskBoundary key={key}>
               <React.Suspense fallback={<p role="status">正在加载{tab}…</p>}>
-                {tab === "工作概览" ? (
+                {singleRoom &&
+                (tab === "工作概览" ||
+                  (tab === "小屋与设备" && !selectedId)) ? (
+                  <RoomHome
+                    desk={{
+                      tab,
+                      role: active,
+                      rows,
+                      reload,
+                      api,
+                      busy,
+                      run: submit,
+                      refresh,
+                    }}
+                    go={setTab}
+                  />
+                ) : tab === "工作概览" ? (
                   <Overview
                     tab={tab}
                     role={active}

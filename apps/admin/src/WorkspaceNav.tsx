@@ -126,6 +126,7 @@ const groups: [string, string, string[]][] = [
   ["系统管理", "tools", ["审计记录"]],
 ];
 const aliases: Record<string, string> = {
+  饲养单元: "硬件套装 容器 采购 配置",
   工作概览: "首页 今日任务 待办",
   今日照护: "巡检 填表 检查 异常 上报 兽医",
   小屋与设备: "场地 园区 房间 缸 机位 网关 告警 绑定 摄像头 小屋维护 暂停",
@@ -174,6 +175,8 @@ type Props = {
   refresh: () => void;
   roleLabel: string;
   hasBack: boolean;
+  singleRoom?: boolean;
+  kits?: boolean;
 };
 export function WorkspaceNav({
   tabs,
@@ -182,10 +185,21 @@ export function WorkspaceNav({
   refresh,
   roleLabel,
   hasBack,
+  singleRoom,
+  kits,
 }: Props) {
   const [query, set] = useState("");
   const modal = useRef<HTMLDialogElement>(null);
-  const quick = Object.keys(favorites).filter((t) => tabs.includes(t));
+  const quick = singleRoom
+    ? ["我的房间", "饲养单元", "设备台账"]
+    : Object.keys(favorites).filter((t) => tabs.includes(t));
+  const title = singleRoom
+    ? tab === "工作概览" || tab === "小屋与设备"
+      ? "我的房间"
+      : tab === "设备台账" && kits
+        ? "饲养单元"
+        : tab
+    : tab;
   const more = groups
     .map(([title, icon, items]) => ({
       title,
@@ -216,9 +230,23 @@ export function WorkspaceNav({
   }, []);
   const pick = (t: string) => {
     modal.current?.close();
+    if (singleRoom && t === "我的房间") return change("工作概览");
+    if (singleRoom && t === "饲养单元") return change("设备台账", "kits");
     change(t);
   };
-  const list = [{ title: "常用工作", icon: "grid", items: quick }, ...more]
+  const list = [
+    { title: "常用工作", icon: "grid", items: quick },
+    ...(singleRoom
+      ? [
+          {
+            title: "其他工作",
+            icon: "tools",
+            items: ["今日照护"],
+          },
+        ]
+      : []),
+    ...more,
+  ]
     .map((g) => ({
       ...g,
       items: g.items.filter((t) =>
@@ -226,7 +254,7 @@ export function WorkspaceNav({
       ),
     }))
     .filter((g) => g.items.length);
-  const selected = (t: string) => tab === t;
+  const selected = (t: string) => title === t;
   return (
     <>
       <nav className="gh-nav" aria-label="工作台功能">
@@ -245,39 +273,51 @@ export function WorkspaceNav({
             aria-pressed={selected(t)}
             onClick={() => pick(t)}
           >
-            <Icon name={favorites[t]} />
+            <Icon
+              name={
+                t === "我的房间"
+                  ? "home"
+                  : t === "饲养单元"
+                    ? "leaf"
+                    : favorites[t]
+              }
+            />
             <span>{t}</span>
           </button>
         ))}
-        <div className="gh-nav-caption secondary">业务管理</div>
-        <div className="gh-folders">
-          {more.map(({ title, icon, items }) => (
-            <div key={title} className="gh-folder">
-              <button
-                aria-expanded={expanded === title}
-                aria-label={title + "分组"}
-                className={current?.title === title ? "here" : ""}
-                onClick={() => expand(expanded === title ? "" : title)}
-              >
-                <Icon name={icon} />
-                {title}
-                <Icon name="down" size={16} />
-              </button>
-              {expanded === title &&
-                items.map((t) => (
+        {!singleRoom && (
+          <>
+            <div className="gh-nav-caption secondary">业务管理</div>
+            <div className="gh-folders">
+              {more.map(({ title, icon, items }) => (
+                <div key={title} className="gh-folder">
                   <button
-                    key={t}
-                    className="gh-sub"
-                    aria-label={t}
-                    aria-pressed={selected(t)}
-                    onClick={() => pick(t)}
+                    aria-expanded={expanded === title}
+                    aria-label={title + "分组"}
+                    className={current?.title === title ? "here" : ""}
+                    onClick={() => expand(expanded === title ? "" : title)}
                   >
-                    {labels[t] ?? t}
+                    <Icon name={icon} />
+                    {title}
+                    <Icon name="down" size={16} />
                   </button>
-                ))}
+                  {expanded === title &&
+                    items.map((t) => (
+                      <button
+                        key={t}
+                        className="gh-sub"
+                        aria-label={t}
+                        aria-pressed={selected(t)}
+                        onClick={() => pick(t)}
+                      >
+                        {labels[t] ?? t}
+                      </button>
+                    ))}
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
+          </>
+        )}
       </nav>
       <div className="gh-title">
         <div>
@@ -292,7 +332,7 @@ export function WorkspaceNav({
             <Icon name="next" size={13} />
             {roleLabel}
           </div>
-          <h1>{labels[tab] ?? tab}</h1>
+          <h1>{labels[title] ?? title}</h1>
         </div>
         <div className="gh-tools">
           <button onClick={open} aria-label="搜索工作台功能">

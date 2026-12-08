@@ -2,11 +2,15 @@
 
 [PC 工作概览](https://petgrowing.com/staff/#overview)是日常管理入口。角色选管理员，使用单独生成的云端密码。旧共享缸账号和开发密码都不适用。当前只开通管理员，其他角色未签发云端凭据。管理员凭据只在交付机个人目录和服务端受限配置内保存。
 
+## 单房间工作台
+
+[我的房间](https://petgrowing.com/staff/#overview)、[饲养单元](https://petgrowing.com/staff/#equipment/kits)和[设备台账](https://petgrowing.com/staff/#equipment)构成日常入口。管理员从同一个带水电的房间管理所有单元。启用单房间配置时，首页按单元的实际入住状态统计个体数，容器和采购使用实物台账。
+
+新登录会话固定有效 7 天。登录状态通过受保护的同源会话接口恢复，刷新和重新打开不延长到期日。浏览器凭据限后台接口路径，线上使用 Secure、HttpOnly 与 SameSite=Strict。退出立即撤销当前会话。旧会话沿用签发时的到期日。
+
 ## 数据范围
 
-- 原 Mac 后台停止后备份，传输包和备份均通过 SHA-256 校验。迁入时对比全部 214 张表的行数和有序行摘要，再使原登录会话失效。43 条计划、历史订单、账本、影像和审计记录均保留。原始开发数据留作离线备份，旧目录已标记退役。
-- ECS 共享缸停写前后各备份一次。通过 SQLite 完整性检查后，将 11 张业务表、1 条账号身份和 135 张抓拍作为模拟历史归档至同一主库的 `gh_hub_history`。其中包含 14,520 条遥测和 1,407 条观察。逐表回读核对原值。旧密码校验信息仅保留在受限旧库和备份中。历史归档供内部追溯，未合并为真实经营数据，也未新增前台查询页。
-- 旧服务 `growinghome.service` 已停止并取消开机启动。旧登录入口跳转到工作台，旧操作接口已关闭。Mac 本地 4100 和 4200 均未运行。现场设备、执行器、通知和自动投喂工作进程未接入。模拟样本不能视为现场证据。
+2026-12-08 已按管理人要求从运行库移除旧场地、演示住户、模拟设备、虚拟交易与历史共享缸样本，并清出旧媒体。清理前在独立副本演练并保留受限恢复备份。设备计划、采购记录、实物、变更记录、饲养单元和员工会话在切换前后逐表比对摘要。线上服务不启动演示数据初始化。按单元登记的数量未自动生成逐只动物档案。
 
 ## 硬件台账
 
@@ -18,7 +22,7 @@
 
 ## 运行与恢复
 
-[员工专用进程](../services/api/ecs-staff.ts)以受限用户运行。[systemd 服务](../infra/ecs/ghstaff.service)通过独占锁保护 `/var/lib/ghstaff/postgres`，只监听 ECS 回环 4100。代码目录为 `/opt/growinghome/staff-current`，当前版本为 `20261208d`。Nginx 在现有域名 HTTPS 站点引入[后台路由](../infra/ecs/staff.conf)，登录限流复用[网关配置](../GrowingHome-ECS/deploy/http-map.conf)。不开放开发端口和消费者 API。更换服务密码后须撤销未过期的后台会话。
+[员工专用进程](../services/api/ecs-staff.ts)以受限用户运行。[systemd 服务](../infra/ecs/ghstaff.service)通过独占锁保护 `/var/lib/ghstaff/postgres`，只监听 ECS 回环 4100。代码目录为 `/opt/growinghome/staff-current`，当前版本为 `20261208e`。Nginx 在现有域名 HTTPS 站点引入[后台路由](../infra/ecs/staff.conf)，登录限流复用[网关配置](../GrowingHome-ECS/deploy/http-map.conf)。不开放开发端口和消费者 API。更换服务密码后须撤销未过期的后台会话。
 
 升级时先停唯一写入进程，备份当前主库、媒体与受限配置，核对可恢复性后再切版本。禁止在运行中用另一进程打开同一 PGlite 目录。冷启动后核对健康检查、角色权限、资产与审计。回退前保留最新业务写入并校验数据库兼容性。迁移时备份位于 ECS 的 `/var/backups/ghstaff/20261208a` 和原 Mac 的 `.local/cutover-backup/ecs-20261208a`。[历史导入脚本](../infra/ecs/import-history.mjs)仅用于首次离线迁移，不随服务启动，不可覆盖运营库。
 

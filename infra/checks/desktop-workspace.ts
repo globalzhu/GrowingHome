@@ -10,11 +10,13 @@ import { nonce } from "../../services/api/base";
 const db = await database();
 const root = await mkdtemp(join(tmpdir(), "gh-desktop-"));
 const password = nonce();
+const singleRoom = process.env.GH_ROOM_TEST === "1";
 const app = await server(
   db,
   {
     now: Date.now,
     local: true,
+    singleRoom,
     staffKeys: { admin: password, keeper: password },
     secret: nonce(),
     mediaBase: "",
@@ -69,6 +71,37 @@ try {
     };
     await p.goto(base);
     await login("admin");
+    if (singleRoom) {
+      await p.locator(".room-home").waitFor();
+      assert.doesNotMatch(
+        await p.locator(".room-home").innerText(),
+        /场地|园区|Moss|Clover|Pip/,
+      );
+      assert.deepEqual(await p.locator("nav.gh-nav>button").allTextContents(), [
+        "我的房间",
+        "饲养单元",
+        "设备台账",
+      ]);
+      await capture("single-room");
+      await btn("饲养单元").click();
+      await p.locator(".kit-desk").waitFor();
+      await p.reload();
+      await p.locator(".kit-desk").waitFor();
+      assert.equal(p.url(), base + "#equipment/kits");
+      await btn("我的房间").click();
+      await p.locator(".room-home").waitFor();
+      await btn("退出").click();
+      await p.getByLabel("当班角色").waitFor();
+      await p.reload();
+      await p.getByLabel("当班角色").waitFor();
+      assert.deepEqual(issues, []);
+      console.log(
+        width,
+        "single room navigation, session restore and logout passed",
+      );
+      await p.close();
+      continue;
+    }
     await p.locator(".ov-row").first().waitFor();
     await btn("开始巡检 · Moss").waitFor();
     await p.locator(".ov-stats").getByText("20", { exact: true }).waitFor();

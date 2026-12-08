@@ -1514,6 +1514,13 @@ export const routes = {
     }),
     item,
   ),
+  staffSession: route("get", D + "/auth/session", "staff", nil,
+    z.strictObject({
+      role: z.enum(["admin", "keeper", "vet", "operations", "support", "finance"]),
+      csrf: z.string().min(1),
+      remaining_ms: z.number().int().positive(),
+      single_room: z.boolean().optional(),
+    }), ["keeper", "vet", "operations", "support", "finance"]),
   staffLogout: route("post", D + "/auth/logout", "staff", nil, ok),
   dashboard: route("get", D + "/dashboard", "staff", nil, item),
   staffOrders: route("get", D + "/orders", "staff", nil, items, [

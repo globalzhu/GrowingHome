@@ -353,6 +353,7 @@ export const operations = {
   transparency: {"method":"GET","path":"/api/v1/public/transparency"},
   waitlist: {"method":"POST","path":"/api/v1/public/waitlist"},
   staffLogin: {"method":"POST","path":"/admin/v1/auth/login"},
+  staffSession: {"method":"GET","path":"/admin/v1/auth/session"},
   staffLogout: {"method":"POST","path":"/admin/v1/auth/logout"},
   dashboard: {"method":"GET","path":"/admin/v1/dashboard"},
   staffOrders: {"method":"GET","path":"/admin/v1/orders"},

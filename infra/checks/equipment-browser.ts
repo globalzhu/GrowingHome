@@ -537,6 +537,30 @@ try {
     .getByText(/容器空间不足/)
     .waitFor();
   await capture(page, "kit-1280");
+  const priorURL = page.url();
+  const sessionCookie = (await page.context().cookies()).find(
+    (c) => c.name === "gh_staff",
+  )!;
+  assert.ok(
+    sessionCookie.httpOnly &&
+      sessionCookie.sameSite === "Strict" &&
+      sessionCookie.expires > Date.now() / 1000 + 604000,
+  );
+  await page.reload();
+  await page
+    .locator(".kit-warn")
+    .getByText(/容器空间不足/)
+    .waitFor();
+  assert.equal(page.url(), priorURL);
+  const reopened = await browser.newPage({
+    storageState: await page.context().storageState(),
+  });
+  await reopened.goto(priorURL);
+  await reopened
+    .locator(".kit-warn")
+    .getByText(/容器空间不足/)
+    .waitFor();
+  await reopened.close();
   assert.ok(page.url().endsWith("#equipment/kits"));
   await button(page, "调整套装与采购项").click();
   await input("GH-012").fill("2");
@@ -546,6 +570,11 @@ try {
     .getByText("去皮电子秤 × 2", { exact: true })
     .waitFor();
   await direct(finance, "kitList", "", 403);
+  await act(page, "staffLogout", button(page, "退出"));
+  await page.reload();
+  await page.getByLabel("本地开发密码").waitFor();
+  assert.equal(await page.locator(".kit-desk").count(), 0);
+
   const keeper = await login("keeper", 1280);
   await workspaceOptions(keeper, ["设备台账"]);
   await direct(keeper, "equipmentDesk", "", 403);
