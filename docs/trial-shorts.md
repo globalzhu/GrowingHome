@@ -26,3 +26,11 @@ python3 infra/media/trial-shorts.py /path/to/sources /path/to/output
 ```
 
 可用环境变量 `FFMPEG` 指定编码器，`GH_CJK_FONT` 指定字体。发布使用受权限保护的 PC 素材管理接口。管理员可以独立更换视频、首帧、名称和文案，或者下架作品。线上只做公开播放与范围请求的读取核验，测试互动在独立夹具中进行。
+
+## 验证视频确实在播放
+
+真机进入同一张作品卡片，等播放器就绪后间隔一秒截图两次。用 [画面变化检查](../infra/media/verify-playing-frames.py) 对照两张截图。取样范围位于视频中央，避开状态栏、互动栏和底部文案。这样同一张静止海报重复显示不会通过。在卡片切换或弹窗期间取得的两帧不能用于这项检查。该结果验证这段间隔内出现了可见变化，流畅度还需单独测量。
+
+```sh
+python3 infra/media/verify-playing-frames.py first.png second.png
+```
