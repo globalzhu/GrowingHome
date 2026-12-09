@@ -1,3 +1,6 @@
+"brand.name" = "Sunloaf";
+"brand.welcome" = "Welcome to Sunloaf";
+"brand.connectionError" = "Unable to connect to Sunloaf right now";
 "fieldNotes" = "FIELD NOTES · RESIDENTS";
 "greeting" = "Come sit by the pond.";
 "promise" = "Care continues on schedule even when nobody is watching.";
@@ -9,7 +12,7 @@
 "emptyReceipts" = "Records from care you joined will appear here. Pull to refresh.";
 "offline" = "Offline · showing saved residents";
 "retry" = "Try again";
-"notice" = "GrowingHome";
+"notice" = "Sunloaf";
 "ok" = "OK";
 "wide" = "Panorama";
 "feeder" = "Feeder";
@@ -176,7 +179,7 @@
 "control.turn" = "It is your turn to play.";
 "control.ended" = "Your play turn has ended.";
 "morePhotos" = "More photos";
-"removePhoto" = "Delete from GrowingHome album";
+"removePhoto" = "Delete from Sunloaf album";
 "ACCOUNT_WITHDRAWN" = "This account has requested deletion.";
 "shopHelp" = "Earn hearts through daily tasks. Choose a style again to remove it.";
 "removeStyle" = "Remove";

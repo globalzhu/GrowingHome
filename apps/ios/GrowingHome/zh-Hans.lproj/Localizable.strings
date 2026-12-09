@@ -1,3 +1,6 @@
+"brand.name" = "懒阳窝";
+"brand.welcome" = "欢迎来到懒阳窝";
+"brand.connectionError" = "暂时无法连接懒阳窝";
 "fieldNotes" = "乐园手记 · 住户";
 "greeting" = "来池边坐坐。";
 "promise" = "即使没有人在线，住户也会照常得到照护。";
@@ -9,7 +12,7 @@
 "emptyReceipts" = "参与过的照护记录会保存在这里，下拉可刷新。";
 "offline" = "离线 · 正在显示缓存的住户";
 "retry" = "重试";
-"notice" = "爱宠家";
+"notice" = "懒阳窝";
 "ok" = "好的";
 "wide" = "全景";
 "feeder" = "喂食器特写";
@@ -176,7 +179,7 @@
 "control.turn" = "轮到你逗玩了。";
 "control.ended" = "本次逗玩席位已结束。";
 "morePhotos" = "更多照片";
-"removePhoto" = "从 爱宠家 相册删除";
+"removePhoto" = "从懒阳窝相册删除";
 "ACCOUNT_WITHDRAWN" = "账号已申请注销，席位已释放。";
 "shopHelp" = "完成每日任务可以获得爱心。再次点选已使用的样式可取消。";
 "removeStyle" = "取消使用";

@@ -13,7 +13,7 @@ private struct PhotoBytes:Decodable {let png_base64:String}
 private struct SharePhoto:Transferable {
     let data:Data
     static var transferRepresentation:some TransferRepresentation{
-        DataRepresentation(exportedContentType:.png){$0.data}.suggestedFileName("GrowingHome.png")
+        DataRepresentation(exportedContentType:.png){$0.data}.suggestedFileName(String(localized: "brand.name") + ".png")
     }
 }
 struct InstantCamera:View {
@@ -87,7 +87,7 @@ struct PhotoCard:View {
             if let image,let bytes{
                 let shown=Image(decorative:image,scale:1)
                 shown.resizable().scaledToFit().accessibilityLabel("instantCamera")
-                ShareLink(item:SharePhoto(data:bytes),preview:SharePreview("GrowingHome",image:shown)){Label("share",systemImage:"square.and.arrow.up")}
+                ShareLink(item:SharePhoto(data:bytes),preview:SharePreview(String(localized: "brand.name"),image:shown)){Label("share",systemImage:"square.and.arrow.up")}
                 Button("saveToPhotos"){saving=true;Task{
                     let auth=await PHPhotoLibrary.requestAuthorization(for:.addOnly)
                     if auth == .authorized || auth == .limited {

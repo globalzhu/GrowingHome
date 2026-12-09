@@ -40,7 +40,7 @@ struct PetAccount: View {
           HStack {
             Image("WelcomeMark").resizable().frame(width: 48, height: 48).clipShape(
               .rect(cornerRadius: 12))
-            Text("欢迎来到爱宠家").font(.title2.bold())
+            Text("brand.welcome").font(.title2.bold())
           }
           Picker("账户", selection: $register) {
             Text("登录").tag(false)

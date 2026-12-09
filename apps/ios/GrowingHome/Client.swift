@@ -163,7 +163,7 @@ actor Client {
         var r=URLRequest(url:components.url!);r.httpMethod=method;r.httpBody=body;r.timeoutInterval=15;r.setValue("application/json",forHTTPHeaderField:"Content-Type");r.setValue("0.1",forHTTPHeaderField:"X-App-Version")
         let version=identityVersion, sent=tokens
         if [.login,.loginCode,.register,.factorLogin,.passkeyLogin].contains(op),let deviceToken {r.setValue(deviceToken,forHTTPHeaderField:"X-Device-Token")}
-        r.setValue("GrowingHome for iPhone",forHTTPHeaderField:"X-Device-Name")
+        r.setValue("Sunloaf for iPhone",forHTTPHeaderField:"X-Device-Name")
         if authenticated,let tokens{r.setValue("Bearer "+tokens.access_token,forHTTPHeaderField:"Authorization")}
         if let key{r.setValue(key,forHTTPHeaderField:"Idempotency-Key")}
         let (data,response)=try await URLSession.shared.data(for:r)

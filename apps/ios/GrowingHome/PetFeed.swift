@@ -252,7 +252,7 @@ struct PetFeed: View {
                     false)
                 }
                 VStack(spacing: 14) {
-                  Text(mine ? "还没有关注的爱宠" : (timeline == nil ? "爱宠家" : "暂无已发布内容")).font(
+                  Text(mine ? "还没有关注的爱宠" : (timeline == nil ? String(localized: "brand.name") : "暂无已发布内容")).font(
                     .title.bold())
                   Button(mine ? "去遇见爱宠" : "刷新") {
                     mine = false
@@ -499,7 +499,7 @@ struct PetFeed: View {
         "INVITE": "邀请码无效、已使用、已停用或已过期",
         "WEAK_PASSWORD": "请换一个更安全的字母数字组合", "SIGN_IN": "请重新登录", "DISABLED": "当前设备未启用此能力",
         "QUOTA": "今日演示次数已用完", "GROUP_CLOSED": "素材已下架，请刷新", "SLOW_DOWN": "尝试过于频繁，请稍后再试",
-      ][code] ?? "暂时无法连接爱宠家"
+      ][code] ?? String(localized: "brand.connectionError")
   }
   private func login(_ register: Bool, _ name: String, _ password: String, _ invite: String) async {
     guard !busy else { return }

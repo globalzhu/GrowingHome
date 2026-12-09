@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>CFBundleDisplayName</key><string>爱宠家</string>
-  <key>NSPhotoLibraryAddUsageDescription</key><string>Save the GrowingHome photo you selected to your photo library.</string>
+  <key>CFBundleDisplayName</key><string>懒阳窝</string>
+  <key>NSPhotoLibraryAddUsageDescription</key><string>Save the selected Sunloaf photo to your photo library.</string>
   <key>NSMicrophoneUsageDescription</key><string>Record up to ten seconds for a moderated resident voice message.</string>
   <key>GHAPIOrigin</key><string>$(GH_API_ORIGIN)</string>
   <key>GHShareOrigin</key><string>$(GH_SHARE_ORIGIN)</string>

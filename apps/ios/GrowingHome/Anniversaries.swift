@@ -181,7 +181,7 @@ private struct AnniversaryKeepsake: View {
     private var paper: some View {
         VStack(spacing: 20) {
             HStack {
-                Label("GrowingHome", systemImage: "leaf.fill").font(.headline)
+                Label(String(localized: "brand.name"), systemImage: "leaf.fill").font(.headline)
                 Spacer()
                 Image(systemName: "pawprint.fill").accessibilityHidden(true)
             }

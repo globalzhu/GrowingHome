@@ -5,8 +5,8 @@
 "arrival" = "A day to remember";
 "hundred" = "I’ve followed %@ for 100 days.";
 "birthdayMessage" = "%@ turns %d today!";
-"firstYear" = "%@ came to GrowingHome one year ago today.";
-"arrivalMessage" = "%@ came to GrowingHome %d years ago today.";
+"firstYear" = "%@ came to Sunloaf one year ago today.";
+"arrivalMessage" = "%@ came to Sunloaf %d years ago today.";
 "empty" = "No anniversary cards yet";
 "emptyHelp" = "A card arrives after 100 days of following. Other cards mark birthdays and arrival anniversaries when dates are known.";
 "unavailable" = "Card unavailable";

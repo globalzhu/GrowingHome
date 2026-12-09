@@ -335,7 +335,7 @@ private struct CompanionSession: View {
                 card
                     .accessibilityFocused($summaryFocused)
                 if let exported {
-                    ShareLink(item: exported, preview: SharePreview("GrowingHome", image: exported)) {
+                    ShareLink(item: exported, preview: SharePreview(String(localized: "brand.name"), image: exported)) {
                         Label(companionText("share"), systemImage: "square.and.arrow.up")
                     }
                 }
@@ -398,7 +398,7 @@ private struct CompanionCard: View {
 
     var body: some View {
         VStack(spacing: 20) {
-            Label("GrowingHome", systemImage: "leaf.fill").font(.headline)
+            Label(String(localized: "brand.name"), systemImage: "leaf.fill").font(.headline)
             ZStack {
                 Circle().fill(.white.opacity(0.7))
                 Image(systemName: "pawprint.fill").font(.system(size: 54))

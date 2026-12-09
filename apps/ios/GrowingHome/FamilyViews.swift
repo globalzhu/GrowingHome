@@ -191,7 +191,7 @@ private struct FamilyCard:View {
     }
     var body:some View{
         VStack(spacing:14){
-            Label("GrowingHome",systemImage:"leaf.fill").font(.headline)
+            Label(String(localized: "brand.name"),systemImage:"leaf.fill").font(.headline)
             if let image{Image(decorative:image,scale:1).resizable().aspectRatio(contentMode:.fit).clipShape(.rect(cornerRadius:14)).accessibilityLabel(name)}
             Text(name).font(.largeTitle.bold())
             Text(String(localized:"certificateHeading",table:"Family")).font(.title3.bold())
@@ -263,7 +263,7 @@ struct FamilyCertificate:View {
             VStack(spacing:22){
                 card
                 if let exported {
-                    ShareLink(item:exported,preview:SharePreview("GrowingHome",image:exported)){Label(String(localized:"shareImage",table:"Family"),systemImage:"square.and.arrow.up")}
+                    ShareLink(item:exported,preview:SharePreview(String(localized: "brand.name"),image:exported)){Label(String(localized:"shareImage",table:"Family"),systemImage:"square.and.arrow.up")}
                 }
                 publicSharing
                 Button(String(localized:"release",table:"Family"),role:.destructive){confirming=true}.disabled(park.offline || busy)

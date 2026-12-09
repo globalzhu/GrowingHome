@@ -52,7 +52,7 @@ struct HomeTrialView: View {
                     if !message.isEmpty { Text(message).font(.callout).accessibilityAddTraits(.isStaticText) }
                     journal
                 }.padding(20)
-            }.background(paper).navigationTitle("爱宠家")
+            }.background(paper).navigationTitle("brand.name")
             .toolbar { Button("重置体验") { reset = true } }
             .confirmationDialog("清除两位住户在这台手机上的模拟餐和手记？", isPresented: $reset, titleVisibility: .visible) {
                 Button("清除本机体验记录", role: .destructive) { stored = Data(); draft = ""; message = "" }

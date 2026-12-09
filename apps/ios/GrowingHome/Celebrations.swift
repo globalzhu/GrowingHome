@@ -96,7 +96,7 @@ private struct CelebrationCard: View {
                 Text(Cheer.text("continue")).font(.headline)
                     .frame(maxWidth:.infinity,minHeight:44)
             }.buttonStyle(.borderedProminent).controlSize(.large)
-            ShareLink(item: "GrowingHome · " + event.title) {
+            ShareLink(item: String(localized: "brand.name") + " · " + event.title) {
                 Label(GrowthText.name("share"),systemImage:"square.and.arrow.up").frame(minHeight:44)
             }
         }.multilineTextAlignment(.center)
