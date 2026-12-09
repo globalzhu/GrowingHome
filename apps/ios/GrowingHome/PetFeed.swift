@@ -23,7 +23,12 @@ struct PetFeed: View {
   @State private var mine = false
   @State private var paused = false
   @State private var sheet = false
+  private struct MarkIntent: Equatable {
+    let kind, group: String
+  }
   @State private var busy = false
+  @State private var marks: [MarkIntent] = []
+  @State private var activeMark: MarkIntent?
   @State private var tab = Tab.home
   @State private var selected: String?
   @State private var returnPet: String?
@@ -210,6 +215,7 @@ struct PetFeed: View {
       }
       .onChange(of: sheet) { updatePlayback() }
       .onChange(of: paused) { updatePlayback() }
+      .onChange(of: busy) { if !busy { sendNextMark() } }
       .onReceive(
         NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)
       ) { _ in
@@ -337,13 +343,15 @@ struct PetFeed: View {
           ? "person.crop.circle.badge.checkmark" : "person.crop.circle.badge.plus",
         c.following ? "已关注" : "关注", c.following
       ) { act(c.following ? "unfollow" : "follow", c) }
+      .disabled(awaitingMark(c.following ? "unfollow" : "follow", c))
       action(c.loved ? "heart.fill" : "heart", c.loved ? "已点赞" : "点赞", c.loved) {
         act(c.loved ? "unheart" : "heart", c)
-      }
+      }.disabled(awaitingMark(c.loved ? "unheart" : "heart", c))
       action(
         c.saved == true ? "bookmark.fill" : "bookmark", c.saved == true ? "已收藏" : "收藏",
         c.saved == true
       ) { act(c.saved == true ? "unsave" : "save", c) }
+      .disabled(awaitingMark(c.saved == true ? "unsave" : "save", c))
     }
   }
   private func art(_ image: String, _ size: CGSize) -> some View {
@@ -361,7 +369,7 @@ struct PetFeed: View {
       }.frame(minWidth: 48, minHeight: 48)
     }
     .foregroundStyle(selected ? Color(red: 1, green: 0.63, blue: 0.56) : .white).shadow(radius: 3)
-    .accessibilityLabel(label).disabled(busy)
+    .accessibilityLabel(label)
   }
   private var secondary: some View {
     ScrollView {
@@ -481,6 +489,7 @@ struct PetFeed: View {
       try? PetSession.save(nil)
       token = nil
       timeline = nil
+      marks = []
       mine = false
       sheet = true
     }
@@ -522,6 +531,7 @@ struct PetFeed: View {
       adoptionPet = nil
       live = nil
       timeline = nil
+      marks = []
       mine = false
       returnTab = nil
       tab = .home
@@ -534,21 +544,48 @@ struct PetFeed: View {
       handle(error)
     }
   }
+  private func awaitingMark(_ kind: String, _ c: PetChannel) -> Bool {
+    let intent = MarkIntent(kind: kind, group: c.id)
+    return activeMark == intent || marks.contains(intent)
+  }
+  // Each response carries a full timeline. Apply mark responses in the order the user tapped.
+  private func sendNextMark() {
+    guard !busy, let token, signedIn else { return }
+    while !marks.isEmpty {
+      let next = marks.removeFirst()
+      if timeline?.groups.contains(where: { $0.id == next.group }) == true {
+        activeMark = next
+        sendInteraction(next.kind, group: next.group, token: token, demo: false)
+        return
+      }
+    }
+  }
   private func act(_ kind: String, _ c: PetChannel) {
-    guard !busy else { return }
     guard let token, signedIn else {
       pending = (kind, c.id)
       account()
       return
     }
-    let key = c.id + "/" + kind
-    let demo = ["light", "feed"].contains(kind)
+    if kind == "light" || kind == "feed" {
+      guard !busy else { return }
+      sendInteraction(kind, group: c.id, token: token, demo: true)
+    } else if !awaitingMark(kind, c) {
+      marks.append(MarkIntent(kind: kind, group: c.id))
+      sendNextMark()
+    }
+  }
+  private func sendInteraction(_ kind: String, group: String, token: String, demo: Bool) {
+    let key = group + "/" + kind
     if demo && requestIDs[key] == nil { requestIDs[key] = UUID().uuidString }
     busy = true
     Task {
-      defer { busy = false }
+      defer {
+        activeMark = nil
+        busy = false
+        sendNextMark()
+      }
       do {
-        apply(try await api.interact(kind, group: c.id, token: token, request: requestIDs[key]))
+        apply(try await api.interact(kind, group: group, token: token, request: requestIDs[key]))
         requestIDs[key] = nil
         errorText = nil
         if demo { notice = "演示回执已送达消息页" }
