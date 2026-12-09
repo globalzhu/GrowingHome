@@ -140,14 +140,16 @@ import Vision
         // The password manager is sometimes composited over our app without
         // exposing its window through either accessibility hierarchy.
         let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = Date().addingTimeInterval(7)
+        var samples = 0
         repeat {
+            samples += 1
             for host in [app!, system] {
                 let offer = host.sheets.matching(NSPredicate(format:
                     "label CONTAINS[c] %@ OR label CONTAINS[c] %@ OR label CONTAINS[c] %@",
                     "保存密码","存储密码","save")).firstMatch
                 let later = offer.buttons.matching(NSPredicate(format: "label IN %@", ["以后","稍后","暂不","现在不要","Not Now"])).firstMatch
-                if offer.exists && later.exists && later.isHittable { later.tap(); return }
+                if offer.exists && later.exists && later.isHittable { later.tap(); Thread.sleep(forTimeInterval: 0.6); return }
             }
             if let image = XCUIScreen.main.screenshot().image.cgImage {
                 let request = VNRecognizeTextRequest()
@@ -158,15 +160,16 @@ import Vision
                     guard let text = item.topCandidates(1).first?.string else { return nil }
                     return (text.replacingOccurrences(of: " ", with: "").lowercased(),item.boundingBox)
                 }
-                if words.contains(where: { $0.0.contains("保存密码") || $0.0.contains("存储密码") || $0.0.contains("savepassword") }),
+                if words.contains(where: { $0.0.contains("保存密码") || $0.0.contains("存储密码") || $0.0.contains("储存密码") || ($0.0.contains("save") && $0.0.contains("password")) }),
                    let later = words.first(where: { ["以后","稍后","暂不","现在不要","notnow"].contains($0.0) }) {
                     let rect = later.1
                     app.coordinate(withNormalizedOffset: CGVector(dx: rect.midX,dy: 1-rect.midY)).tap()
+                    Thread.sleep(forTimeInterval: 0.6)
                     return
                 }
             }
             Thread.sleep(forTimeInterval: 0.25)
-        } while Date() < deadline
+        } while (Date() < deadline || samples < 3) && samples < 10
     }
     private func enter(_ element: XCUIElement, _ text: String) {
         XCTAssertTrue(element.waitForExistence(timeout: 7))
