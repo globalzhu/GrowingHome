@@ -1,0 +1,15 @@
+// !$*UTF8*$!
+{ archiveVersion = 1; classes = {}; objectVersion = 56; objects = {
+100000000000000000000001 = {isa = PBXProject; attributes = {LastUpgradeCheck = 1600;}; buildConfigurationList = 10000000000000000000000A; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; knownRegions = (en, Base); mainGroup = 100000000000000000000002; projectDirPath = ""; projectRoot = ""; targets = (100000000000000000000005);};
+100000000000000000000002 = {isa = PBXGroup; children = (100000000000000000000003,100000000000000000000004); sourceTree = "<group>";};
+100000000000000000000003 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/Acceptance.swift; sourceTree = "<group>";};
+100000000000000000000004 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = Acceptance.xctest; sourceTree = BUILT_PRODUCTS_DIR;};
+100000000000000000000005 = {isa = PBXNativeTarget; buildConfigurationList = 10000000000000000000000B; buildPhases = (100000000000000000000006,100000000000000000000007); buildRules = (); dependencies = (); name = Acceptance; productName = Acceptance; productReference = 100000000000000000000004; productType = "com.apple.product-type.bundle.ui-testing";};
+100000000000000000000006 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (100000000000000000000008); runOnlyForDeploymentPostprocessing = 0;};
+100000000000000000000007 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;};
+100000000000000000000008 = {isa = PBXBuildFile; fileRef = 100000000000000000000003;};
+10000000000000000000000A = {isa = XCConfigurationList; buildConfigurations = (10000000000000000000000C); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug;};
+10000000000000000000000B = {isa = XCConfigurationList; buildConfigurations = (10000000000000000000000E); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug;};
+10000000000000000000000C = {isa = XCBuildConfiguration; buildSettings = {SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 18.0; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = 1;}; name = Debug;};
+10000000000000000000000E = {isa = XCBuildConfiguration; buildSettings = {PRODUCT_BUNDLE_IDENTIFIER = "org.growinghome.acceptance.$(DEVELOPMENT_TEAM)"; PRODUCT_NAME = Acceptance; CODE_SIGN_STYLE = Automatic; INFOPLIST_FILE = Runner-Info.plist; GENERATE_INFOPLIST_FILE = YES; GH_APP_BUNDLE = org.growinghome.ios;}; name = Debug;};
+}; rootObject = 100000000000000000000001; }

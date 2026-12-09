@@ -1,0 +1,25 @@
+"""Install the isolated test configuration into a temporary Xcode test manifest."""
+import json
+import os
+import plistlib
+import stat
+import sys
+import uuid
+from pathlib import Path
+
+source, dest, config = map(Path, sys.argv[1:])
+if stat.S_IMODE(config.stat().st_mode) & 0o077:
+    raise SystemExit("Fixture file must be private (chmod 600)")
+data = json.loads(config.read_text())
+value = str(uuid.UUID(data["fixture"]))
+invite = data["invite"]
+if not isinstance(invite, str) or not 1 <= len(invite) <= 32:
+    raise SystemExit("Missing isolated invite")
+p = plistlib.loads(source.read_bytes())
+targets = ([t for c in p["TestConfigurations"] for t in c["TestTargets"]]
+           if "TestConfigurations" in p else [t for k, t in p.items() if not k.startswith("__")])
+if len(targets) != 1:
+    raise SystemExit("Expected one UI test bundle")
+targets[0].setdefault("EnvironmentVariables", {}).update(GH_TRIAL_FIXTURE=value, GH_TRIAL_INVITE=invite)
+with open(os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as file:
+    plistlib.dump(p, file)

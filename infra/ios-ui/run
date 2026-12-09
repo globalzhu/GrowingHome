@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# run DEVICE_UDID DEVELOPMENT_TEAM [testMethod] or run sim SIM_UDID [testMethod]
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+: "${DEVELOPER_DIR:=/Applications/Xcode.app/Contents/Developer}"
+export DEVELOPER_DIR
+[[ $# -ge 2 && $# -le 3 ]]
+scope="Acceptance/Acceptance"
+if [[ -n "${3:-}" ]]; then scope="$scope/$3"; fi
+opt=(); if [[ $1 == sim ]]; then
+  dest="platform=iOS Simulator,id=$2"; app="${GH_UI_BUNDLE:-org.growinghome.ios}"; opt+=(CODE_SIGNING_ALLOWED=NO PRODUCT_BUNDLE_IDENTIFIER=org.growinghome.acceptance.sim)
+else
+  [[ $1 =~ ^[A-Fa-f0-9-]{20,48}$ && $2 =~ ^[A-Z0-9]{10}$ ]]
+  dest="platform=iOS,id=$1"; app="${GH_UI_BUNDLE:-org.growinghome.trial.$2}"
+  opt+=("DEVELOPMENT_TEAM=$2" -allowProvisioningUpdates -allowProvisioningDeviceRegistration)
+fi
+out="$PWD/.tools/ios-ui"; mkdir -p "$out"
+run=$(mktemp -d "$out/run.XXXXXX")
+echo "XCTest evidence: $run/Acceptance.xcresult"
+common=(-project infra/ios-ui/Acceptance.xcodeproj -scheme Acceptance -configuration Debug
+  -destination "$dest" -parallel-testing-enabled NO -derivedDataPath "$out/build"
+  "GH_APP_BUNDLE=$app" "${opt[@]}")
+if [[ -n "${GH_UI_FIXTURE_FILE:-}" ]]; then
+  xcodebuild build-for-testing "${common[@]}"
+  product="$out/build/Build/Products"
+  if [[ $1 == sim ]]; then sdk=iphonesimulator; else sdk=iphoneos; fi
+  set -- "$product"/Acceptance_"$sdk"*.xctestrun
+  [[ $# == 1 && -f "$1" ]] || { echo 'Cannot identify the test manifest'; exit 1; }
+  # __TESTROOT__ in this manifest is relative to its own directory.
+  manifest="$product/.$(basename "$run").xctestrun"
+  trap 'rm -f "$manifest"' EXIT
+  python3 infra/ios-ui/fixture-run.py "$1" "$manifest" "$GH_UI_FIXTURE_FILE"
+  xcodebuild test-without-building -xctestrun "$manifest" -destination "$dest" \
+    -parallel-testing-enabled NO -only-testing:"$scope" -resultBundlePath "$run/Acceptance.xcresult"
+else
+  skip=(); if [[ -z "${GH_UI_FIXTURE_FILE:-}" ]]; then skip+=(-skip-testing:Acceptance/Acceptance/testInvitedMemberJourney); fi
+  xcodebuild test "${common[@]}" "${skip[@]}" -only-testing:"$scope" -resultBundlePath "$run/Acceptance.xcresult"
+fi
