@@ -17,6 +17,7 @@
 
     struct Sample: Codable {
       let name, title, clip: String
+      var preloadedSeconds: Double?
       var selectionToLayerReady: Double?
       var selectionToPlayingObserved: Double?
       var reportedStalls, reportedDroppedFrames: Int?
@@ -58,6 +59,7 @@
               try await Task.sleep(for: .milliseconds(80))
             }
             guard let item = active else { throw ProbeError.itemUnavailable }
+            result.preloadedSeconds = playback.bufferedAtSelection
             let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
               kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
             ])

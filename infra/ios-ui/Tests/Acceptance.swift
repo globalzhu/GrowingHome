@@ -12,6 +12,9 @@ import Vision
         if let fixture = ProcessInfo.processInfo.environment["GH_TRIAL_FIXTURE"] {
             _ = try XCTUnwrap(UUID(uuidString: fixture), "Invalid fixture ID")
             app.launchEnvironment["GH_TRIAL_FIXTURE"] = fixture
+            #if targetEnvironment(simulator)
+            app.launchEnvironment["GH_TRIAL_LOCAL_PORT"] = ProcessInfo.processInfo.environment["GH_TRIAL_LOCAL_PORT"]
+            #endif
         }
         app.launch()
     }
@@ -28,10 +31,9 @@ import Vision
         let discover = app.buttons["遇见"].firstMatch
         XCTAssertTrue(discover.waitForExistence(timeout: 15))
         capture("01-home")
-        let account = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "登录")).firstMatch
+        let account = guestEntry
         if !account.waitForExistence(timeout: 2) {
-            let newProfile = app.buttons["我的主页"].firstMatch
-            let profile = newProfile.exists ? newProfile : app.buttons["我的"].firstMatch
+            let profile = app.buttons["nav.profile"]
             XCTAssertTrue(profile.waitForExistence(timeout: 4))
             profile.tap()
             XCTAssertTrue(app.buttons["退出登录"].waitForExistence(timeout: 5))
@@ -69,7 +71,7 @@ import Vision
     }
 
     func testSwipeMemoryAndHitches() {
-        XCTAssertTrue(app.staticTexts["栗子"].waitForExistence(timeout: 12))
+        XCTAssertTrue(app.buttons["pet.adoption.razor"].waitForExistence(timeout: 12))
         let options = XCTMeasureOptions()
         options.iterationCount = 3
         measure(metrics: [XCTMemoryMetric(application: app), XCTOSSignpostMetric.scrollingAndDecelerationMetric], options: options) {
@@ -197,7 +199,7 @@ import Vision
 
     func testTabsAndFormats() {
         XCTAssertTrue(app.buttons["遇见"].waitForExistence(timeout: 8))
-        let guest = app.buttons["登录 / 注册"].firstMatch.waitForExistence(timeout: 3)
+        let guest = guestEntry.waitForExistence(timeout: 3)
         for label in ["朋友","消息","我","首页"] {
             nav(label)
             if guest && label != "首页" { closeAccountSheet() }
@@ -223,25 +225,31 @@ import Vision
         press("返回")
     }
 
+    private var guestEntry: XCUIElement {
+        app.buttons.matching(NSPredicate(format: "identifier == %@ AND value == %@", "feed.mine", "登录后查看")).firstMatch
+    }
+    private var memberEntry: XCUIElement {
+        app.buttons.matching(NSPredicate(format: "identifier == %@ AND value == %@", "feed.mine", "已登录")).firstMatch
+    }
     private func fixtureHome() throws {
         let fixture = try XCTUnwrap(ProcessInfo.processInfo.environment["GH_TRIAL_FIXTURE"])
         _ = try XCTUnwrap(UUID(uuidString: fixture))
         let marker = "验收夹具-" + fixture.lowercased().prefix(8)
         XCTAssertTrue(app.staticTexts[marker].waitForExistence(timeout: 15), "Missing isolated PC fixture marker")
-        if app.buttons["我的主页"].exists {
+        if memberEntry.exists {
             nav("我"); press("退出登录")
         }
-        XCTAssertTrue(app.buttons["登录 / 注册"].waitForExistence(timeout: 8))
+        XCTAssertTrue(guestEntry.waitForExistence(timeout: 8))
     }
     private func fixtureLogin(_ role: String) throws {
         let env = ProcessInfo.processInfo.environment
         let email = try XCTUnwrap(env["GH_TRIAL_" + role + "_EMAIL"])
         XCTAssertTrue(email.hasSuffix("@example.invalid"))
-        press("登录 / 注册")
+        press("我的爱宠")
         enter(app.textFields["account.identifier"],email)
         enter(app.secureTextFields["account.password"],try XCTUnwrap(env["GH_TRIAL_" + role + "_PASSWORD"]))
         app.buttons["account.submit"].tap()
-        XCTAssertTrue(app.buttons["我的主页"].waitForExistence(timeout: 10))
+        XCTAssertTrue(memberEntry.waitForExistence(timeout: 10))
         dismissPasswordSaveOffer()
     }
     func testGuestCanOnlyBrowseDiscover() throws {
@@ -312,7 +320,7 @@ import Vision
         try fixtureHome()
         let email = "qa+" + UUID().uuidString.prefix(10).lowercased() + "@example.invalid"
         let password = "Test-" + UUID().uuidString.prefix(9) + "3"
-        press("登录 / 注册")
+        press("我的爱宠")
         press("注册")
         XCTAssertFalse(app.buttons["account.submit"].isEnabled)
         enter(app.textFields["account.identifier"],email)
@@ -328,7 +336,7 @@ import Vision
         let submit = app.buttons["account.submit"]
         XCTAssertTrue(submit.isEnabled)
         submit.tap()
-        XCTAssertTrue(app.buttons["我的主页"].waitForExistence(timeout: 10))
+        XCTAssertTrue(memberEntry.waitForExistence(timeout: 10))
         dismissPasswordSaveOffer()
         press("关注"); press("点赞"); press("收藏")
         nav("朋友")
@@ -349,15 +357,15 @@ import Vision
         nav("我")
         XCTAssertTrue(app.staticTexts["暂无收藏"].waitForExistence(timeout: 6))
         press("退出登录")
-        press("登录 / 注册")
+        press("我的爱宠")
         enter(app.textFields["account.identifier"],email)
         enter(app.secureTextFields["account.password"],password)
         app.buttons["account.submit"].tap()
-        XCTAssertTrue(app.buttons["我的主页"].waitForExistence(timeout: 8))
+        XCTAssertTrue(memberEntry.waitForExistence(timeout: 8))
         app.terminate()
         app.launch()
-        XCTAssertTrue(app.buttons["我的主页"].waitForExistence(timeout: 10))
+        XCTAssertTrue(memberEntry.waitForExistence(timeout: 10))
         nav("我");press("退出登录")
-        XCTAssertTrue(app.buttons["登录 / 注册"].waitForExistence(timeout: 8))
+        XCTAssertTrue(guestEntry.waitForExistence(timeout: 8))
     }
 }

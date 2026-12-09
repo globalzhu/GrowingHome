@@ -4,13 +4,12 @@ import os
 
 private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .pointsOfInterest)
 
-/// One visible decoder and one cancellable prepared item. Only promote the item for its exact URL.
+/// Keep the visible player and at most one muted player preparing the next work.
 @MainActor final class TrialPlayback: ObservableObject {
   static let bloom = Bundle.main.url(forResource: "Bloom", withExtension: "mp4")!
-  let player = AVPlayer()
-  private var prepared: (URL, AVPlayerItem)?
-  private var preload: Task<Void, Never>?
-  private var candidate: URL?
+  @Published private(set) var player = AVPlayer()
+  private var prepared: (url: URL, player: AVPlayer)?
+  private var preloadStatus: NSKeyValueObservation?
   private var end: NSObjectProtocol?
   private var status: NSKeyValueObservation?
   private var initialBuffer: NSKeyValueObservation?
@@ -25,37 +24,60 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
   #if DEBUG
     private var selectionUptime = 0.0
     private(set) var layerLatency: TimeInterval?
+    private(set) var bufferedAtSelection: Double?
   #endif
 
   init() { player.isMuted = true }
   func warm(_ url: URL?) {
-    guard candidate != url else { return }
+    guard prepared?.url != url else { return }
     clearPreload()
     guard let url, url != source else { return }
-    candidate = url
-    preload = Task {
-      let asset = AVURLAsset(url: url)
-      guard (try? await asset.load(.isPlayable)) == true, !Task.isCancelled, candidate == url else { return }
-      let item = AVPlayerItem(asset: asset)
-      item.preferredForwardBufferDuration = 1
-      self.prepared = (url, item)
+    let item = AVPlayerItem(url: url)
+    item.preferredForwardBufferDuration = 1
+    let next = AVPlayer(playerItem: item)
+    next.isMuted = true
+    prepared = (url, next)
+    preloadStatus = next.observe(\.status, options: [.initial, .new]) { [weak self] next, _ in
+      Task { @MainActor in
+        guard let self, self.prepared?.player === next else { return }
+        if next.status == .failed { self.clearPreload(); return }
+        guard next.status == .readyToPlay else { return }
+        self.preloadStatus = nil
+        next.preroll(atRate: 1) { _ in }
+      }
     }
   }
   func clearPreload() {
-    preload?.cancel()
-    preload = nil
+    preloadStatus = nil
+    guard let next = prepared?.player else { return }
     prepared = nil
-    candidate = nil
+    next.cancelPendingPrerolls()
+    next.replaceCurrentItem(with: nil)
   }
+  #if DEBUG || TRIAL_PLAYBACK_CHECK
+    var pendingBufferedSeconds: Double {
+      prepared?.player.currentItem?.loadedTimeRanges.first?.timeRangeValue.duration.seconds ?? 0
+    }
+  #endif
   func display(_ url: URL?, play: Bool) {
     guard let url else {
       release()
       return
     }
     if source != url {
-      let item = (prepared?.0 == url ? prepared?.1 : nil) ?? AVPlayerItem(url: url)
+      if prepared?.player.currentItem?.status == .failed { clearPreload() }
+      let next = prepared?.url == url ? prepared?.player : nil
+      #if DEBUG
+        bufferedAtSelection = next == nil ? nil : pendingBufferedSeconds
+      #endif
       release()
-      if candidate == url { clearPreload() }
+      if let next {
+        prepared = nil
+        preloadStatus = nil
+        next.cancelPendingPrerolls()
+        player = next
+      }
+      let item = next?.currentItem ?? AVPlayerItem(url: url)
       source = url
       #if DEBUG
         selectionUptime = ProcessInfo.processInfo.systemUptime
@@ -86,7 +108,7 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
   private func install(_ item: AVPlayerItem) {
     if let end { NotificationCenter.default.removeObserver(end) }
     status = nil
-    player.replaceCurrentItem(with: item)
+    if player.currentItem !== item { player.replaceCurrentItem(with: item) }
     end = NotificationCenter.default.addObserver(
       forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
     ) { [weak self, weak item] _ in
@@ -179,11 +201,15 @@ private final class TrialSurface: UIView {
   private var screen: AVPlayerLayer { layer as! AVPlayerLayer }
   private weak var playback: TrialPlayback?
   private weak var boundItem: AVPlayerItem?
+  private weak var observedPlayer: AVPlayer?
   private var expected: URL?
   private var selectionObserver, itemObserver, layerObserver: NSKeyValueObservation?
 
   func bind(_ playback: TrialPlayback, to url: URL) {
+    guard observedPlayer !== playback.player || expected != url else { return }
+    detach()
     self.playback = playback
+    observedPlayer = playback.player
     expected = url
     screen.videoGravity = .resizeAspectFill
     selectionObserver = playback.player.observe(\.currentItem, options: [.initial, .new]) {
@@ -220,6 +246,7 @@ private final class TrialSurface: UIView {
   func detach() {
     playback = nil
     expected = nil
+    observedPlayer = nil
     selectionObserver = nil
     itemObserver = nil
     layerObserver = nil
@@ -235,7 +262,9 @@ struct PetMovie: UIViewRepresentable {
     view.bind(playback, to: url)
     return view
   }
-  func updateUIView(_ uiView: UIView, context: Context) {}
+  func updateUIView(_ uiView: UIView, context: Context) {
+    (uiView as? TrialSurface)?.bind(playback, to: url)
+  }
   static func dismantleUIView(_ uiView: UIView, coordinator: ()) {
     (uiView as? TrialSurface)?.detach()
   }

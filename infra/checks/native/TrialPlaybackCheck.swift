@@ -50,7 +50,18 @@ import Foundation
       p.displayed(for: remote)
       precondition(p.ready && p.hint == .none)
       p.release()
+      p.warm(remote)
+      try await wait("next video should already have media bytes before selection") { p.pendingBufferedSeconds > 0 }
+      p.clearPreload()
+      precondition(p.pendingBufferedSeconds == 0)
+      p.warm(remote)
+      try await wait("next video should buffer again after cancellation") { p.pendingBufferedSeconds > 0 }
+      let oldPlayer = p.player
+      p.display(remote, play: true)
+      precondition(p.player !== oldPlayer && p.player.currentItem?.status == .readyToPlay)
+      precondition(p.pendingBufferedSeconds == 0)
+      p.release()
     }
-    print("PASS · failed asset, retry, stale first frame, switch, pause, release and slow remote first frame")
+    print("PASS · failed asset, retry, stale first frame, switch, pause, release, slow remote first frame, buffered preload, cancellation and promotion")
   }
 }

@@ -4,12 +4,13 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 [[ $# -eq 2 || $# -eq 3 ]]
 method="${3:-testLiveDemoReceiptAndQuota}"
-if [[ "$method" == testPublishedAnimalVideo ]]; then
-  unset GH_UI_FIXTURE_FILE
-else
-  : "${GH_UI_FIXTURE_FILE:?Set GH_UI_FIXTURE_FILE to a private mobile UI fixture file}"
-  export GH_UI_FIXTURE_FILE="$(cd "$(dirname "$GH_UI_FIXTURE_FILE")" && pwd)/$(basename "$GH_UI_FIXTURE_FILE")"
-fi
+case "$method" in
+  testPublishedAnimalVideo|testPublicFeedPagingGestures|testPublicShortFlickAndFirstPageEdge|testPublicTwoFeedTabs|testPublicSlowReleaseBoundary)
+    unset GH_UI_FIXTURE_FILE ;;
+  *)
+    : "${GH_UI_FIXTURE_FILE:?Set GH_UI_FIXTURE_FILE to a private mobile UI fixture file}"
+    export GH_UI_FIXTURE_FILE="$(cd "$(dirname "$GH_UI_FIXTURE_FILE")" && pwd)/$(basename "$GH_UI_FIXTURE_FILE")" ;;
+esac
 out="$PWD/.tools/trial-live-ui/infra/ios-ui"
 mkdir -p "$out/Tests"
 cp -R infra/ios-ui/Acceptance.xcodeproj "$out/"

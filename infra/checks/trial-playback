@@ -55,7 +55,7 @@ class Video(http.server.BaseHTTPRequestHandler):
 
 with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Video) as server, tempfile.TemporaryDirectory() as tmp:
     binary = pathlib.Path(tmp) / "playback-check"
-    subprocess.run(["xcrun", "swiftc", "-parse-as-library", "apps/ios/GrowingHome/PetMovie.swift",
+    subprocess.run(["xcrun", "swiftc", "-parse-as-library", "-D", "TRIAL_PLAYBACK_CHECK", "apps/ios/GrowingHome/PetMovie.swift",
                     "infra/checks/native/TrialPlaybackCheck.swift", "-o", str(binary)], cwd=root, check=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:

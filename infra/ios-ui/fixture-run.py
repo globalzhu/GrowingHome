@@ -21,6 +21,10 @@ targets = ([t for c in p["TestConfigurations"] for t in c["TestTargets"]]
 if len(targets) != 1:
     raise SystemExit("Expected one UI test bundle")
 targets[0].setdefault("EnvironmentVariables", {}).update(GH_TRIAL_FIXTURE=value, GH_TRIAL_INVITE=invite)
+if port := os.environ.get("GH_TRIAL_LOCAL_PORT"):
+    if not port.isdecimal() or not 1024 <= int(port) <= 65535:
+        raise SystemExit("Invalid local fixture port")
+    targets[0]["EnvironmentVariables"]["GH_TRIAL_LOCAL_PORT"] = port
 for role in ("owner", "neutral"):
     if role in data:
         person = data[role]

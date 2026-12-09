@@ -16,11 +16,8 @@ extension Acceptance {
       XCTAssertEqual(point[0], x, accuracy: tolerance, key + " x")
       XCTAssertEqual(point[1], y, accuracy: tolerance, key + " y")
     }
-    landmark("menu", app.buttons["菜单"].firstMatch, 0.06, 0.077)
-    let searchButton = app.buttons["搜索爱宠"].firstMatch
-    landmark("search", searchButton, 0.93, 0.077)
-    XCTAssertGreaterThanOrEqual(searchButton.frame.width, 40)
-    XCTAssertGreaterThanOrEqual(searchButton.frame.height, 44)
+    XCTAssertTrue(app.buttons["feed.discover"].isHittable)
+    XCTAssertTrue(app.buttons["feed.mine"].isHittable)
     landmark("avatar", app.buttons["pet.adoption.razor"], 0.92, 0.425)
     landmark("heart", app.buttons["点赞"], 0.92, 0.518)
     landmark("message", app.buttons["沟通"], 0.92, 0.603)
@@ -45,31 +42,19 @@ extension Acceptance {
     add(attachment)
     press("展开文案")
     press("收起文案")
-    press("搜索爱宠")
-    let search = app.textFields["pet.search.input"].firstMatch
-    XCTAssertTrue(search.waitForExistence(timeout: 6))
-    search.tap()
-    search.typeText("guppy-does-not-match")
-    XCTAssertTrue(app.staticTexts["没有找到匹配的爱宠"].waitForExistence(timeout: 5))
-    press("关闭")
     for action in ["沟通", "分享"] {
       press(action)
       XCTAssertTrue(app.buttons["account.submit"].waitForExistence(timeout: 5))
       closeAccountSheet()
     }
-    press("菜单")
-    press("关注爱宠")
+    press("我的爱宠")
     XCTAssertTrue(app.buttons["account.submit"].waitForExistence(timeout: 5))
     closeAccountSheet()
-    press("菜单")
-    press("全部爱宠")
-    XCTAssertTrue(app.textFields["pet.search.input"].firstMatch.waitForExistence(timeout: 6))
-    press("关闭")
   }
   func testMemberDirectoryAndShare() throws {
     try fixtureHome()
     try fixtureLogin("NEUTRAL")
-    press("菜单")
+    nav("朋友")
     press("关注爱宠")
     XCTAssertTrue(app.navigationBars["关注爱宠"].waitForExistence(timeout: 5))
     let visibleFollow = app.buttons.matching(NSPredicate(format: "label == %@", "关注"))
@@ -80,7 +65,6 @@ extension Acceptance {
     press("关闭")
     nav("朋友")
     XCTAssertFalse(app.staticTexts["还没有关注的爱宠"].exists)
-    nav("首页")
     press("搜索爱宠")
     let result = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "星点")).firstMatch
     XCTAssertTrue(result.waitForExistence(timeout: 6))

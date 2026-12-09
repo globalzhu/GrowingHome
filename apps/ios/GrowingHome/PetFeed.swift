@@ -12,7 +12,14 @@ struct PetFeed: View {
     var id: String { rawValue }
   }
   @State private var panel: Panel?
-  @State private var query = ""
+  @State private var searchAfterLogin = false
+  private struct SearchOrigin {
+    let tab: Tab
+    let mine: Bool
+    let id: String?
+  }
+  @State private var searchOrigin: SearchOrigin?
+  @State private var libraryQuery = ""
   @State private var expandedID: String?
   @State private var posters = TrialPosterShelf<UIImage>()
   @Environment(\.scenePhase) private var scene
@@ -31,6 +38,7 @@ struct PetFeed: View {
   @State private var activeMark: MarkIntent?
   @State private var tab = Tab.home
   @State private var selected: String?
+  @State private var dragOrigin: String?
   @State private var returnPet: String?
   @State private var restoreScroll = 0
   @State private var live: PetChannel?
@@ -44,14 +52,15 @@ struct PetFeed: View {
   @State private var online = true
   @State private var pressured = false
   @State private var pending: (String, String)?
-  @State private var returnTab: Tab?
   @State private var requestIDs: [String: String] = [:]
   private let api = PetService.shared
   private var signedIn: Bool { token != nil && timeline?.signedIn == true }
   private var channels: [PetChannel] { mine ? timeline?.favorites ?? [] : timeline?.groups ?? [] }
-  private var current: PetChannel? { channels.first { $0.id == selected } ?? channels.first }
+  private var current: PetChannel? {
+    channels.first { $0.id == (dragOrigin ?? selected) } ?? channels.first
+  }
   private var video: URL? {
-    guard tab == .home, scene == .active, live == nil, adoptionPet == nil, peer == nil, panel == nil
+    guard tab == .home, scene == .active, live == nil, adoptionPet == nil, peer == nil
     else { return nil }
     if timeline == nil { return TrialPlayback.bloom }
     guard let c = current, (c.format ?? "video") == "video" else { return nil }
@@ -104,6 +113,8 @@ struct PetFeed: View {
             restoreScroll += 1
           }
           returnPet = nil
+          if searchAfterLogin && signedIn { panel = .search }
+          searchAfterLogin = false
           errorText = nil
         }
       ) {
@@ -195,11 +206,13 @@ struct PetFeed: View {
         }
       }
       .onChange(of: video) { updatePlayback() }
-      .onChange(of: selected) {
+      .onChange(of: playback.ready) { updatePlayback() }
+      .onChange(of: current?.id) {
         paused = false
         updatePlayback()
       }
       .onChange(of: sheet) { updatePlayback() }
+      .onChange(of: panel) { updatePlayback() }
       .onChange(of: paused) { updatePlayback() }
       .onChange(of: busy) { if !busy { sendNextMark() } }
       .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
@@ -214,6 +227,7 @@ struct PetFeed: View {
         playback.clearPreload()
       }
       .onDisappear {
+        dragOrigin = nil
         posters.update([])
         playback.release()
         playback.clearPreload()
@@ -226,9 +240,9 @@ struct PetFeed: View {
     return channels[i...].prefix(prefetch ? 2 : 1).compactMap { $0.pages?.first }
   }
   private func updatePlayback() {
-    playback.display(video, play: !paused && !sheet)
-    guard tab == .home, scene == .active, !sheet, !pressured, !limited, online,
-      !lowPower,
+    playback.display(video, play: !paused && !sheet && panel == nil)
+    guard tab == .home, scene == .active, !sheet, panel == nil, live == nil, adoptionPet == nil, peer == nil,
+      !pressured, !limited, online, !lowPower, video == nil || playback.ready,
       let i = channels.firstIndex(where: { $0.id == current?.id }), i + 1 < channels.count,
       channels[i + 1].format == "video"
     else {
@@ -292,93 +306,95 @@ struct PetFeed: View {
                 caption(c).padding(.leading, 12).padding(.bottom, 12)
                   .frame(width: geo.size.width * 0.80, alignment: .leading)
 
-              }.frame(width: geo.size.width, height: geo.size.height).clipped().id(c.id)
+              }.frame(width: geo.size.width, height: geo.size.height)
+                .overlay { controls(c, size: geo.size) }
+                .clipped()
+                .accessibilityHidden(current?.id != c.id)
+                .id(c.id)
             }
           }.scrollTargetLayout()
-        }.scrollPosition(id: $selected, anchor: .top).scrollTargetBehavior(PetPaging())
+        }.scrollPosition(id: $selected, anchor: .top).scrollTargetBehavior(PetPaging(startIndex: channels.firstIndex { $0.id == dragOrigin }))
           .scrollIndicators(.hidden)
           .refreshable { await load() }
           .onChange(of: restoreScroll) {
             if let selected { proxy.scrollTo(selected, anchor: .top) }
           }
-          .overlay { if let current { controls(current, size: geo.size) } }
+          .onScrollPhaseChange { _, phase, context in
+            if phase == .interacting {
+              let height = context.geometry.containerSize.height
+              guard height > 0 else { return }
+              let offset = context.geometry.contentOffset.y + context.geometry.contentInsets.top
+              let index = Int((offset / height).rounded())
+              if channels.indices.contains(index) { dragOrigin = channels[index].id }
+            } else if phase == .idle {
+              dragOrigin = nil
+            }
+          }
+          .onDisappear { dragOrigin = nil }
       }
     }
   }
   private var header: some View {
-    HStack(spacing: 0) {
-      if returnTab != nil {
-        Button {
-          if let back = returnTab { tab = back }
-          returnTab = nil
-        } label: {
-          Image(systemName: "chevron.left").frame(width: 38, height: 44).contentShape(Rectangle())
-        }.accessibilityLabel("返回")
-      } else {
-        Menu {
-          Button("全部爱宠") { showDirectory(.search) }
-          Button("关注爱宠") { showDirectory(.library) }
-          Button("我的关注") { if signedIn { selectMine(true) } else { account() } }
-          Button("查看消息") { navigate(.messages) }
-        } label: {
-          Image(systemName: "line.3.horizontal").frame(width: 38, height: 44).contentShape(Rectangle())
-        }
-        .accessibilityLabel("菜单")
-      }
-      Button(signedIn ? "主页" : "登录") {
-        if signedIn { navigate(.profile) } else { account() }
-      }.accessibilityLabel(signedIn ? "我的主页" : "登录 / 注册")
-      Spacer(minLength: 2)
-      Button("直播") { jump(to: "live") }
-      Spacer(minLength: 2)
-      Button("图文") { jump(to: "album") }
-      Spacer(minLength: 2)
-      ForEach([true, false], id: \.self) { value in
-        Button {
-          selectMine(value)
-        } label: {
-          Text(value ? "我的爱宠" : "遇见").fontWeight(mine == value ? .bold : .medium)
-            .padding(.vertical, 10).overlay(alignment: .bottom) {
-              if mine == value { Capsule().fill(.white).frame(width: 24, height: 2.5) }
+    HStack(spacing: 20) {
+      ForEach([false, true], id: \.self) { isMine in
+        Button { selectMine(isMine) } label: {
+          Text(isMine ? "我的爱宠" : "遇见")
+            .font(.system(size: 17, weight: mine == isMine ? .bold : .medium))
+            .foregroundStyle(.white.opacity(mine == isMine ? 1 : 0.82))
+            .frame(minWidth: 52, minHeight: 44)
+            .contentShape(Rectangle())
+            .overlay(alignment: .bottom) {
+              if mine == isMine { Capsule().fill(.white).frame(width: 24, height: 2.5) }
             }
-        }.accessibilityLabel(value ? "我的爱宠" : "遇见")
-        Spacer(minLength: 2)
+        }
+        .accessibilityIdentifier(isMine ? "feed.mine" : "feed.discover")
+        .accessibilityValue(isMine ? (signedIn ? "已登录" : "登录后查看") : "")
+        .accessibilityAddTraits(mine == isMine ? .isSelected : [])
       }
-      Button {
-        showDirectory(.search)
-      } label: {
-        Image(systemName: "magnifyingglass").font(.title3.weight(.regular)).frame(
-          width: 40, height: 44).contentShape(Rectangle())
-      }
-      .accessibilityLabel("搜索爱宠").accessibilityIdentifier("feed.search")
-    }.font(.system(size: 16, weight: .medium)).foregroundStyle(.white).buttonStyle(.plain)
+    }.buttonStyle(.plain)
       .shadow(color: .black.opacity(0.62), radius: 3, y: 1)
-      .padding(.horizontal, 6)
+      .frame(maxWidth: .infinity)
+      .overlay(alignment: .trailing) {
+        Button { showDirectory(.search) } label: {
+          Image(systemName: "magnifyingglass").font(.system(size: 21, weight: .semibold))
+            .frame(width: 44, height: 44).contentShape(Rectangle())
+        }.accessibilityLabel("搜索").accessibilityIdentifier("feed.search")
+          .padding(.trailing, 8).shadow(radius: 3)
+      }
+      .overlay(alignment: .leading) {
+        if let origin = searchOrigin {
+          Button {
+            searchOrigin = nil
+            tab = origin.tab
+            mine = origin.mine
+            selected = origin.id
+            restoreScroll += 1
+          } label: {
+            Image(systemName: "chevron.backward").frame(width: 44, height: 44)
+          }.accessibilityLabel("返回搜索前的位置").accessibilityIdentifier("feed.search.back")
+            .padding(.leading, 8)
+        }
+      }
   }
   private func selectMine(_ value: Bool) {
     if value && !signedIn {
       account()
       return
     }
+    searchOrigin = nil
     if mine == value { Task { await load() } }
     mine = value
     selected = channels.first?.id
     restoreScroll += 1
   }
   private func showDirectory(_ value: Panel) {
-    if value == .library && !signedIn {
+    if !signedIn {
+      searchAfterLogin = value == .search
       account()
       return
     }
-    query = ""
+    libraryQuery = ""
     panel = value
-  }
-  private func jump(to format: String) {
-    if let pet = timeline?.groups.first(where: { $0.format == format }) {
-      reveal(pet)
-    } else {
-      showDirectory(.search)
-    }
   }
   private func reveal(_ c: PetChannel) {
     mine = false
@@ -391,9 +407,9 @@ struct PetFeed: View {
       account()
       return
     }
+    if item != tab { searchOrigin = nil }
     tab = item
     if item != .home { Task { await load() } }
-    returnTab = nil
     notice = nil
   }
   private var footer: some View {
@@ -419,16 +435,25 @@ struct PetFeed: View {
         }.frame(maxWidth: .infinity, minHeight: 46).contentShape(Rectangle())
     }.accessibilityLabel(item.rawValue).accessibilityIdentifier("nav." + String(describing: item))
   }
-  private func directory(_ mode: Panel) -> some View {
+  @ViewBuilder private func directory(_ mode: Panel) -> some View {
+    if mode == .search {
+      PetSearch(groups: timeline?.groups ?? [], close: { panel = nil }) { c in
+        if searchOrigin == nil { searchOrigin = SearchOrigin(tab: tab, mine: mine, id: current?.id) }
+        reveal(c)
+        panel = nil
+      }
+    } else { library }
+  }
+  private var library: some View {
     let pets = (timeline?.groups ?? []).filter { $0.petId == nil }.filter { c in
-      query.isEmpty
+      libraryQuery.isEmpty
         || [c.displayName, c.species, c.title ?? ""].contains {
-          $0.localizedCaseInsensitiveContains(query)
+          $0.localizedCaseInsensitiveContains(libraryQuery)
         }
     }
     return NavigationStack {
       List {
-        TextField("名称、物种或作品标题", text: $query)
+        TextField("名称、物种或作品标题", text: $libraryQuery)
           .accessibilityIdentifier("pet.search.input").submitLabel(.search)
           .autocorrectionDisabled().textInputAutocapitalization(.never)
         if pets.isEmpty { Text("没有找到匹配的爱宠") }
@@ -445,7 +470,7 @@ struct PetFeed: View {
               }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
             }.buttonStyle(.plain)
-            if mode == .library {
+            Group {
               Button(c.following ? "已关注" : "关注") { act(c.following ? "unfollow" : "follow", c) }
                 .buttonStyle(.bordered).disabled(
                   awaitingMark(c.following ? "unfollow" : "follow", c))
@@ -453,7 +478,7 @@ struct PetFeed: View {
           }
         }
       }
-      .navigationTitle(mode == .search ? "搜索爱宠" : "关注爱宠")
+      .navigationTitle("关注爱宠")
       .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("关闭") { panel = nil } } }
     }
   }
@@ -605,6 +630,12 @@ struct PetFeed: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 18) {
         Text(tab.rawValue).font(.largeTitle.bold())
+        if signedIn && tab == .friends {
+          HStack {
+            Button("搜索爱宠") { showDirectory(.search) }
+            Button("关注爱宠") { showDirectory(.library) }
+          }.buttonStyle(.bordered)
+        }
         if !signedIn {
           Text(
             tab == .friends
@@ -658,7 +689,6 @@ struct PetFeed: View {
           }
           ForEach(pets) { c in
             Button {
-              returnTab = tab
               mine = false
               selected = c.id
               tab = .home
@@ -775,12 +805,13 @@ struct PetFeed: View {
     adoptionPet = nil
     live = nil
     panel = nil
+    searchOrigin = nil
+    searchAfterLogin = false
     sheet = false
     mine = false
     activeMark = nil
     marks = []
     pending = nil
-    returnTab = nil
     returnPet = nil
     filter = "收藏"
     tab = .home
@@ -862,16 +893,86 @@ struct PetFeed: View {
     }
   }
 }
+private struct PetSearch: View {
+  let groups: [PetChannel]
+  let close: () -> Void
+  let open: (PetChannel) -> Void
+  @State private var query = ""
+  @FocusState private var focused: Bool
+
+  var body: some View {
+    let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    let pets = groups.filter { $0.petId == nil && matches([$0.displayName, $0.species], term) }
+    let works = term.isEmpty ? [] : groups.filter {
+      matches([$0.title, $0.intro, $0.displayName, $0.species], term)
+    }
+    NavigationStack {
+      VStack(spacing: 0) {
+        HStack {
+          Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+          TextField("爱宠名称、物种或作品", text: $query)
+            .accessibilityIdentifier("pet.search.input").focused($focused).submitLabel(.search)
+            .onSubmit { focused = false }.autocorrectionDisabled().textInputAutocapitalization(.never)
+          if !query.isEmpty {
+            Button { query = ""; focused = true } label: {
+              Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
+            }.accessibilityLabel("清除搜索")
+          }
+        }.padding(.horizontal, 12).frame(minHeight: 46)
+          .background(.thinMaterial, in: .rect(cornerRadius: 14)).padding(.horizontal)
+        if pets.isEmpty && works.isEmpty {
+          ContentUnavailableView(term.isEmpty ? "暂无已发布的爱宠" : "没有找到相关结果",
+            systemImage: "magnifyingglass")
+        } else {
+          List {
+            if !pets.isEmpty {
+              Section("爱宠") { ForEach(pets) { c in
+                row(c, title: c.displayName, subtitle: c.species, kind: "pet")
+              } }
+            }
+            if !works.isEmpty {
+              Section("作品") { ForEach(works) { c in
+                let format = c.format == "live" ? "直播预告" : c.format == "album" ? "图文" : "短视频"
+                row(c, title: c.title ?? c.displayName, subtitle: c.displayName + " · " + format, kind: "work")
+              } }
+            }
+          }.listStyle(.plain).scrollDismissesKeyboard(.interactively)
+        }
+      }.navigationTitle("搜索").navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("关闭", action: close) } }
+        .onAppear { focused = true }
+    }
+  }
+  private func matches(_ fields: [String?], _ term: String) -> Bool {
+    term.isEmpty || fields.contains { $0?.localizedCaseInsensitiveContains(term) == true }
+  }
+  private func row(_ c: PetChannel, title: String, subtitle: String, kind: String) -> some View {
+    Button { open(c) } label: {
+      VStack(alignment: .leading, spacing: 4) {
+        Text(title).font(.headline)
+        Text(subtitle).font(.caption).foregroundStyle(.secondary)
+      }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+    }.buttonStyle(.plain).accessibilityIdentifier("search." + kind + "." + c.id)
+  }
+}
+
 private struct PetPaging: ScrollTargetBehavior {
+  let startIndex: Int?
+
   func updateTarget(_ target: inout ScrollTarget, context: TargetContext) {
     let height = context.containerSize.height
-    guard height > 0 else { return }
-    let start = context.originalTarget.rect.minY
-    let distance = target.rect.minY - start
-    PagingScrollTargetBehavior().updateTarget(&target, context: context)
-    guard abs(target.rect.minY - start) < height / 2, abs(distance) >= height / 3 else { return }
-    let end = max(0, context.contentSize.height - height)
-    target.rect.origin.y = min(end, max(0, start + (distance > 0 ? height : -height)))
+    guard let startIndex, height > 0 else {
+      PagingScrollTargetBehavior().updateTarget(&target, context: context)
+      return
+    }
+    let start = CGFloat(startIndex) * height
+    // The proposed destination includes the release velocity, so a short flick
+    // and a longer, deliberate drag can both settle on the adjacent work.
+    let travel = (target.rect.minY - start) / height
+    let step: CGFloat = abs(travel) >= 0.235 ? (travel > 0 ? 1 : -1) : 0
+    let lastOffset = max(0, context.contentSize.height - height)
+    target.rect.origin.y = min(lastOffset, max(0, start + step * height))
+    target.anchor = .top
   }
 }
 
