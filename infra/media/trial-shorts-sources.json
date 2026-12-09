@@ -1,0 +1,23 @@
+{
+  "painted.webm": {
+    "page": "https://commons.wikimedia.org/wiki/File:Mosquitoes_vs_painted_turtle_(Chrysemys_picta).webm",
+    "download": "https://upload.wikimedia.org/wikipedia/commons/b/be/Mosquitoes_vs_painted_turtle_(Chrysemys_picta).webm",
+    "author": "Courtney Celley / USFWS",
+    "license": "https://creativecommons.org/licenses/by/2.0/",
+    "sha256": "43c743bd484f32b4ecd139739a2d3ace4598b70d24089a6a79fb85fe14a6e64d"
+  },
+  "guppy.webm": {
+    "page": "https://commons.wikimedia.org/wiki/File:Guppies_(Poecilia_reticulata)_in_an_aquarium.webm",
+    "download": "https://upload.wikimedia.org/wikipedia/commons/3/3e/Guppies_(Poecilia_reticulata)_in_an_aquarium.webm",
+    "author": "The Nature Box",
+    "license": "https://creativecommons.org/licenses/by/4.0/",
+    "sha256": "b9cec0b20f7d9cb007dfa6493dc3bdc05aa63676f8692563724dff2ea647e2a6"
+  },
+  "razor.jpg": {
+    "page": "https://commons.wikimedia.org/wiki/File:Sternotherus_carinatus_Vivarium_Tournai_27122015_1.jpg",
+    "download": "https://upload.wikimedia.org/wikipedia/commons/b/bd/Sternotherus_carinatus_Vivarium_Tournai_27122015_1.jpg",
+    "author": "Vassil",
+    "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "sha256": "738d785c911f9d04b18303aac6a9a4af827d51b13498136470c3ce4cd72b31cb"
+  }
+}
