@@ -49,7 +49,6 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
       release()
       if candidate == url { clearPreload() }
       source = url
-      ready = false
       item.preferredForwardBufferDuration = 2
       let id = OSSignpostID(log: movieLog)
       sign = id
@@ -62,7 +61,11 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
         }
       }
     }
-    if play { player.play() } else { player.pause() }
+    if play && player.timeControlStatus == .paused {
+      player.play()
+    } else if !play && player.timeControlStatus != .paused {
+      player.pause()
+    }
   }
   private func install(_ item: AVPlayerItem) {
     if let end { NotificationCenter.default.removeObserver(end) }
@@ -96,6 +99,7 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
     }
   }
   func release() {
+    guard source != nil else { return }
     if let sign {
       os_signpost(.end, log: movieLog, name: "VideoFirstFrame", signpostID: sign, "cancelled")
       self.sign = nil
@@ -110,8 +114,8 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
     player.pause()
     player.replaceCurrentItem(with: nil)
     source = nil
-    ready = false
-    fallback = false
+    if ready { ready = false }
+    if fallback { fallback = false }
   }
 }
 private final class TrialSurface: UIView {

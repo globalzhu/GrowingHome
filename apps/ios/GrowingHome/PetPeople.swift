@@ -56,7 +56,8 @@ struct PetConversation: View {
   @State private var draft = ""
   @State private var lastRequest: (String, String)?
   @State private var error: String?
-  @State private var busy = false
+  @State private var sending = false
+  @State private var generation = 0
   @FocusState private var composing: Bool
   @Environment(\.scenePhase) private var phase
   var body: some View {
@@ -84,12 +85,22 @@ struct PetConversation: View {
         TextField("写私信", text: $draft, axis: .vertical).textFieldStyle(.roundedBorder).focused(
           $composing
         ).accessibilityIdentifier("dm.text")
-        Button("发送") { Task { await request(send: true) } }.disabled(
-          busy || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        Button {
+          Task { await request(send: true) }
+        } label: {
+          Text("发送").frame(minWidth: 44, minHeight: 44)
+        }.buttonStyle(.borderedProminent).disabled(
+          sending || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || draft.count > 1000
         ).accessibilityIdentifier("dm.send")
       }.padding()
     }.navigationTitle(person.nickname).navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItemGroup(placement: .keyboard) {
+          Spacer()
+          Button("完成") { composing = false }
+        }
+      }
       .task(id: phase) {
         guard phase == .active else { return }
         while !Task.isCancelled {
@@ -99,16 +110,18 @@ struct PetConversation: View {
       }
   }
   private func request(send: Bool) async {
-    guard !busy else { return }
-    busy = true
-    defer { busy = false }
+    guard !sending else { return }
+    generation += 1
+    let started = generation
+    if send { sending = true }
+    defer { if send { sending = false } }
     let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
     if send && lastRequest?.0 != text { lastRequest = (text, UUID().uuidString) }
     do {
       let result = try await PetService.shared.chat(
         peer: person.id, token: token, text: send ? text : nil, request: send ? lastRequest?.1 : nil
       )
-      if Task.isCancelled { return }
+      if Task.isCancelled || started != generation { return }
       lines = result.items
       error = nil
       if send {
@@ -116,6 +129,8 @@ struct PetConversation: View {
         lastRequest = nil
         composing = false
       }
-    } catch { if !Task.isCancelled { self.error = "暂时无法同步私信，请重试。" } }
+    } catch {
+      if !Task.isCancelled && started == generation { self.error = "暂时无法同步私信，请重试。" }
+    }
   }
 }

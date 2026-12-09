@@ -10,6 +10,7 @@ struct PetAccount: View {
   @State private var name = ""
   @State private var password = ""
   @State private var confirm = ""
+  @State private var revealPassword = false
   @State private var invite = ""
   @FocusState private var focus: String?
   private var input: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -55,16 +56,15 @@ struct PetAccount: View {
             ).focused($focus, equals: "name")
             .accessibilityIdentifier("account.identifier")
           if !name.isEmpty { hint(validName, validName ? "账号格式正确" : "请检查账号格式") }
-          SecureField("密码", text: $password).textContentType(register ? nil : .password)
-            .keyboardType(.asciiCapable).focused($focus, equals: "pass").accessibilityIdentifier(
-              "account.password")
           if register {
-            if !password.isEmpty {
-              hint(validPass, validPass ? "密码格式正确" : "请输入 8–128 位密码，含英文字母和数字")
-            }
-            SecureField("确认密码", text: $confirm).keyboardType(.asciiCapable).focused(
-              $focus, equals: "confirm"
-            ).accessibilityIdentifier("account.confirm")
+            Button(revealPassword ? "隐藏密码" : "显示密码") {
+              revealPassword.toggle()
+            }.accessibilityIdentifier("account.togglePassword")
+          }
+          passwordField("密码", value: $password, focusKey: "pass", id: "account.password")
+          if register {
+            hint(validPass, validPass ? "密码格式正确" : "请输入 8–128 位密码，含英文字母和数字")
+            passwordField("确认密码", value: $confirm, focusKey: "confirm", id: "account.confirm")
             if !confirm.isEmpty {
               hint(confirm == password, confirm == password ? "两次密码一致" : "两次密码不一致")
             }
@@ -96,8 +96,21 @@ struct PetAccount: View {
             Button("完成") { focus = nil }
           }
         }
-    }.onChange(of: email) { name = "" }.tint(Color(red: 0.09, green: 0.42, blue: 0.36))
-      .preferredColorScheme(.light)
+    }.onChange(of: register) { revealPassword = false }.onChange(of: email) { name = "" }.tint(
+      Color(red: 0.09, green: 0.42, blue: 0.36)
+    )
+    .preferredColorScheme(.light)
+  }
+  private func passwordField(_ title: String, value: Binding<String>, focusKey: String, id: String)
+    -> some View
+  {
+    Group {
+      if register && revealPassword {
+        TextField(title, text: value)
+      } else {
+        SecureField(title, text: value).textContentType(register ? .newPassword : .password)
+      }
+    }.keyboardType(.asciiCapable).focused($focus, equals: focusKey).accessibilityIdentifier(id)
   }
   private func hint(_ ok: Bool, _ text: String) -> some View {
     Label(text, systemImage: ok ? "checkmark.circle" : "exclamationmark.circle").font(.caption)
