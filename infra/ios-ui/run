@@ -8,7 +8,12 @@ export DEVELOPER_DIR
 scope="Acceptance/Acceptance"
 if [[ -n "${3:-}" ]]; then scope="$scope/$3"; fi
 opt=(); if [[ $1 == sim ]]; then
-  dest="platform=iOS Simulator,id=$2"; app="${GH_UI_BUNDLE:-org.growinghome.ios}"; opt+=(CODE_SIGNING_ALLOWED=NO PRODUCT_BUNDLE_IDENTIFIER=org.growinghome.acceptance.sim)
+  dest="platform=iOS Simulator,id=$2"; app="${GH_UI_BUNDLE:-org.growinghome.ios}"
+  installed=$(xcrun simctl get_app_container "$2" "$app" app)
+  if [[ $(/usr/libexec/PlistBuddy -c 'Print GHAPIOrigin' "$installed/Info.plist" 2>/dev/null || true) != https://petgrowing.com ]]; then
+    echo "Install the ECS build on this simulator first (GH_API_ORIGIN=https://petgrowing.com)." >&2; exit 1
+  fi
+  opt+=(CODE_SIGNING_ALLOWED=NO PRODUCT_BUNDLE_IDENTIFIER=org.growinghome.acceptance.sim)
 else
   [[ $1 =~ ^[A-Fa-f0-9-]{20,48}$ && $2 =~ ^[A-Z0-9]{10}$ ]]
   dest="platform=iOS,id=$1"; app="${GH_UI_BUNDLE:-org.growinghome.trial.$2}"

@@ -1,6 +1,6 @@
 # 爱宠家真机验收
 
-此独立 UI 测试项目对已安装的 App 操作，不负责更新爱宠家本体。运行前通过设备列表核对构建号。签名安装会添加 Apple 的 Acceptance-Runner 测试应用。
+此独立 UI 测试项目对已安装的 App 操作，不负责更新爱宠家本体。运行前通过设备列表核对构建号。模拟器和真机请安装带有 `GH_API_ORIGIN=https://petgrowing.com` 的构建，模拟器脚本会检查已安装 App 的配置。签名安装会添加 Apple 的 Acceptance-Runner 测试应用。
 
 * 真机用 `infra/ios-ui/run "$DEVICE_UDID" "$TEAM"`，模拟器用 `infra/ios-ui/run sim "$SIM_UDID"`。可在最后指定一个测试方法。
 * `testFeedAndAccountSheet` 验证导航和账号入口。遇到已有会话时保留当前账号，测试不退出登录、不提交表单。
