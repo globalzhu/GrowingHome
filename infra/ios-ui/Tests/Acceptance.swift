@@ -129,7 +129,10 @@ import Vision
             let r = $0.frame
             return !r.isEmpty && device.contains(CGPoint(x: r.midX, y: r.midY))
         }) else { XCTFail("Badge is outside the visible viewport"); return }
-        tapInViewport(target)
+        // The status chip sits along the lower edge of the avatar. Use the
+        // chip's actual text, as opposed to its containing portrait's center.
+        let chip = target.staticTexts[label].firstMatch
+        tapInViewport(chip.exists ? chip : target)
     }
     // Decline credential storage only within the disposable test journey.
     private func dismissPasswordSaveOffer() {
