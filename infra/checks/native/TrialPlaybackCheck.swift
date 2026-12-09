@@ -60,8 +60,58 @@ import Foundation
       p.display(remote, play: true)
       precondition(p.player !== oldPlayer && p.player.currentItem?.status == .readyToPlay)
       precondition(p.pendingBufferedSeconds == 0)
+      let cachedRemote = p.player.currentItem
+      p.display(following, play: true, retainRecent: true)
+      try await wait("second work must become ready") { p.player.currentItem?.status == .readyToPlay }
+      let cachedFollowing = p.player.currentItem
+      p.display(remote, play: false, retainRecent: true)
+      try await Task.sleep(for: .milliseconds(400))
+      precondition(p.player.currentItem === cachedRemote && p.player.rate == 0,
+                   "warm revisit must reuse the actual item without resuming a paused work")
+      p.display(nil, play: false, retainRecent: true)
+      p.display(remote, play: true, retainRecent: true)
+      precondition(p.player.currentItem === cachedRemote, "crossing an album should retain the last video")
+      try await wait("cached revisit must advance playback") { p.player.currentTime().seconds > 0.05 }
+      p.clearPreload()
+      p.display(following, play: true)
+      precondition(p.player.currentItem !== cachedFollowing)
       p.release()
     }
-    print("PASS · failed asset, retry, stale first frame, switch, pause, release, slow remote first frame, buffered preload, cancellation and promotion")
+    if CommandLine.arguments.count > 3, let clip = URL(string: CommandLine.arguments[3]) {
+      p.warm(clip)
+      try await wait("progressive GET must prepare actual samples") { p.pendingBufferedSeconds > 0 }
+      p.display(clip, play: true, retainRecent: true)
+      try await wait("content-addressed clip must play") { p.player.currentTime().seconds > 0.1 }
+      precondition(TrialClipStream.matches(p.player.currentItem!, clip))
+      try await wait("downloaded bytes should be available to the feed offline") { p.hasCompleteClip(clip) }
+      p.display(following, play: true, retainRecent: true)
+      p.clearPreload(keepCompleted: true)
+      precondition(p.hasCompleteClip(clip))
+      p.display(clip, play: true, retainRecent: true)
+      try await wait("revisit must play from retained bytes") { p.player.currentTime().seconds > 0.1 }
+      p.release()
+      p.clearPreload()
+      precondition(!p.hasCompleteClip(clip))
+      let recover = clip.deletingLastPathComponent().appendingPathComponent("recover").appendingPathComponent(clip.lastPathComponent)
+      p.display(recover, play: true)
+      try await wait("failed single GET must expose retry") { p.hint == .failed }
+      p.retry(recover, play: true)
+      try await wait("retry must discard failed bytes and accept a response without Content-Length") {
+        p.player.currentTime().seconds > 0.1
+      }
+      p.release()
+      p.clearPreload()
+      let base = clip.deletingLastPathComponent()
+      let current = base.appendingPathComponent("current").appendingPathComponent(clip.lastPathComponent)
+      let upcoming = base.appendingPathComponent("following").appendingPathComponent(clip.lastPathComponent)
+      p.display(current, play: true)
+      p.warm(upcoming)
+      try await wait("scheduled prefetch must run after the current transfer finishes") {
+        p.hasCompleteClip(current) && p.pendingBufferedSeconds > 0
+      }
+      p.release()
+      p.clearPreload()
+    }
+    print("PASS · failed asset, retry, stale first frame, switch, pause, release, slow remote first frame, buffered preload, cancellation, one GET across revisits and fresh transport on retry")
   }
 }

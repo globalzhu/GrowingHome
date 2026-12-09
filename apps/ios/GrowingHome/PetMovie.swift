@@ -4,11 +4,42 @@ import os
 
 private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .pointsOfInterest)
 
-/// Keep the visible player and at most one muted player preparing the next work.
+/// One visible player, one upcoming work and one recently viewed work.
 @MainActor final class TrialPlayback: ObservableObject {
   static let bloom = Bundle.main.url(forResource: "Bloom", withExtension: "mp4")!
   @Published private(set) var player = AVPlayer()
   private var prepared: (url: URL, player: AVPlayer)?
+  private var previous: (url: URL, player: AVPlayer)?
+  private var clips: [TrialClipStream] = []
+  private func item(for url: URL) -> AVPlayerItem {
+    guard TrialClipStream.supports(url) else { return AVPlayerItem(url: url) }
+    let stream: TrialClipStream
+    if let index = clips.firstIndex(where: { $0.url == url }) {
+      stream = clips.remove(at: index)
+    } else {
+      stream = TrialClipStream(url: url) { [weak self] finished in
+        Task { @MainActor in
+          if let self, self.source == finished, let upcoming = self.deferredPreload {
+            self.warm(upcoming)
+          }
+        }
+      }
+    }
+    clips.append(stream)
+    if clips.count > 4, let index = clips.firstIndex(where: {
+      $0.url != source && $0.url != prepared?.url && $0.url != url
+    }) {
+      clips.remove(at: index).invalidate()
+    }
+    return stream.item()
+  }
+  #if canImport(UIKit)
+    fileprivate let surfaces = NSHashTable<TrialSurface>.weakObjects()
+  #endif
+  private(set) var activeCard: String?
+  private var deferredPreload: URL?
+  private var wantsPlayback = false
+  private var acceleratedStart = false
   private var preloadStatus: NSKeyValueObservation?
   private var end: NSObjectProtocol?
   private var status: NSKeyValueObservation?
@@ -29,14 +60,22 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
     }
     private(set) var layerLatency: TimeInterval?
     private(set) var bufferedAtSelection: Double?
+    private(set) var selectionPath = "cold"
+    private(set) var bytesAtSelection: Int?
+    private(set) var fullyReceivedAtSelection = false
   #endif
 
   init() { player.isMuted = true }
   func warm(_ url: URL?) {
+    deferredPreload = nil
     guard prepared?.url != url else { return }
-    clearPreload()
-    guard let url, url != source else { return }
-    let item = AVPlayerItem(url: url)
+    discardUpcoming()
+    guard let url, url != source, url != previous?.url else { return }
+    if let source, TrialClipStream.supports(source), !hasCompleteClip(source), !hasCompleteClip(url) {
+      deferredPreload = url
+      return
+    }
+    let item = item(for: url)
     item.preferredForwardBufferDuration = 1
     let next = AVPlayer(playerItem: item)
     next.isMuted = true
@@ -44,14 +83,29 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
     preloadStatus = next.observe(\.status, options: [.initial, .new]) { [weak self] next, _ in
       Task { @MainActor in
         guard let self, self.prepared?.player === next else { return }
-        if next.status == .failed { self.clearPreload(); return }
+        if next.status == .failed { self.discardUpcoming(); return }
         guard next.status == .readyToPlay else { return }
         self.preloadStatus = nil
         next.preroll(atRate: 1) { _ in }
       }
     }
   }
-  func clearPreload() {
+  func hasCompleteClip(_ url: URL) -> Bool {
+    clips.contains { $0.url == url && $0.hasAllBytes }
+  }
+
+  func clearPreload(keepCompleted: Bool = false) {
+    deferredPreload = nil
+    clips.removeAll { clip in
+      guard clip.url != source, !keepCompleted || !clip.hasAllBytes else { return false }
+      clip.invalidate()
+      return true
+    }
+    discardUpcoming()
+    previous?.player.replaceCurrentItem(with: nil)
+    previous = nil
+  }
+  private func discardUpcoming() {
     preloadStatus = nil
     guard let next = prepared?.player else { return }
     prepared = nil
@@ -63,31 +117,43 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
       prepared?.player.currentItem?.loadedTimeRanges.first?.timeRangeValue.duration.seconds ?? 0
     }
   #endif
-  func display(_ url: URL?, play: Bool) {
+  func display(_ url: URL?, play: Bool, retainRecent: Bool = false, card: String? = nil) {
+    let cardChanged = activeCard != card
+    activeCard = card
+    wantsPlayback = play
     guard let url else {
-      release()
+      release(keepCurrent: retainRecent)
       return
     }
-    if source != url {
-      if prepared?.player.currentItem?.status == .failed { clearPreload() }
-      let next = prepared?.url == url ? prepared?.player : nil
-      #if DEBUG
-        bufferedAtSelection = next == nil ? nil : pendingBufferedSeconds
-      #endif
-      release()
-      if let next {
+    let sourceChanged = source != url
+    if sourceChanged {
+      let isUpcoming = prepared?.url == url
+      let candidate = isUpcoming ? prepared?.player : (previous?.url == url ? previous?.player : nil)
+      let next = candidate?.currentItem?.status == .failed ? nil : candidate
+      if isUpcoming {
         prepared = nil
         preloadStatus = nil
-        next.cancelPendingPrerolls()
-        player = next
+        candidate?.cancelPendingPrerolls()
+      } else if previous?.url == url {
+        previous = nil
       }
-      let item = next?.currentItem ?? AVPlayerItem(url: url)
+      #if DEBUG
+        if next != nil { selectionPath = isUpcoming ? "upcoming" : "revisit" }
+        else { selectionPath = clips.contains { $0.url == url } ? "recentBytes" : "cold" }
+        bufferedAtSelection = next?.currentItem.map { Self.bufferedAhead($0) }
+        let progress = clips.first { $0.url == url }?.progress
+        bytesAtSelection = progress?.bytes
+        fullyReceivedAtSelection = progress?.complete == true
+      #endif
+      release(keepCurrent: retainRecent)
+      if let next { player = next }
+      let item = next?.currentItem ?? item(for: url)
       source = url
       #if DEBUG
         selectionUptime = ProcessInfo.processInfo.systemUptime
         layerLatency = nil
       #endif
-      item.preferredForwardBufferDuration = 2
+      item.preferredForwardBufferDuration = 4
       let id = OSSignpostID(log: movieLog)
       sign = id
       os_signpost(.begin, log: movieLog, name: "VideoFirstFrame", signpostID: id)
@@ -102,9 +168,19 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
         }
       }
     }
+    #if canImport(UIKit)
+      if sourceChanged || cardChanged {
+        for surface in surfaces.allObjects { surface.refresh() }
+      }
+    #endif
     if play && player.timeControlStatus == .paused {
-      player.play()
-      if let item = player.currentItem { startBufferedItemIfNeeded(item) }
+      if let item = player.currentItem, canStartImmediately(item) {
+        acceleratedStart = true
+        initialBuffer = nil
+        player.playImmediately(atRate: 1)
+      } else {
+        player.play()
+      }
     } else if !play && player.timeControlStatus != .paused {
       player.pause()
     }
@@ -123,64 +199,76 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
     }
     player.actionAtItemEnd = .none
     status = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
-      guard item.status == .failed else { return }
       Task { @MainActor in
         guard let self, self.player.currentItem === item else { return }
+        if item.status != .failed { self.startBufferedItemIfNeeded(item); return }
         self.timeout?.cancel()
         self.ready = false
         self.hint = .failed
       }
     }
+    initialBuffer = item.observe(\.loadedTimeRanges, options: [.initial, .new]) { [weak self] item, _ in
+      Task { @MainActor in self?.startBufferedItemIfNeeded(item) }
+    }
   }
   func retry(_ url: URL, play: Bool) {
     guard source == url, hint == .failed || hint == .stalled else { return }
     release()
-    display(url, play: play)
+    clips.removeAll { clip in
+      guard clip.url == url else { return false }
+      clip.invalidate()
+      return true
+    }
+    display(url, play: play, card: activeCard)
   }
   func displayed(for url: URL) {
     guard source == url, !ready, hint != .failed, let item = player.currentItem,
-      item.status == .readyToPlay, (item.asset as? AVURLAsset)?.url == url else { return }
+      item.status == .readyToPlay, TrialClipStream.matches(item, url) else { return }
     if hint != .none { hint = .none }
     ready = true
+    startBufferedItemIfNeeded(item)
     #if DEBUG
       if !fallback { layerLatency = ProcessInfo.processInfo.systemUptime - selectionUptime }
     #endif
     timeout?.cancel()
-    if !url.isFileURL {
-      initialBuffer = item.observe(\.loadedTimeRanges, options: [.initial, .new]) {
-        [weak self] item, _ in
-        Task { @MainActor in self?.startBufferedItemIfNeeded(item) }
-      }
-    }
     if let sign {
       os_signpost(.end, log: movieLog, name: "VideoFirstFrame", signpostID: sign)
       self.sign = nil
     }
   }
-  // Progressive MP4 sometimes stays at time zero waiting for a larger safety buffer.
-  // Once half a second is contiguous, permit one early start; AVPlayer handles later stalls.
+  private static func bufferedAhead(_ item: AVPlayerItem) -> Double {
+    let now = item.currentTime()
+    return item.loadedTimeRanges.map(\.timeRangeValue)
+      .filter { $0.containsTime(now) }
+      .map { CMTimeSubtract($0.end, now).seconds }.max() ?? 0
+  }
+
+  private func canStartImmediately(_ item: AVPlayerItem) -> Bool {
+    guard item.status == .readyToPlay else { return false }
+    return source?.isFileURL == true || source.map(hasCompleteClip) == true
+      || (item.isPlaybackLikelyToKeepUp && Self.bufferedAhead(item) >= 1.5)
+  }
+
   private func startBufferedItemIfNeeded(_ item: AVPlayerItem) {
-    guard initialBuffer != nil, player.currentItem === item, ready else { return }
-    if player.timeControlStatus == .playing || item.currentTime().seconds > 0 {
+    guard !acceleratedStart, player.currentItem === item, wantsPlayback else { return }
+    if item.currentTime().seconds >= 0.1 {
       initialBuffer = nil
       return
     }
-    guard player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
-      player.reasonForWaitingToPlay == .toMinimizeStalls else { return }
-    let now = item.currentTime()
-    let buffered = item.loadedTimeRanges.contains {
-      let range = $0.timeRangeValue
-      return range.containsTime(now) && CMTimeSubtract(range.end, now).seconds >= 0.5
-    }
-    if buffered {
-      initialBuffer = nil
-      player.playImmediately(atRate: 1)
-    }
+    guard canStartImmediately(item) else { return }
+    acceleratedStart = true
+    initialBuffer = nil
+    player.playImmediately(atRate: 1)
   }
 
-  func release() {
-    guard source != nil else { return }
+  func release(keepCurrent: Bool = false) {
+    guard let source else { return }
+    deferredPreload = nil
+    if let index = clips.firstIndex(where: { $0.url == source && !$0.hasAllBytes }) {
+      clips.remove(at: index).invalidate()
+    }
     initialBuffer = nil
+    acceleratedStart = false
     if let sign {
       os_signpost(.end, log: movieLog, name: "VideoFirstFrame", signpostID: sign, "cancelled")
       self.sign = nil
@@ -193,41 +281,51 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
     }
     status = nil
     player.pause()
-    player.replaceCurrentItem(with: nil)
-    source = nil
+    if keepCurrent, !TrialClipStream.supports(source), player.currentItem?.status == .readyToPlay {
+      previous?.player.replaceCurrentItem(with: nil)
+      previous = (source, player)
+      player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
+      player = AVPlayer()
+      player.isMuted = true
+    } else {
+      player.replaceCurrentItem(with: nil)
+    }
+    self.source = nil
+    #if canImport(UIKit)
+      for surface in surfaces.allObjects { surface.refresh() }
+    #endif
     if ready { ready = false }
     if hint != .none { hint = .none }
   }
 }
 #if canImport(UIKit)
-private final class TrialSurface: UIView {
+fileprivate final class TrialSurface: UIView {
   override class var layerClass: AnyClass { AVPlayerLayer.self }
   private var screen: AVPlayerLayer { layer as! AVPlayerLayer }
   private weak var playback: TrialPlayback?
   private weak var boundItem: AVPlayerItem?
-  private weak var observedPlayer: AVPlayer?
   private var expected: URL?
-  private var selectionObserver, itemObserver, layerObserver: NSKeyValueObservation?
+  private var card: String?
+  private var itemObserver, layerObserver: NSKeyValueObservation?
 
-  func bind(_ playback: TrialPlayback, to url: URL) {
-    guard observedPlayer !== playback.player || expected != url else { return }
+  func bind(_ playback: TrialPlayback, to url: URL, card: String?) {
+    guard self.playback !== playback || expected != url || self.card != card else { return }
     detach()
     self.playback = playback
-    observedPlayer = playback.player
+    playback.surfaces.add(self)
     expected = url
+    self.card = card
     screen.videoGravity = .resizeAspectFill
-    selectionObserver = playback.player.observe(\.currentItem, options: [.initial, .new]) {
-      [weak self] _, _ in Task { @MainActor in self?.refresh() }
-    }
+    refresh()
     layerObserver = screen.observe(\.isReadyForDisplay, options: [.initial, .new]) {
       [weak self] _, _ in Task { @MainActor in self?.refresh() }
     }
   }
 
   // Reconcile both readiness signals, in either order, against this exact card and item.
-  private func refresh() {
-    guard let playback, let expected, playback.source == expected,
-      let item = playback.player.currentItem, (item.asset as? AVURLAsset)?.url == expected else {
+  func refresh() {
+    guard let playback, let expected, playback.source == expected, playback.activeCard == card,
+      let item = playback.player.currentItem, TrialClipStream.matches(item, expected) else {
       itemObserver = nil
       boundItem = nil
       if screen.player != nil { screen.player = nil }
@@ -248,10 +346,9 @@ private final class TrialSurface: UIView {
   }
 
   func detach() {
+    playback?.surfaces.remove(self)
     playback = nil
     expected = nil
-    observedPlayer = nil
-    selectionObserver = nil
     itemObserver = nil
     layerObserver = nil
     boundItem = nil
@@ -261,13 +358,14 @@ private final class TrialSurface: UIView {
 struct PetMovie: UIViewRepresentable {
   let playback: TrialPlayback
   let url: URL
+  var card: String? = nil
   func makeUIView(context: Context) -> UIView {
     let view = TrialSurface()
-    view.bind(playback, to: url)
+    view.bind(playback, to: url, card: card)
     return view
   }
   func updateUIView(_ uiView: UIView, context: Context) {
-    (uiView as? TrialSurface)?.bind(playback, to: url)
+    (uiView as? TrialSurface)?.bind(playback, to: url, card: card)
   }
   static func dismantleUIView(_ uiView: UIView, coordinator: ()) {
     (uiView as? TrialSurface)?.detach()

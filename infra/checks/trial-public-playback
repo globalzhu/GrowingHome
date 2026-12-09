@@ -11,6 +11,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("device", help="connected iPhone UDID")
 parser.add_argument("bundle", help="installed Debug app bundle identifier")
 parser.add_argument("output", type=Path, help="new local evidence directory")
+parser.add_argument("--continuity", action="store_true", help="measure six seconds of visible frame delivery per selection without screenshots")
 args = parser.parse_args()
 args.output.mkdir(parents=True, exist_ok=False)
 run = str(uuid.uuid4()).upper()
@@ -33,15 +34,21 @@ def receive(name, required=True):
     return proc.returncode == 0
 
 
-launch("-TrialPublishedPlayback", run)
+launch("-TrialPublishedPlayback", run, *(["-TrialContinuity"] if args.continuity else []))
 try:
     start = time.monotonic()
     while not receive("complete.txt", required=False):
-        if time.monotonic() - start > 140:
+        if time.monotonic() - start > (330 if args.continuity else 200):
             raise SystemExit("No completion marker for this run. Check the connected device and public feed.")
         time.sleep(2)
     receive("samples.json")
     samples = json.loads((args.output / "samples.json").read_text())
+    if args.continuity:
+        for film in samples:
+            print(film["name"], film.get("error") or (film.get("pausesOver250ms"), film.get("longestFrameGap")))
+        if not samples or any(film.get("error") or (film.get("observedPlaybackSeconds") or 0) < 6 for film in samples):
+            raise SystemExit("Incomplete continuous playback measurement.")
+        raise SystemExit(0)
     for index, film in enumerate(samples, start=1):
         for frame in range(1, len(film["decodedTimes"]) + 1):
             for kind in ("decoded", "window"):

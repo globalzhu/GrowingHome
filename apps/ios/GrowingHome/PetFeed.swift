@@ -63,11 +63,11 @@ struct PetFeed: View {
     else { return nil }
     if timeline == nil { return TrialPlayback.bloom }
     guard let c = current, (c.format ?? "video") == "video" else { return nil }
-    if let movie = c.movie { return online || movie.isFileURL ? movie : nil }
+    if let movie = c.movie { return online || playback.source == movie || movie.isFileURL || playback.hasCompleteClip(movie) ? movie : nil }
     return TrialPlayback.bloom
   }
 
-  var body: some View {
+  private var feedScreen: some View {
     GeometryReader { safe in
       GeometryReader { _ in
         let bottom = safe.safeAreaInsets.bottom + 48
@@ -170,6 +170,10 @@ struct PetFeed: View {
           Button("返回") { live = nil }.buttonStyle(.bordered)
         }.padding().presentationBackground(PetPalette.canvas).tint(PetPalette.accent)
       }
+  }
+
+  private var monitoredFeed: some View {
+    feedScreen
       .task(id: coverPages.compactMap(\.url)) {
         posters.update(coverPages.compactMap { page in
           guard let url = page.url else { return nil }
@@ -213,10 +217,22 @@ struct PetFeed: View {
           let reconnected = !online && path.online
           online = path.online
           limited = path.expensive
-          updatePlayback()
           if reconnected { Task { await revokeRetiredSessions() } }
         }
       }
+  }
+
+  private func handleConnectivity() {
+    updatePlayback()
+    guard online, let url = video else { return }
+    let shouldPlay = !paused && !sheet && panel == nil
+    playback.retry(url, play: shouldPlay)
+  }
+
+  var body: some View {
+    monitoredFeed
+      .onChange(of: limited) { updatePlayback() }
+      .onChange(of: online) { handleConnectivity() }
       .onChange(of: video) { updatePlayback() }
       .onChange(of: playback.ready) { updatePlayback() }
       .onChange(of: current?.id) {
@@ -251,16 +267,15 @@ struct PetFeed: View {
     return channels[i...].prefix(prefetch ? 2 : 1).compactMap { $0.pages?.first }
   }
   private func updatePlayback() {
-    playback.display(video, play: !paused && !sheet && panel == nil)
-    guard tab == .home, scene == .active, !sheet, panel == nil, live == nil, adoptionPet == nil, peer == nil,
-      !pressured, !limited, online, !lowPower, video == nil || playback.ready,
-      let i = channels.firstIndex(where: { $0.id == current?.id }), i + 1 < channels.count,
-      channels[i + 1].format == "video"
-    else {
-      playback.clearPreload()
-      return
-    }
-    playback.warm(channels[i + 1].movie ?? TrialPlayback.bloom)
+    let canRetain = tab == .home && scene == .active && !sheet && panel == nil
+      && live == nil && adoptionPet == nil && peer == nil && !pressured && !lowPower
+    let allowPreload = canRetain && !limited && online
+    playback.display(video, play: !paused && !sheet && panel == nil, retainRecent: allowPreload, card: current?.id)
+    guard allowPreload else { playback.clearPreload(keepCompleted: canRetain); return }
+    guard video == nil || playback.ready,
+      let i = channels.firstIndex(where: { $0.id == current?.id }) else { return }
+    let upcoming = channels.dropFirst(i + 1).first { ($0.format ?? "video") == "video" }
+    playback.warm(upcoming.map { $0.movie ?? TrialPlayback.bloom })
   }
   private func pager(footerHeight: CGFloat) -> some View {
     GeometryReader { geo in
@@ -304,9 +319,10 @@ struct PetFeed: View {
         } else {
           art("dawn", size)
         }
-        if current?.id == c.id, let url = video {
-          PetMovie(playback: playback, url: url).id(url).allowsHitTesting(false).opacity(
-            playback.source == url && playback.ready ? 1 : 0)
+        if (c.format ?? "video") == "video" {
+          let url = c.movie ?? TrialPlayback.bloom
+          PetMovie(playback: playback, url: url, card: c.id).id(url).allowsHitTesting(false).opacity(
+            current?.id == c.id && playback.source == url && playback.ready ? 1 : 0)
         }
         Color.clear.contentShape(Rectangle()).onTapGesture(count: 2) { act("heart", c) }
           .onTapGesture {
@@ -499,7 +515,7 @@ struct PetFeed: View {
             .foregroundStyle(.white.opacity(0.8)).accessibilityIdentifier("media.status." + c.id)
             .accessibilityValue(mediaStatus(c, active: active))
           if active, let url = c.movie, !url.isFileURL {
-            if !online {
+            if !online && !playback.ready && !playback.hasCompleteClip(url) {
               Text("等待网络").font(.caption2)
             } else if playback.source == url && (playback.hint == .failed || playback.hint == .stalled) {
               Button("重试播放") { paused = false; playback.retry(url, play: !sheet) }

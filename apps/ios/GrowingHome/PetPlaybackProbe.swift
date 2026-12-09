@@ -18,10 +18,19 @@
 
     struct Sample: Codable {
       let name, title, clip: String
+      var selectionPath: String?
+      var bytesAtSelection: Int?
+      var fullyReceivedAtSelection: Bool?
+      var selectionToMovingFrameObserved: Double?
       var preloadedSeconds: Double?
       var selectionToLayerReady: Double?
       var selectionToPlayingObserved: Double?
       var reportedStalls, reportedDroppedFrames: Int?
+      var observedPlaybackSeconds: Double?
+      var pausesOver250ms: Int?
+      var longestFrameGap: Double?
+      var longestSamplingInterval: Double?
+      var loops: Int?
       var playbackTimes: [Double] = []
       var decodedTimes: [Double] = []
       var finalPlayerTime: Double?
@@ -42,7 +51,12 @@
       var results: [Sample] = []
       do {
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        for (index, pet) in films.enumerated() {
+        var sequence = films
+        if films.count >= 2 {
+          // Two immediate reverse visits exercise retained player items from both directions.
+          sequence += [films[films.count - 2], films[films.count - 1]]
+        }
+        for (index, pet) in sequence.enumerated() {
           try Task.checkCancellation()
           guard let url = pet.movie, let clip = pet.clip else { continue }
           select(pet.id)
@@ -52,7 +66,7 @@
             var active: AVPlayerItem?
             for _ in 0..<100 {
               if let item = playback.player.currentItem, playback.source == url, !playback.fallback,
-                (item.asset as? AVURLAsset)?.url == url
+                TrialClipStream.matches(item, url)
               {
                 active = item
                 break
@@ -60,54 +74,64 @@
               try await Task.sleep(for: .milliseconds(80))
             }
             guard let item = active else { throw ProbeError.itemUnavailable }
+            result.selectionPath = playback.selectionPath
+            result.bytesAtSelection = playback.bytesAtSelection
+            result.fullyReceivedAtSelection = playback.fullyReceivedAtSelection
             result.preloadedSeconds = playback.bufferedAtSelection
             let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
               kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
             ])
             item.add(output)
             defer { item.remove(output) }
-            for _ in 0..<160 {
-              try await Task.sleep(for: .milliseconds(100))
-              guard playback.player.currentItem === item, !playback.fallback else {
-                throw ProbeError.itemReplaced
-              }
-              if playback.ready { result.selectionToLayerReady = playback.layerLatency }
-              if playback.player.timeControlStatus == .playing, result.selectionToPlayingObserved == nil {
-                result.selectionToPlayingObserved = ProcessInfo.processInfo.systemUptime - start
-              }
-              guard playback.ready, playback.player.timeControlStatus == .playing else { continue }
-              let time = item.currentTime()
-              guard time.seconds.isFinite, time.seconds > 0,
-                time.seconds >= (result.playbackTimes.last.map { $0 + 1 } ?? 0),
-                output.hasNewPixelBuffer(forItemTime: time)
-              else { continue }
-              var pts = CMTime.invalid
-              guard let pixel = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: &pts),
-                pts.seconds.isFinite
-              else { continue }
-              let image = CIImage(cvPixelBuffer: pixel)
-              guard let cg = ctx.createCGImage(image, from: image.extent),
-                let data = UIImage(cgImage: cg).pngData()
-              else { throw ProbeError.imageUnavailable }
-              let stem = "film-\(index + 1)-\(result.playbackTimes.count + 1)"
-              try data.write(
-                to: dir.appendingPathComponent(stem + "-decoded.png"), options: .atomic)
-              if let scene = UIApplication.shared.connectedScenes.compactMap({
-                $0 as? UIWindowScene
-              })
-              .first(where: { $0.activationState == .foregroundActive }),
-                let window = scene.keyWindow
-              {
-                let renderer = UIGraphicsImageRenderer(bounds: window.bounds)
-                let ui = renderer.image { _ in
-                  window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            if ProcessInfo.processInfo.arguments.contains("-TrialContinuity") {
+              try await measureContinuity(playback, item, output, start, &result)
+            } else {
+              for _ in 0..<160 {
+                try await Task.sleep(for: .milliseconds(100))
+                guard playback.player.currentItem === item, !playback.fallback else {
+                  throw ProbeError.itemReplaced
                 }
-                try ui.pngData()?.write(
-                  to: dir.appendingPathComponent(stem + "-window.png"), options: .atomic)
+                if playback.ready { result.selectionToLayerReady = playback.layerLatency }
+                if playback.player.timeControlStatus == .playing, result.selectionToPlayingObserved == nil {
+                  result.selectionToPlayingObserved = ProcessInfo.processInfo.systemUptime - start
+                }
+                guard playback.ready, playback.player.timeControlStatus == .playing else { continue }
+                let time = item.currentTime()
+                guard time.seconds.isFinite, time.seconds > 0,
+                  result.playbackTimes.last.map({ abs(time.seconds - $0) >= min(1, item.duration.seconds / 3) }) ?? true,
+                  output.hasNewPixelBuffer(forItemTime: time)
+                else { continue }
+                var pts = CMTime.invalid
+                guard let pixel = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: &pts),
+                  pts.seconds.isFinite
+                else { continue }
+                if result.selectionToMovingFrameObserved == nil {
+                  result.selectionToMovingFrameObserved = ProcessInfo.processInfo.systemUptime - start
+                }
+                let image = CIImage(cvPixelBuffer: pixel)
+                guard let cg = ctx.createCGImage(image, from: image.extent),
+                  let data = UIImage(cgImage: cg).pngData()
+                else { throw ProbeError.imageUnavailable }
+                let stem = "film-\(index + 1)-\(result.playbackTimes.count + 1)"
+                try data.write(
+                  to: dir.appendingPathComponent(stem + "-decoded.png"), options: .atomic)
+                if let scene = UIApplication.shared.connectedScenes.compactMap({
+                  $0 as? UIWindowScene
+                })
+                .first(where: { $0.activationState == .foregroundActive }),
+                  let window = scene.keyWindow
+                {
+                  let renderer = UIGraphicsImageRenderer(bounds: window.bounds)
+                  let ui = renderer.image { _ in
+                    window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+                  }
+                  try ui.pngData()?.write(
+                    to: dir.appendingPathComponent(stem + "-window.png"), options: .atomic)
+                }
+                result.playbackTimes.append(time.seconds)
+                result.decodedTimes.append(pts.seconds)
+                if result.playbackTimes.count == 2 { break }
               }
-              result.playbackTimes.append(time.seconds)
-              result.decodedTimes.append(pts.seconds)
-              if result.playbackTimes.count == 2 { break }
             }
             let endTime = item.currentTime().seconds
             if endTime.isFinite { result.finalPlayerTime = endTime }
@@ -118,7 +142,7 @@
                 result.reportedDroppedFrames = event.numberOfDroppedVideoFrames
               }
             }
-            if result.playbackTimes.count != 2 { throw ProbeError.timedOut }
+            if result.observedPlaybackSeconds == nil && result.playbackTimes.count != 2 { throw ProbeError.timedOut }
           } catch is CancellationError { return } catch { result.error = String(describing: error) }
           results.append(result)
           try JSONEncoder().encode(results).write(
@@ -128,6 +152,55 @@
         try Data("complete".utf8).write(
           to: dir.appendingPathComponent("complete.txt"), options: .atomic)
       } catch { return }
+    }
+
+    // Observe decoded frames without rendering PNGs or reading back the window on the UI thread.
+    private static func measureContinuity(_ playback: TrialPlayback, _ item: AVPlayerItem,
+      _ output: AVPlayerItemVideoOutput, _ selected: Double, _ sample: inout Sample) async throws {
+      let clock = ProcessInfo.processInfo
+      var first: Double?, last: Double?, previousPTS: Double?
+      var pauses = 0, loops = 0, longest = 0.0, maxInterval = 0.0
+      var tick = clock.systemUptime
+      while clock.systemUptime - selected < 30 {
+        try await Task.sleep(for: .milliseconds(35))
+        let now = clock.systemUptime
+        maxInterval = max(maxInterval, now - tick)
+        tick = now
+        guard playback.player.currentItem === item else { throw ProbeError.itemReplaced }
+        if playback.ready { sample.selectionToLayerReady = playback.layerLatency }
+        if playback.player.timeControlStatus == .playing && sample.selectionToPlayingObserved == nil {
+          sample.selectionToPlayingObserved = now - selected
+        }
+        let time = item.currentTime()
+        if playback.ready, time.seconds > 0, output.hasNewPixelBuffer(forItemTime: time) {
+          var pts = CMTime.invalid
+          if output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: &pts) != nil,
+            pts.seconds.isFinite, pts.seconds != previousPTS {
+            if let last {
+              let gap = now - last
+              longest = max(longest, gap)
+              if gap > 0.25 { pauses += 1 }
+            }
+            if let previousPTS, pts.seconds < previousPTS { loops += 1 }
+            if first == nil {
+              first = now
+              sample.selectionToMovingFrameObserved = now - selected
+            }
+            previousPTS = pts.seconds
+            last = now
+          }
+        }
+        if let first, let last, now - first >= 6 {
+          let tail = now - last
+          sample.observedPlaybackSeconds = now - first
+          sample.pausesOver250ms = pauses + (tail > 0.25 ? 1 : 0)
+          sample.longestFrameGap = max(longest, tail)
+          sample.longestSamplingInterval = maxInterval
+          sample.loops = loops
+          return
+        }
+      }
+      throw ProbeError.timedOut
     }
 
     private enum ProbeError: Error {
