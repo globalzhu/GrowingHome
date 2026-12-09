@@ -5,10 +5,15 @@
 
   /// One read-only run on the public timeline. Exported names do not depend on server input.
   @MainActor enum PetPlaybackProbe {
-    static var enabled: Bool {
-      ProcessInfo.processInfo.arguments.contains("-TrialPublishedPlayback")
-        && PetService.fixturePrefix.isEmpty
-    }
+    private static let runID: UUID? = {
+      let args = ProcessInfo.processInfo.arguments
+      guard PetService.fixturePrefix.isEmpty,
+        let i = args.firstIndex(of: "-TrialPublishedPlayback"), i + 1 < args.count
+      else { return nil }
+      return UUID(uuidString: args[i + 1])
+    }()
+
+    static var enabled: Bool { runID != nil }
 
     struct Sample: Codable {
       let name, title, clip: String
@@ -23,11 +28,12 @@
     static func run(
       groups: [PetChannel], playback: TrialPlayback, select: (String) -> Void
     ) async {
-      guard enabled, !groups.isEmpty else { return }
+      guard let runID, !groups.isEmpty else { return }
       let films = groups.filter { $0.format == "video" && $0.clip?.hasPrefix("asset-") == true }
       let fm = FileManager.default
       let dir = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("TrialPublishedPlayback", isDirectory: true)
+        .appendingPathComponent(runID.uuidString, isDirectory: true)
       let ctx = CIContext()
       var results: [Sample] = []
       do {

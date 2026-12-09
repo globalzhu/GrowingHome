@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""Export a fresh, anonymous playback run from the signed Debug app on the connected iPhone."""
+import argparse
+import json
+import subprocess
+import time
+import uuid
+from pathlib import Path
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("device", help="connected iPhone UDID")
+parser.add_argument("bundle", help="installed Debug app bundle identifier")
+parser.add_argument("output", type=Path, help="new local evidence directory")
+args = parser.parse_args()
+args.output.mkdir(parents=True, exist_ok=False)
+run = str(uuid.uuid4()).upper()
+remote = "Documents/TrialPublishedPlayback/" + run
+device = ["xcrun", "devicectl", "device"]
+
+
+def launch(*arguments):
+    subprocess.run(device + ["process", "launch", "--device", args.device, "--timeout", "20",
+                             "--terminate-existing", args.bundle, "--", *arguments], check=True)
+
+
+def receive(name, required=True):
+    proc = subprocess.run(device + ["copy", "from", "--device", args.device, "--timeout", "15",
+                                    "--domain-type", "appDataContainer", "--domain-identifier", args.bundle,
+                                    "--source", remote + "/" + name, "--destination", str(args.output / name)],
+                          capture_output=True, text=True)
+    if required:
+        proc.check_returncode()
+    return proc.returncode == 0
+
+
+launch("-TrialPublishedPlayback", run)
+try:
+    start = time.monotonic()
+    while not receive("complete.txt", required=False):
+        if time.monotonic() - start > 140:
+            raise SystemExit("No completion marker for this run. Check the connected device and public feed.")
+        time.sleep(2)
+    receive("samples.json")
+    samples = json.loads((args.output / "samples.json").read_text())
+    for index, film in enumerate(samples, start=1):
+        for frame in range(1, len(film["decodedTimes"]) + 1):
+            for kind in ("decoded", "window"):
+                receive(f"film-{index}-{frame}-{kind}.png")
+        print(film["name"], film.get("error") or film["playbackTimes"])
+    if not samples or any(film.get("error") or len(film["decodedTimes"]) != 2 for film in samples):
+        raise SystemExit("Incomplete playback. Inspect samples.json.")
+finally:
+    launch()

@@ -17,7 +17,10 @@ extension Acceptance {
       XCTAssertEqual(point[1], y, accuracy: tolerance, key + " y")
     }
     landmark("menu", app.buttons["菜单"].firstMatch, 0.06, 0.077)
-    landmark("search", app.buttons["搜索爱宠"].firstMatch, 0.93, 0.077)
+    let searchButton = app.buttons["搜索爱宠"].firstMatch
+    landmark("search", searchButton, 0.93, 0.077)
+    XCTAssertGreaterThanOrEqual(searchButton.frame.width, 40)
+    XCTAssertGreaterThanOrEqual(searchButton.frame.height, 44)
     landmark("avatar", app.buttons["pet.adoption.razor"], 0.92, 0.425)
     landmark("heart", app.buttons["点赞"], 0.92, 0.518)
     landmark("message", app.buttons["沟通"], 0.92, 0.603)

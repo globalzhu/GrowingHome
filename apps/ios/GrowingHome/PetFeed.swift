@@ -66,7 +66,7 @@ struct PetFeed: View {
           if tab == .home {
             ZStack(alignment: .top) {
               pager
-              header.padding(.top, max(30, safe.safeAreaInsets.top - 2))
+              header.padding(.top, max(30, safe.safeAreaInsets.top - 2)).zIndex(1)
             }.frame(height: canvas.size.height - bottom)
           } else {
             secondary.padding(.top, safe.safeAreaInsets.top)
@@ -295,7 +295,7 @@ struct PetFeed: View {
           if let back = returnTab { tab = back }
           returnTab = nil
         } label: {
-          Image(systemName: "chevron.left").frame(width: 38, height: 44)
+          Image(systemName: "chevron.left").frame(width: 38, height: 44).contentShape(Rectangle())
         }.accessibilityLabel("返回")
       } else {
         Menu {
@@ -303,7 +303,7 @@ struct PetFeed: View {
           Button("我的关注") { if signedIn { selectMine(true) } else { account() } }
           Button("查看消息") { navigate(.messages) }
         } label: {
-          Image(systemName: "line.3.horizontal").frame(width: 38, height: 44)
+          Image(systemName: "line.3.horizontal").frame(width: 38, height: 44).contentShape(Rectangle())
         }
         .accessibilityLabel("菜单")
       }
@@ -330,9 +330,9 @@ struct PetFeed: View {
         showDirectory(.search)
       } label: {
         Image(systemName: "magnifyingglass").font(.title3.weight(.regular)).frame(
-          width: 40, height: 44)
+          width: 40, height: 44).contentShape(Rectangle())
       }
-      .accessibilityLabel("搜索爱宠")
+      .accessibilityLabel("搜索爱宠").accessibilityIdentifier("feed.search")
     }.font(.system(size: 16, weight: .medium)).foregroundStyle(.white).buttonStyle(.plain)
       .shadow(color: .black.opacity(0.62), radius: 3, y: 1)
       .padding(.horizontal, 6)
@@ -389,7 +389,7 @@ struct PetFeed: View {
           .frame(width: 32, height: 23).overlay(
             RoundedRectangle(cornerRadius: 6).stroke(.white, lineWidth: 2)
           )
-          .frame(maxWidth: .infinity, minHeight: 46)
+          .frame(maxWidth: .infinity, minHeight: 46).contentShape(Rectangle())
       }.accessibilityLabel("添加关注的爱宠").accessibilityIdentifier("nav.add")
       tabButton(.messages)
       tabButton(.profile)
@@ -410,7 +410,7 @@ struct PetFeed: View {
               .foregroundStyle(.white).padding(.horizontal, 4).background(.pink, in: Capsule())
               .offset(x: 13, y: -6)
           }
-        }.frame(maxWidth: .infinity, minHeight: 46)
+        }.frame(maxWidth: .infinity, minHeight: 46).contentShape(Rectangle())
     }.accessibilityLabel(item.rawValue).accessibilityIdentifier("nav." + String(describing: item))
   }
   private func directory(_ mode: Panel) -> some View {
