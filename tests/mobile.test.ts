@@ -329,6 +329,37 @@ test("Mobile trial invitations, publishing, account isolation, reversible marks 
       if (kind === "save")
         assert.equal((await call(path + "feed", 200)).json.groups[0].saves, 0);
     }
+    const [draft] = (await call(adminBase, 200, undefined, staff)).json.videos;
+    const saveVideo = (published: boolean, revision: number) => {
+      const { id, ...fields } = draft;
+      return call(
+        "/admin/v1/trial-videos/" + id,
+        200,
+        { ...fields, petId: pet.id, published, revision },
+        staff,
+      );
+    };
+    await saveVideo(true, draft.revision);
+    for (const [kind, flag] of [
+      ["heart", "loved"],
+      ["save", "saved"],
+    ]) {
+      const added = await interact(kind, draft.id);
+      assert.equal(
+        added.groups.find((g: any) => g.id === draft.id)[flag],
+        true,
+      );
+      assert.equal(added.groups.find((g: any) => g.id === pet.id)[flag], false);
+      await interact("un" + kind, draft.id);
+    }
+    const followed = await interact("follow", draft.id);
+    assert.equal(
+      followed.groups.find((g: any) => g.id === pet.id).following,
+      true,
+    );
+    await interact("unfollow", draft.id);
+    await saveVideo(false, draft.revision + 1);
+    await interact("save", draft.id, 404);
     assert.equal((await call(path + "feed", 200)).json.messages.length, 0);
     now += 601000;
     const newAccount = async (username: string) =>
