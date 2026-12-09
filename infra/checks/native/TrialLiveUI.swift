@@ -1,5 +1,32 @@
 // Appended to the shared Acceptance test source by infra/checks/trial-live-ui.
 extension Acceptance {
+  func testLogoutWhileRevocationIsDelayed() throws {
+    try fixtureHome()
+    app.terminate()
+    app.launchEnvironment["GH_TRIAL_DELAY"] = "logout"
+    app.launch()
+    try fixtureLogin("NEUTRAL")
+    press("我")
+    press("退出登录")
+    XCTAssertTrue(app.buttons["登录 / 注册"].waitForExistence(timeout: 3))
+    app.terminate()
+    app.launchEnvironment.removeValue(forKey: "GH_TRIAL_DELAY")
+    app.launch()
+    XCTAssertTrue(app.buttons["登录 / 注册"].waitForExistence(timeout: 5))
+    press("消息")
+    XCTAssertTrue(app.buttons["account.submit"].waitForExistence(timeout: 5))
+  }
+
+  func testDeliberateVerticalDragPagesOnce() throws {
+    try fixtureHome()
+    let lower = app.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.68))
+    let upper = app.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.24))
+    lower.press(forDuration: 0.08, thenDragTo: upper)
+    XCTAssertTrue(app.buttons["pet.adoption.painted-1"].waitForExistence(timeout: 4))
+    upper.press(forDuration: 0.08, thenDragTo: lower)
+    XCTAssertTrue(app.buttons["pet.adoption.razor"].waitForExistence(timeout: 4))
+  }
+
   func testLiveDemoReceiptAndQuota() throws {
     try fixtureHome()
     try fixtureLogin("OWNER")
@@ -81,10 +108,12 @@ extension Acceptance {
         Thread.sleep(forTimeInterval: 0.25)
         continue
       }
-      let up = current < target
-      let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: up ? 0.68 : 0.24))
-      let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: up ? 0.24 : 0.68))
-      start.press(forDuration: 0.08, thenDragTo: end)
+      let feed = app.scrollViews.firstMatch
+      if current < target {
+        feed.swipeUp()
+      } else {
+        feed.swipeDown()
+      }
       let changed = XCTNSPredicateExpectation(
         predicate: NSPredicate(format: "exists == false"),
         object: app.buttons["pet.adoption." + ids[current]])

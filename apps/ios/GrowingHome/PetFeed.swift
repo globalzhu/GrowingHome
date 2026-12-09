@@ -47,7 +47,7 @@ struct PetFeed: View {
   @State private var returnTab: Tab?
   @State private var requestIDs: [String: String] = [:]
   private let api = PetService.shared
-  private var signedIn: Bool { timeline?.signedIn == true }
+  private var signedIn: Bool { token != nil && timeline?.signedIn == true }
   private var channels: [PetChannel] { mine ? timeline?.favorites ?? [] : timeline?.groups ?? [] }
   private var current: PetChannel? { channels.first { $0.id == selected } ?? channels.first }
   private var video: URL? {
@@ -179,6 +179,7 @@ struct PetFeed: View {
           }
           updatePlayback()
           await load()
+          if !Task.isCancelled { await revokeRetiredSessions() }
         } else {
           playback.release()
           playback.clearPreload()
@@ -186,9 +187,11 @@ struct PetFeed: View {
       }
       .task {
         for await path in Connectivity.updates() {
+          let reconnected = !online && path.online
           online = path.online
           limited = path.expensive
           updatePlayback()
+          if reconnected { Task { await revokeRetiredSessions() } }
         }
       }
       .onChange(of: video) { updatePlayback() }
@@ -292,7 +295,7 @@ struct PetFeed: View {
               }.frame(width: geo.size.width, height: geo.size.height).clipped().id(c.id)
             }
           }.scrollTargetLayout()
-        }.scrollPosition(id: $selected, anchor: .top).scrollTargetBehavior(.paging)
+        }.scrollPosition(id: $selected, anchor: .top).scrollTargetBehavior(PetPaging())
           .scrollIndicators(.hidden)
           .refreshable { await load() }
           .onChange(of: restoreScroll) {
@@ -489,7 +492,7 @@ struct PetFeed: View {
     }.font(.system(size: 14)).shadow(color: .black.opacity(0.85), radius: 2, y: 1)
   }
   private func controls(_ c: PetChannel, size: CGSize) -> some View {
-    let x = size.width * 0.92
+    let x: CGFloat = 27
     let h = size.height / 0.896
     let following = visibleMark("follow", c, confirmed: c.following)
     let loved = visibleMark("heart", c, confirmed: c.loved)
@@ -583,8 +586,9 @@ struct PetFeed: View {
         }.frame(width: 50, height: 44)
       }.accessibilityLabel(c.format == "live" ? "进入直播间 · 未开播" : "直播间")
         .position(x: x, y: h * 0.857)
-    }.buttonStyle(.plain).foregroundStyle(.white).shadow(
+    }.frame(width: 2 * x, height: size.height).buttonStyle(.plain).foregroundStyle(.white).shadow(
       color: .black.opacity(0.42), radius: 2, y: 1)
+      .position(x: size.width * 0.92, y: size.height / 2)
   }
   private func railLabel(_ icon: String, _ caption: String, color: Color = .white) -> some View {
     VStack(spacing: 2) {
@@ -670,7 +674,10 @@ struct PetFeed: View {
             }
           }
           if tab == .profile {
-            Button("退出登录", role: .destructive) { Task { await logout() } }.disabled(busy)
+            Button(role: .destructive) { Task { await logout() } } label: {
+              Text("退出登录").frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
           }
         }
       }.padding(22).frame(maxWidth: .infinity, alignment: .leading)
@@ -698,12 +705,17 @@ struct PetFeed: View {
   }
   private func load() async {
     guard !busy else { return }
+    let requestedToken = token
     busy = true
-    defer { busy = false }
+    defer { if token == requestedToken { busy = false } }
     do {
-      apply(try await api.timeline(token: token))
+      let data = try await api.timeline(token: requestedToken)
+      guard token == requestedToken else { return }
+      apply(data)
       errorText = nil
-    } catch { handle(error) }
+    } catch {
+      if token == requestedToken { handle(error) }
+    }
   }
   private func handle(_ error: Error) {
     if Task.isCancelled { return }
@@ -713,10 +725,7 @@ struct PetFeed: View {
     }
     if code == "SIGN_IN" {
       try? PetSession.save(nil)
-      token = nil
-      timeline = nil
-      marks = []
-      mine = false
+      discardMemberState()
       sheet = true
     }
     errorText =
@@ -747,28 +756,38 @@ struct PetFeed: View {
     }
   }
   private func logout() async {
-    guard let token, !busy else { return }
-    busy = true
-    do {
-      try await api.logout(token: token)
-      try PetSession.save(nil)
-      self.token = nil
-      peer = nil
-      adoptionPet = nil
-      live = nil
-      timeline = nil
-      marks = []
-      mine = false
-      returnTab = nil
-      tab = .home
-      requestIDs = [:]
-      notice = nil
-      busy = false
-      await load()
-    } catch {
-      busy = false
-      handle(error)
-    }
+    guard let token else { return }
+    do { try PetSession.retire(token) } catch { handle(error); return }
+    discardMemberState()
+    Task { await revokeRetiredSessions() }
+    await load()
+  }
+  private func revokeRetiredSessions() async {
+    #if DEBUG
+      guard !PetPlaybackProbe.enabled else { return }
+    #endif
+    await PetSession.revokeRetired(using: api)
+  }
+  private func discardMemberState() {
+    token = nil
+    timeline = nil
+    peer = nil
+    adoptionPet = nil
+    live = nil
+    panel = nil
+    sheet = false
+    mine = false
+    activeMark = nil
+    marks = []
+    pending = nil
+    returnTab = nil
+    returnPet = nil
+    filter = "收藏"
+    tab = .home
+    requestIDs = [:]
+    notice = nil
+    errorText = nil
+    busy = false
   }
   // Pending changes are local to this pet and disappear on acknowledgement or failure.
   private func visibleMark(_ kind: String, _ c: PetChannel, confirmed: Bool) -> Bool {
@@ -811,28 +830,51 @@ struct PetFeed: View {
     busy = true
     Task {
       defer {
-        activeMark = nil
-        busy = false
-        sendNextMark()
+        if self.token == token {
+          activeMark = nil
+          busy = false
+          sendNextMark()
+        }
       }
       do {
-        apply(try await api.interact(kind, group: group, token: token, request: requestIDs[key]))
+        let data = try await api.interact(kind, group: group, token: token, request: requestIDs[key])
+        guard self.token == token else { return }
+        apply(data)
         requestIDs[key] = nil
         errorText = nil
         if demo { notice = "演示回执已送达消息页" }
-      } catch { handle(error) }
+      } catch {
+        if self.token == token { handle(error) }
+      }
     }
   }
   private func read(_ message: TrialMessage) async {
     guard let token, !busy, !message.seen else { return }
     busy = true
-    defer { busy = false }
+    defer { if self.token == token { busy = false } }
     do {
-      apply(try await api.read(message.id, token: token))
+      let data = try await api.read(message.id, token: token)
+      guard self.token == token else { return }
+      apply(data)
       errorText = nil
-    } catch { handle(error) }
+    } catch {
+      if self.token == token { handle(error) }
+    }
   }
 }
+private struct PetPaging: ScrollTargetBehavior {
+  func updateTarget(_ target: inout ScrollTarget, context: TargetContext) {
+    let height = context.containerSize.height
+    guard height > 0 else { return }
+    let start = context.originalTarget.rect.minY
+    let distance = target.rect.minY - start
+    PagingScrollTargetBehavior().updateTarget(&target, context: context)
+    guard abs(target.rect.minY - start) < height / 2, abs(distance) >= height / 3 else { return }
+    let end = max(0, context.contentSize.height - height)
+    target.rect.origin.y = min(end, max(0, start + (distance > 0 ? height : -height)))
+  }
+}
+
 private struct TrialAlbum: View {
   let channel: PetChannel
   @State private var index = 0

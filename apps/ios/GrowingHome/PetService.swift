@@ -5,7 +5,7 @@ struct TrialPage: Codable {
   let image, text: String
   var url: URL? {
     guard image.wholeMatch(of: #/asset-[a-f0-9]{64}\.jpg/#) != nil else { return nil }
-    return URL(string: PetService.origin + PetService.fixturePrefix + "/app/v1/assets/" + image)
+    return URL(string: PetService.apiBase + "/app/v1/assets/" + image)
   }
 }
 struct TrialMessage: Codable, Identifiable {
@@ -44,7 +44,7 @@ struct PetChannel: Codable, Identifiable {
   var movie: URL? {
     guard let clip, clip.wholeMatch(of: #/[A-Za-z0-9_-]{1,80}\.mp4/#) != nil else { return nil }
     if clip.wholeMatch(of: #/asset-[a-f0-9]{64}\.mp4/#) != nil {
-      return URL(string: PetService.origin + PetService.fixturePrefix + "/app/v1/assets/" + clip)
+      return URL(string: PetService.apiBase + "/app/v1/assets/" + clip)
     }
     return URL(string: PetService.origin + "/app-clips/" + clip)
   }
@@ -62,6 +62,15 @@ struct PetTimeline: Codable {
 
 final class PetService: NSObject, URLSessionTaskDelegate {
   static let origin = "https://petgrowing.com"
+  static var apiBase: String {
+    #if DEBUG && targetEnvironment(simulator)
+      if !fixturePrefix.isEmpty, let value = ProcessInfo.processInfo.environment["GH_TRIAL_LOCAL_PORT"],
+        let port = UInt16(value), port >= 1024 {
+        return "http://127.0.0.1:\(port)" + fixturePrefix
+      }
+    #endif
+    return origin + fixturePrefix
+  }
   // A signed Debug UI test may select an isolated same-origin fixture. Production always uses /app/v1.
   static var fixturePrefix: String {
     #if DEBUG
@@ -101,8 +110,12 @@ final class PetService: NSObject, URLSessionTaskDelegate {
     async throws -> Data
   {
     var request = URLRequest(
-      url: URL(string: Self.origin + Self.fixturePrefix + "/app/v1/" + path)!)
+      url: URL(string: Self.apiBase + "/app/v1/" + path)!)
     #if DEBUG
+      if !Self.fixturePrefix.isEmpty, path == "logout",
+        ProcessInfo.processInfo.environment["GH_TRIAL_DELAY"] == "logout" {
+        try await Task.sleep(for: .seconds(12))
+      }
       if !Self.fixturePrefix.isEmpty,
         ProcessInfo.processInfo.environment["GH_TRIAL_DELAY"] == "timeout"
       {
@@ -197,6 +210,53 @@ enum PetSession {
     q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
     guard SecItemAdd(q as CFDictionary, nil) == errSecSuccess else {
       throw PetService.Issue.api("KEYCHAIN")
+    }
+  }
+
+  // Move the active item atomically. A terminated or offline app can resume revocation
+  // without ever loading this bearer as an active session again.
+  private static var retiredService: String { "com.petgrowing.ios.revocations" + PetService.fixturePrefix }
+  static func retire(_ token: String) throws {
+    let changes = [
+      kSecAttrService as String: retiredService,
+      kSecAttrAccount as String: UUID().uuidString,
+    ]
+    var status = SecItemUpdate(key as CFDictionary, changes as CFDictionary)
+    if status == errSecItemNotFound {
+      var item: [String: Any] = changes
+      item[kSecClass as String] = kSecClassGenericPassword
+      item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+      item[kSecValueData as String] = Data(token.utf8)
+      status = SecItemAdd(item as CFDictionary, nil)
+    }
+    guard status == errSecSuccess else {
+      throw PetService.Issue.api("KEYCHAIN")
+    }
+  }
+
+  @MainActor static func revokeRetired(using api: PetService) async {
+    let query: [String: Any] = [
+      kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: retiredService,
+      kSecReturnAttributes as String: true, kSecReturnData as String: true,
+      kSecMatchLimit as String: kSecMatchLimitAll,
+    ]
+    var result: CFTypeRef?
+    guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+      let items = result as? [[String: Any]] else { return }
+    for item in items {
+      guard let data = item[kSecValueData as String] as? Data,
+        let token = String(data: data, encoding: .utf8),
+        let id = item[kSecAttrAccount as String] as? String else { continue }
+      do {
+        try await api.logout(token: token)
+      } catch PetService.Issue.api("SIGN_IN") {
+        // The server already revoked this bearer, or it expired.
+      } catch { continue }
+      let completed: [String: Any] = [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: retiredService, kSecAttrAccount as String: id,
+      ]
+      SecItemDelete(completed as CFDictionary)
     }
   }
   static func removeOldCookie() {

@@ -38,13 +38,15 @@ const app = await server(
 await app.listen(0, "127.0.0.1");
 const base = await app.getUrl();
 const bridge = createServer((req, res) => {
-  if (!req.url?.startsWith("/app/v1/")) {
+  const prefix = "/trial-check/" + fixture;
+  const path = req.url?.startsWith(prefix + "/") ? req.url.slice(prefix.length) : req.url;
+  if (!path?.startsWith("/app/v1/")) {
     res.writeHead(404).end();
     return;
   }
   const forward = () => {
     const stream = request(
-      base + req.url,
+      base + path,
       {
         method: req.method,
         headers: { ...req.headers, host: "petgrowing.com" },
