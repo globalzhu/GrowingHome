@@ -14,7 +14,7 @@ struct PetFeed: View {
   @State private var panel: Panel?
   @State private var query = ""
   @State private var expandedID: String?
-  @State private var poster: (URL, UIImage)?
+  @State private var posters = TrialPosterShelf<UIImage>()
   @Environment(\.scenePhase) private var scene
   @StateObject private var playback = TrialPlayback()
   @State private var timeline: PetTimeline?
@@ -39,6 +39,7 @@ struct PetFeed: View {
   @State private var errorText: String?
   @State private var notice: String?
   @State private var filter = "收藏"
+  @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
   @State private var limited = true
   @State private var online = true
   @State private var pressured = false
@@ -146,13 +147,16 @@ struct PetFeed: View {
           Button("返回") { live = nil }.buttonStyle(.bordered)
         }.padding()
       }
-      .task(id: current?.pages?.first?.url) {
-        poster = nil
-        guard let page = current?.pages?.first, let url = page.url,
-          let data = try? await api.poster(page), !Task.isCancelled
-        else { return }
-        let image = await Task.detached(priority: .utility) { TrialPoster.decode(data) }.value
-        if !Task.isCancelled, let image { poster = (url, image) }
+      .task(id: coverPages.compactMap(\.url)) {
+        posters.update(coverPages.compactMap { page in
+          guard let url = page.url else { return nil }
+          return .init(url: url) { [api] in
+            guard let data = try? await api.poster(page), !Task.isCancelled else { return nil }
+            let image = await Task.detached(priority: .utility) { TrialPoster.decode(data) }.value
+            guard let image, let cg = image.cgImage else { return nil }
+            return (image, cg.bytesPerRow * cg.height)
+          }
+        })
       }
       #if DEBUG
         .task(id: timeline?.groups.map(\.id)) {
@@ -195,21 +199,33 @@ struct PetFeed: View {
       .onChange(of: sheet) { updatePlayback() }
       .onChange(of: paused) { updatePlayback() }
       .onChange(of: busy) { if !busy { sendNextMark() } }
+      .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
+        lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        updatePlayback()
+      }
       .onReceive(
         NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)
       ) { _ in
         pressured = true
+        posters.trim(keeping: current?.pages?.first?.url)
         playback.clearPreload()
       }
       .onDisappear {
+        posters.update([])
         playback.release()
         playback.clearPreload()
       }
   }
+  private var coverPages: [TrialPage] {
+    guard tab == .home, scene == .active, online, !sheet, panel == nil, live == nil,
+      let i = channels.firstIndex(where: { $0.id == current?.id }) else { return [] }
+    let prefetch = !limited && !pressured && !lowPower
+    return channels[i...].prefix(prefetch ? 2 : 1).compactMap { $0.pages?.first }
+  }
   private func updatePlayback() {
     playback.display(video, play: !paused && !sheet)
     guard tab == .home, scene == .active, !sheet, !pressured, !limited, online,
-      !ProcessInfo.processInfo.isLowPowerModeEnabled,
+      !lowPower,
       let i = channels.firstIndex(where: { $0.id == current?.id }), i + 1 < channels.count,
       channels[i + 1].format == "video"
     else {
@@ -246,11 +262,9 @@ struct PetFeed: View {
                   TrialAlbum(channel: c)
                 } else {
                   if c.pages?.first?.url != nil {
-                    Color(white: 0.08)
-                    if let poster, poster.0 == c.pages?.first?.url {
-                      Image(uiImage: poster.1).resizable().scaledToFill()
-                        .frame(width: geo.size.width, height: geo.size.height).clipped()
-                    }
+                    TrialPosterPhoto(shelf: posters, url: c.pages?.first?.url) {
+                      Color(white: 0.08)
+                    }.frame(width: geo.size.width, height: geo.size.height).clipped()
                   } else {
                     art("dawn", geo.size)
                   }
@@ -300,6 +314,7 @@ struct PetFeed: View {
       } else {
         Menu {
           Button("全部爱宠") { showDirectory(.search) }
+          Button("关注爱宠") { showDirectory(.library) }
           Button("我的关注") { if signedIn { selectMine(true) } else { account() } }
           Button("查看消息") { navigate(.messages) }
         } label: {
@@ -380,19 +395,7 @@ struct PetFeed: View {
   }
   private var footer: some View {
     HStack(spacing: 0) {
-      tabButton(.home)
-      tabButton(.friends)
-      Button {
-        showDirectory(.library)
-      } label: {
-        Image(systemName: "plus").font(.system(size: 18, weight: .bold))
-          .frame(width: 32, height: 23).overlay(
-            RoundedRectangle(cornerRadius: 6).stroke(.white, lineWidth: 2)
-          )
-          .frame(maxWidth: .infinity, minHeight: 46).contentShape(Rectangle())
-      }.accessibilityLabel("添加关注的爱宠").accessibilityIdentifier("nav.add")
-      tabButton(.messages)
-      tabButton(.profile)
+      ForEach(Tab.allCases, id: \.rawValue) { item in tabButton(item) }
     }.buttonStyle(.plain)
   }
   private func tabButton(_ item: Tab) -> some View {
@@ -498,15 +501,11 @@ struct PetFeed: View {
         if signedIn { adoptionPet = c } else { account() }
       } label: {
         ZStack(alignment: .top) {
-          Group {
-            if let poster, poster.0 == c.pages?.first?.url {
-              Image(uiImage: poster.1).resizable().scaledToFill()
-            } else {
-              ZStack {
-                Color(red: 0.21, green: 0.41, blue: 0.42)
-                Image(systemName: c.species == "孔雀鱼" ? "fish.fill" : "tortoise.fill")
-                  .font(.system(size: 24))
-              }
+          TrialPosterPhoto(shelf: posters, url: c.pages?.first?.url) {
+            ZStack {
+              Color(red: 0.21, green: 0.41, blue: 0.42)
+              Image(systemName: c.species == "孔雀鱼" ? "fish.fill" : "tortoise.fill")
+                .font(.system(size: 24))
             }
           }.frame(width: 46, height: 46).clipShape(Circle())
             .overlay(Circle().stroke(.white, lineWidth: 1.5))
