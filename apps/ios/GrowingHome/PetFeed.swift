@@ -436,7 +436,8 @@ struct PetFeed: View {
                 Text(c.displayName).bold()
                 Text(c.species + " · " + (c.adoption ?? "暂不开放")).font(.caption).foregroundStyle(
                   .secondary)
-              }.frame(maxWidth: .infinity, alignment: .leading)
+              }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
             }.buttonStyle(.plain)
             if mode == .library {
               Button(c.following ? "已关注" : "关注") { act(c.following ? "unfollow" : "follow", c) }

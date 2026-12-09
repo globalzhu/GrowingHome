@@ -22,6 +22,8 @@
       var reportedStalls, reportedDroppedFrames: Int?
       var playbackTimes: [Double] = []
       var decodedTimes: [Double] = []
+      var finalPlayerTime: Double?
+      var waitingReason: String?
       var error: String?
     }
 
@@ -66,11 +68,11 @@
               guard playback.player.currentItem === item, !playback.fallback else {
                 throw ProbeError.itemReplaced
               }
-              guard playback.ready, playback.player.timeControlStatus == .playing else { continue }
-              if result.selectionToPlayingObserved == nil {
-                result.selectionToLayerReady = playback.layerLatency
+              if playback.ready { result.selectionToLayerReady = playback.layerLatency }
+              if playback.player.timeControlStatus == .playing, result.selectionToPlayingObserved == nil {
                 result.selectionToPlayingObserved = ProcessInfo.processInfo.systemUptime - start
               }
+              guard playback.ready, playback.player.timeControlStatus == .playing else { continue }
               let time = item.currentTime()
               guard time.seconds.isFinite, time.seconds > 0,
                 time.seconds >= (result.playbackTimes.last.map { $0 + 1 } ?? 0),
@@ -104,6 +106,9 @@
               result.decodedTimes.append(pts.seconds)
               if result.playbackTimes.count == 2 { break }
             }
+            let endTime = item.currentTime().seconds
+            if endTime.isFinite { result.finalPlayerTime = endTime }
+            result.waitingReason = playback.player.reasonForWaitingToPlay?.rawValue
             if let event = item.accessLog()?.events.last {
               if event.numberOfStalls >= 0 { result.reportedStalls = event.numberOfStalls }
               if event.numberOfDroppedVideoFrames >= 0 {

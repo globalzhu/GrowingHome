@@ -13,6 +13,7 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
   private var candidate: URL?
   private var end: NSObjectProtocol?
   private var status: NSKeyValueObservation?
+  private var initialBuffer: NSKeyValueObservation?
   private var timeout: Task<Void, Never>?
   private var sign: OSSignpostID?
   private(set) var source: URL?
@@ -77,6 +78,7 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
     }
     if play && player.timeControlStatus == .paused {
       player.play()
+      if let item = player.currentItem { startBufferedItemIfNeeded(item) }
     } else if !play && player.timeControlStatus != .paused {
       player.pause()
     }
@@ -118,13 +120,41 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
       if !fallback { layerLatency = ProcessInfo.processInfo.systemUptime - selectionUptime }
     #endif
     timeout?.cancel()
+    if !url.isFileURL {
+      initialBuffer = item.observe(\.loadedTimeRanges, options: [.initial, .new]) {
+        [weak self] item, _ in
+        Task { @MainActor in self?.startBufferedItemIfNeeded(item) }
+      }
+    }
     if let sign {
       os_signpost(.end, log: movieLog, name: "VideoFirstFrame", signpostID: sign)
       self.sign = nil
     }
   }
+  // Progressive MP4 sometimes stays at time zero waiting for a larger safety buffer.
+  // Once half a second is contiguous, permit one early start; AVPlayer handles later stalls.
+  private func startBufferedItemIfNeeded(_ item: AVPlayerItem) {
+    guard initialBuffer != nil, player.currentItem === item, ready else { return }
+    if player.timeControlStatus == .playing || item.currentTime().seconds > 0 {
+      initialBuffer = nil
+      return
+    }
+    guard player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
+      player.reasonForWaitingToPlay == .toMinimizeStalls else { return }
+    let now = item.currentTime()
+    let buffered = item.loadedTimeRanges.contains {
+      let range = $0.timeRangeValue
+      return range.containsTime(now) && CMTimeSubtract(range.end, now).seconds >= 0.5
+    }
+    if buffered {
+      initialBuffer = nil
+      player.playImmediately(atRate: 1)
+    }
+  }
+
   func release() {
     guard source != nil else { return }
+    initialBuffer = nil
     if let sign {
       os_signpost(.end, log: movieLog, name: "VideoFirstFrame", signpostID: sign, "cancelled")
       self.sign = nil
