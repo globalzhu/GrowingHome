@@ -374,3 +374,46 @@ test("Mobile trial invitations, publishing, account isolation, reversible marks 
     await rm(media, { recursive: true, force: true });
   }
 });
+
+test("legacy invitations retire once and redeemed single-use codes stay spent on restart", async () => {
+  const { PGlite } = await import("@electric-sql/pglite");
+  const db = new PGlite();
+  try {
+    await db.exec(
+      "create table users(id text primary key);create table gh_app_accounts(username text primary key,user_id text unique references users(id));",
+    );
+    await db.exec(
+      await readFile("services/api/migrations/093_mobile_trial.sql", "utf8"),
+    );
+    await db.exec(
+      "insert into gh_trial_invites values('partially-spent',9900000000000,4),('uncertain',9900000000000,1),('spent',9900000000000,0);",
+    );
+    const upgrade = await readFile(
+      "services/api/migrations/094_trial_people.sql",
+      "utf8",
+    );
+    await db.exec(upgrade);
+    assert.equal(
+      (
+        await db.query(
+          "select * from gh_trial_invites where disabled_ms is not null and remaining=0",
+        )
+      ).rows.length,
+      3,
+    );
+    await db.exec(
+      "insert into gh_trial_invites(digest,code_id,expires_ms,remaining,used_ms) values('new','single',9900000000000,0,123);",
+    );
+    await db.exec(upgrade);
+    assert.deepEqual(
+      (
+        await db.query(
+          "select remaining,used_ms::int,disabled_ms from gh_trial_invites where code_id='single'",
+        )
+      ).rows,
+      [{ remaining: 0, used_ms: 123, disabled_ms: null }],
+    );
+  } finally {
+    await db.close();
+  }
+});

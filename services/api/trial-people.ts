@@ -16,9 +16,9 @@ export async function peopleHome(sql: SQL, uid: string) {
   );
   if (!me) return { me: null, threads: [] };
   const threads = await sql(
-    `select id,nickname,body,seen from (select distinct on (p.id) p.id,p.nickname,d.body,(d.seen or d.sender=$1) as seen,d.created_ms
+    `select id,nickname,body,seen from (select distinct on (p.id) p.id,p.nickname,d.body,(d.seen or d.sender=$1) as seen,d.created_ms,d.ordinal
  from gh_trial_dm d join (${activeProfiles}) p on p.id=case when d.sender=$1 then d.recipient else d.sender end
- where d.sender=$1 or d.recipient=$1 order by p.id,d.created_ms desc,d.id desc) recents order by created_ms desc limit 100`,
+ where d.sender=$1 or d.recipient=$1 order by p.id,d.created_ms desc,d.ordinal desc) recents order by created_ms desc,ordinal desc limit 100`,
     [me.id],
   );
   return { me, threads };
@@ -39,7 +39,7 @@ export async function conversation(
         })
         .parse(body)
     : null;
-  const input=message??z.strictObject({ peer: z.uuid() }).parse(body);
+  const input = message ?? z.strictObject({ peer: z.uuid() }).parse(body);
   const [me] = await sql(
     "select public_id as id from gh_trial_profiles where user_id=$1",
     [uid],
@@ -77,7 +77,7 @@ export async function conversation(
     [me.id, peer.id],
   );
   const items = await sql(
-    `select id,body,mine,time from (select id,body,sender=$1 as mine,created_ms::float8 as time from gh_trial_dm where (sender=$1 and recipient=$2) or (recipient=$1 and sender=$2) order by created_ms desc,id desc limit 100) page order by time,id`,
+    `select id,body,mine,time from (select id,body,sender=$1 as mine,created_ms::float8 as time,ordinal from gh_trial_dm where (sender=$1 and recipient=$2) or (recipient=$1 and sender=$2) order by created_ms desc,ordinal desc limit 100) page order by time,ordinal`,
     [me.id, peer.id],
   );
   return { peer, items };
