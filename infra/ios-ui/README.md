@@ -7,4 +7,6 @@
 * `testLaunchResponsiveness` 用 XCTest 重复测量到应用可响应的启动耗时。视频首帧需要另行观测播放器，两个数值分别报告。
 * 每次测试自动创建私有的 `.tools/ios-ui/run.*/Acceptance.xcresult`，包含屏幕操作、截图及成功或失败的原始证据。不要提交账号、测试邀请口令、设备标识、个人截图或完整测试日志。
 * 开发构建可通过 `GH_UI_FIXTURE_FILE` 指向仅当前用户可读的 JSON，字段为 `fixture`（隔离 ECS 前缀的 UUID）和 `invite`（仅用于该测试库的邀请码）。脚本生成临时 xctestrun，把夹具传给测试进程，App 仅接收 UUID。夹具模式不得连接正式数据库。会写入账号或状态的测试必须校验隔离数据源。
-* Build 5 起 `testTabsAndFormats` 遍历四个底栏、横翻图文、纵滑直播及未开播返回。`testInvitedMemberJourney` 需要夹具库中的首条视频「栗子」的标题为 `来自 PC 的水边手记`（由 PC 编辑器写入）。App 会验证每条隔离响应头中的夹具 UUID。它先在屏幕上核对该水印，再输入随机专用邮箱、密码和邀请，验证点赞收藏关注、取消、消息、退出、重新登录及重启。正式运行自动排除此写入用例。
+* Build 5 起 `testTabsAndFormats` 遍历四个底栏、横翻图文、纵滑直播及未开播返回。`testInvitedMemberJourney` 需要夹具库中的首条视频「栗子」的标题为 `验收夹具-<UUID 首 8 位>`（由 PC 编辑器写入）。App 会验证每条隔离响应头中的夹具 UUID。它先在屏幕上核对该水印，再输入随机专用邮箱、密码和邀请，验证点赞收藏关注、取消、消息、退出、重新登录及重启。正式运行自动排除此写入用例。
+
+用 `python3 infra/ios-ui/report.py path/to/Acceptance.xcresult` 生成不含设备 ID 或账号的指标摘要。启动样本使用 app 响应首帧，播放器样本使用自定义 VideoFirstFrame 区间。上下滑场景分列进程内存与滚动卡顿，不将后台取消、空数据或超时当作成功起播。三次样本只能发现明显回退，不能证明所有机型达到相同的 P95，也不能证明与另一款应用性能等价。

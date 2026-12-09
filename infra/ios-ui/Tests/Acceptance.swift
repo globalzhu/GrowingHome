@@ -55,6 +55,43 @@ import XCTest
             app.launch()
         }
     }
+    func testVideoReadyLatency() {
+        app.terminate()
+        let options = XCTMeasureOptions()
+        options.iterationCount = 3
+        measure(metrics: [XCTOSSignpostMetric(subsystem: "org.growinghome.trial", category: "PointsOfInterest", name: "VideoFirstFrame")], options: options) {
+            app.launch()
+            XCTAssertTrue(app.staticTexts["栗子"].waitForExistence(timeout: 12))
+            // Remain on the same video until rendered; a navigation cancellation is not a valid sample.
+            Thread.sleep(forTimeInterval: 3)
+        }
+    }
+
+    func testSwipeMemoryAndHitches() {
+        XCTAssertTrue(app.staticTexts["栗子"].waitForExistence(timeout: 12))
+        let options = XCTMeasureOptions()
+        options.iterationCount = 3
+        measure(metrics: [XCTMemoryMetric(application: app), XCTOSSignpostMetric.scrollingAndDecelerationMetric], options: options) {
+            let scroll = app.scrollViews.firstMatch
+            scroll.swipeUp()
+            scroll.swipeDown()
+        }
+    }
+
+    func testRecoverAfterNetworkTimeout() throws {
+        _ = try XCTUnwrap(ProcessInfo.processInfo.environment["GH_TRIAL_FIXTURE"])
+        app.terminate()
+        app.launchEnvironment["GH_TRIAL_DELAY"] = "timeout"
+        app.launch()
+        let retry = app.buttons["重试"].firstMatch
+        XCTAssertTrue(retry.waitForExistence(timeout: 20))
+        capture("07-network-timeout")
+        app.terminate()
+        app.launchEnvironment.removeValue(forKey:"GH_TRIAL_DELAY")
+        app.launch()
+        XCTAssertTrue(app.staticTexts["验收夹具-" + (ProcessInfo.processInfo.environment["GH_TRIAL_FIXTURE"] ?? "").lowercased().prefix(8)].waitForExistence(timeout: 12))
+    }
+
     private func qr(_ label: String) -> XCUIElement {
         app.buttons.matching(NSPredicate(format: "label == %@",label)).allElementsBoundByIndex.first(where: { $0.isHittable }) ?? app.buttons[label].firstMatch
     }
@@ -102,7 +139,7 @@ import XCTest
         let fixture = try XCTUnwrap(env["GH_TRIAL_FIXTURE"])
         let invite = try XCTUnwrap(env["GH_TRIAL_INVITE"])
         _ = try XCTUnwrap(UUID(uuidString: fixture))
-        let marker = "来自 PC 的水边手记"
+        let marker = "验收夹具-" + fixture.lowercased().prefix(8)
         XCTAssertTrue(app.staticTexts[marker].waitForExistence(timeout: 12), "Cannot confirm the isolated backend")
         let email = "qa+" + UUID().uuidString.prefix(10).lowercased() + "@example.invalid"
         let password = "Test-" + UUID().uuidString.prefix(9) + "3"

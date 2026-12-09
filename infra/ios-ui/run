@@ -33,6 +33,6 @@ if [[ -n "${GH_UI_FIXTURE_FILE:-}" ]]; then
   xcodebuild test-without-building -xctestrun "$manifest" -destination "$dest" \
     -parallel-testing-enabled NO -only-testing:"$scope" -resultBundlePath "$run/Acceptance.xcresult"
 else
-  skip=(); if [[ -z "${GH_UI_FIXTURE_FILE:-}" ]]; then skip+=(-skip-testing:Acceptance/Acceptance/testInvitedMemberJourney); fi
+  skip=(); if [[ -z "${GH_UI_FIXTURE_FILE:-}" ]]; then skip+=(-skip-testing:Acceptance/Acceptance/testInvitedMemberJourney -skip-testing:Acceptance/Acceptance/testRecoverAfterNetworkTimeout); fi
   xcodebuild test "${common[@]}" "${skip[@]}" -only-testing:"$scope" -resultBundlePath "$run/Acceptance.xcresult"
 fi
