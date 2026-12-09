@@ -106,6 +106,7 @@ test("Mobile trial invitations, publishing, account isolation, reversible marks 
       (await call(path + "feed", 200)).json.groups[0].title,
       edit.content.title,
     );
+    let cover = "";
     for (const [format, file] of [
       ["jpg", "BloomDusk.jpg"],
       ["mp4", "Bloom.mp4"],
@@ -116,11 +117,12 @@ test("Mobile trial invitations, publishing, account isolation, reversible marks 
       const {
         json: { name },
       } = await call("/admin/v1/trial-media", 200, { format, data }, staff);
-      const asset = async () => {
+      if (format === "jpg") cover = name;
+      const asset = async (target = name) => {
         const response = await new Promise<{ code: number; size: number }>(
           (resolve, reject) => {
             const req = request(
-              url + path + "assets/" + name,
+              url + path + "assets/" + target,
               { headers: { host: "petgrowing.com", range: "bytes=0-31" } },
               (r) => {
                 let size = 0;
@@ -144,7 +146,12 @@ test("Mobile trial invitations, publishing, account isolation, reversible marks 
               format: "album",
               pages: [{ image: name, text: "内测照片" }],
             }
-          : { ...updated.content, format: "video", clip: name };
+          : {
+              ...updated.content,
+              format: "video",
+              clip: name,
+              pages: [{ image: cover, text: "视频首帧海报" }],
+            };
       await call(
         adminBase + "/" + pet.id,
         200,
@@ -152,6 +159,8 @@ test("Mobile trial invitations, publishing, account isolation, reversible marks 
         staff,
       );
       assert.deepEqual(await asset(), { code: 206, size: 32 });
+      if (format === "mp4")
+        assert.deepEqual(await asset(cover), { code: 206, size: 32 });
       await call(
         adminBase + "/" + pet.id,
         200,
@@ -159,6 +168,7 @@ test("Mobile trial invitations, publishing, account isolation, reversible marks 
         staff,
       );
       assert.equal((await asset()).code, 404);
+      if (format === "mp4") assert.equal((await asset(cover)).code, 404);
       await call(
         adminBase + "/" + pet.id,
         200,
@@ -244,7 +254,11 @@ test("Mobile trial invitations, publishing, account isolation, reversible marks 
     ]) {
       assert.equal((await interact(kind)).groups[0][key], true);
       assert.equal((await interact(kind)).groups[0][key], true);
+      if (kind === "save")
+        assert.equal((await call(path + "feed", 200)).json.groups[0].saves, 1);
       assert.equal((await interact("un" + kind)).groups[0][key], false);
+      if (kind === "save")
+        assert.equal((await call(path + "feed", 200)).json.groups[0].saves, 0);
     }
     assert.equal((await call(path + "feed", 200)).json.messages.length, 0);
     now += 601000;

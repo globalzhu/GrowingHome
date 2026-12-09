@@ -84,6 +84,7 @@ export function mountTrialMedia(app: Express, db: Store, media: string) {
       sql(
         `select 1 from gh_trial_pets where published and
       ((content->>'format'='video' and content->>'clip'=$1) or
+       (content->'pages'->0->>'image'=$1) or
        (content->>'format'='album' and exists(select 1 from jsonb_array_elements(content->'pages') p where p->>'image'=$1))) limit 1`,
         [name],
       ),

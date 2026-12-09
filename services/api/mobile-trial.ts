@@ -114,6 +114,7 @@ export async function trialHome(
   const pets = await sql(
     `select p.id,p.species,p.content,p.adoptable,a.id as owner,a.nickname,
     (select count(*)::int from gh_trial_marks where pet_id=p.id and kind='heart') hearts,
+    (select count(*)::int from gh_trial_marks where pet_id=p.id and kind='save') saves,
     array(select kind from gh_trial_marks where pet_id=p.id and user_id=$1) marks
     from gh_trial_pets p left join (${activeProfiles}) a on a.id=p.adopter where published order by sort_order`,
     [uid],
@@ -131,7 +132,17 @@ export async function trialHome(
     ...(await peopleHome(sql, uid)),
     messages,
     groups: pets.map(
-      ({ id, species, content, hearts, marks, adoptable, owner, nickname }) => {
+      ({
+        id,
+        species,
+        content,
+        hearts,
+        saves,
+        marks,
+        adoptable,
+        owner,
+        nickname,
+      }) => {
         const { binding, ...fields } = content as TrialContent;
         return {
           id,
@@ -141,6 +152,7 @@ export async function trialHome(
           owner: uid && owner ? { id: owner, nickname } : null,
           capability: capability(species, binding),
           hearts,
+          saves,
           following: marks.includes("follow"),
           loved: marks.includes("heart"),
           saved: marks.includes("save"),
