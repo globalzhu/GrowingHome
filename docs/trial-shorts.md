@@ -34,3 +34,7 @@ python3 infra/media/trial-shorts.py /path/to/sources /path/to/output
 ```sh
 python3 infra/media/verify-playing-frames.py first.png second.png
 ```
+
+## 弱网与连续换片
+
+在 macOS 运行 `infra/checks/trial-playback` 可复测实际使用的 AVPlayer 播放状态。测试在回环网络上模拟 5.3 秒没有任何视频数据、失效素材恢复后重试，以及连续换片时上一条的显示回调迟到。检查覆盖保留同一播放项、继续播放、暂停和释放。它不依赖 ECS 和 iPhone，真机手势及屏幕首次显示时间单独验收。

@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Exercise the native player with a slow, byte-range-capable loopback fixture."""
+import http.server
+import pathlib
+import re
+import subprocess
+import tempfile
+import threading
+import time
+
+root = pathlib.Path(__file__).resolve().parents[2]
+clip = root / "apps/ios/GrowingHome/Bloom.mp4"
+asset = clip.read_bytes()
+
+class Video(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    available = None
+    lock = threading.Lock()
+
+    def do_GET(self):
+        if self.path != "/slow.mp4":
+            self.send_error(404)
+            return
+        with self.lock:
+            if Video.available is None:
+                Video.available = time.monotonic() + 5.3
+        time.sleep(max(0, Video.available - time.monotonic()))
+        length = len(asset)
+        start, end = 0, length - 1
+        byte_range = self.headers.get("Range")
+        if byte_range:
+            match = re.fullmatch(r"bytes=(\d+)-(\d*)", byte_range)
+            if not match:
+                self.send_error(416)
+                return
+            start = int(match[1])
+            if match[2]:
+                end = min(end, int(match[2]))
+            if not 0 <= start <= end:
+                self.send_error(416)
+                return
+        self.send_response(206 if byte_range else 200)
+        self.send_header("Content-Type", "video/mp4")
+        self.send_header("Accept-Ranges", "bytes")
+        if byte_range:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{length}")
+        self.send_header("Content-Length", str(end-start+1))
+        self.end_headers()
+        try:
+            self.wfile.write(asset[start:end+1])
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Video) as server, tempfile.TemporaryDirectory() as tmp:
+    binary = pathlib.Path(tmp) / "playback-check"
+    subprocess.run(["xcrun", "swiftc", "-parse-as-library", "apps/ios/GrowingHome/PetMovie.swift",
+                    "infra/checks/native/TrialPlaybackCheck.swift", "-o", str(binary)], cwd=root, check=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        subprocess.run([str(binary), str(clip), f"http://127.0.0.1:{server.server_port}/slow.mp4"],
+                       cwd=root, check=True, timeout=65)
+    finally:
+        server.shutdown()
