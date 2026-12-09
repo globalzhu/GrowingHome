@@ -146,31 +146,68 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
 #if canImport(UIKit)
 private final class TrialSurface: UIView {
   override class var layerClass: AnyClass { AVPlayerLayer.self }
-  var screen: AVPlayerLayer { layer as! AVPlayerLayer }
-  var observer: NSKeyValueObservation?
+  private var screen: AVPlayerLayer { layer as! AVPlayerLayer }
+  private weak var playback: TrialPlayback?
+  private weak var boundItem: AVPlayerItem?
+  private var expected: URL?
+  private var selectionObserver, itemObserver, layerObserver: NSKeyValueObservation?
+
+  func bind(_ playback: TrialPlayback, to url: URL) {
+    self.playback = playback
+    expected = url
+    screen.videoGravity = .resizeAspectFill
+    selectionObserver = playback.player.observe(\.currentItem, options: [.initial, .new]) {
+      [weak self] _, _ in Task { @MainActor in self?.refresh() }
+    }
+    layerObserver = screen.observe(\.isReadyForDisplay, options: [.initial, .new]) {
+      [weak self] _, _ in Task { @MainActor in self?.refresh() }
+    }
+  }
+
+  // Reconcile both readiness signals, in either order, against this exact card and item.
+  private func refresh() {
+    guard let playback, let expected, playback.source == expected,
+      let item = playback.player.currentItem, (item.asset as? AVURLAsset)?.url == expected else {
+      itemObserver = nil
+      boundItem = nil
+      if screen.player != nil { screen.player = nil }
+      return
+    }
+    if boundItem !== item {
+      itemObserver = nil
+      screen.player = nil
+      boundItem = item
+      screen.player = playback.player
+      itemObserver = item.observe(\.status, options: [.initial, .new]) {
+        [weak self] _, _ in Task { @MainActor in self?.refresh() }
+      }
+    }
+    if item.status == .readyToPlay && screen.isReadyForDisplay {
+      playback.displayed(for: expected)
+    }
+  }
+
+  func detach() {
+    playback = nil
+    expected = nil
+    selectionObserver = nil
+    itemObserver = nil
+    layerObserver = nil
+    boundItem = nil
+    screen.player = nil
+  }
 }
 struct PetMovie: UIViewRepresentable {
   let playback: TrialPlayback
   let url: URL
   func makeUIView(context: Context) -> UIView {
     let view = TrialSurface()
-    view.screen.videoGravity = .resizeAspectFill
-    view.screen.player = playback.player
-    view.observer = view.screen.observe(\.isReadyForDisplay, options: [.initial, .new]) {
-      [weak view, weak playback] _, _ in
-      Task { @MainActor in
-        guard let view, let playback, view.screen.player === playback.player,
-          view.screen.isReadyForDisplay else { return }
-        playback.displayed(for: url)
-      }
-    }
+    view.bind(playback, to: url)
     return view
   }
   func updateUIView(_ uiView: UIView, context: Context) {}
   static func dismantleUIView(_ uiView: UIView, coordinator: ()) {
-    guard let view = uiView as? TrialSurface else { return }
-    view.observer = nil
-    view.screen.player = nil
+    (uiView as? TrialSurface)?.detach()
   }
 }
 #endif
