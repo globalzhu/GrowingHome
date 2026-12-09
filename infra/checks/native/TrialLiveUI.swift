@@ -24,7 +24,7 @@ extension Acceptance {
     XCTAssertTrue(app.buttons["account.submit"].waitForExistence(timeout: 6))
     closeAccountSheet()
     XCTAssertTrue(search.waitForExistence(timeout: 6))
-    app.scrollViews.firstMatch.swipeUp()
+    app.collectionViews["pet.feed.pager"].swipeUp()
     XCTAssertTrue(app.buttons["pet.adoption.painted-1"].waitForExistence(timeout: 6))
     search.tap()
     let env = ProcessInfo.processInfo.environment
@@ -51,6 +51,65 @@ extension Acceptance {
     search.tap()
     app.buttons["search.pet.razor"].tap()
     XCTAssertTrue(app.buttons["pet.adoption.razor"].waitForExistence(timeout: 6))
+  }
+
+  func testPublicAppearanceKeepsPlayerAndPreference() throws {
+    app.terminate()
+    app.launchArguments.append("-inspectThemePlayback")
+    app.launch()
+    XCTAssertTrue(app.buttons["feed.discover"].waitForExistence(timeout: 10))
+    let member = memberEntry.exists
+    var initial = "apricot"
+    if member {
+      nav("我")
+      let keys = ["apricot", "cocoa", "system"]
+      initial = try XCTUnwrap(keys.first { app.buttons["theme." + $0].isSelected })
+      nav("首页")
+    }
+    let playing = app.staticTexts["media.status.razor"]
+    let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value BEGINSWITH %@", "画面就绪 "), object: playing)
+    XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed)
+    let item = try XCTUnwrap(playing.value as? String)
+    func choose(_ title: String) {
+      app.buttons["nav.home"].press(forDuration: 0.7)
+      let option = app.buttons[title].firstMatch
+      XCTAssertTrue(option.waitForExistence(timeout: 5))
+      option.tap()
+      XCTAssertTrue(playing.waitForExistence(timeout: 5))
+      XCTAssertEqual(playing.value as? String, item)
+    }
+    choose("夜棕")
+    capture("cocoa-feed")
+    choose("暖杏")
+    capture("apricot-feed")
+    guard member else { return }
+    nav("我")
+    XCTAssertTrue(app.buttons["theme.apricot"].isSelected)
+    app.buttons["theme.system"].tap()
+    XCTAssertTrue(app.buttons["theme.system"].isSelected)
+    app.terminate()
+    app.launch()
+    XCTAssertTrue(memberEntry.waitForExistence(timeout: 10))
+    nav("我")
+    XCTAssertTrue(app.buttons["theme.system"].isSelected)
+    app.buttons["theme." + initial].tap()
+    nav("首页")
+  }
+
+  // Measure native release through settling; XCTest gesture execution includes its own idle waits.
+  func testPublicPageSnapLatency() {
+    XCTAssertTrue(app.buttons["pet.adoption.razor"].waitForExistence(timeout: 12))
+    let lower = app.coordinate(withNormalizedOffset: .init(dx: 0.40, dy: 0.66))
+    let upper = app.coordinate(withNormalizedOffset: .init(dx: 0.40, dy: 0.49))
+    let options = XCTMeasureOptions()
+    options.iterationCount = 3
+    measure(metrics: [XCTOSSignpostMetric(subsystem: "org.growinghome.trial",
+      category: "PointsOfInterest", name: "FeedPageSnap")], options: options) {
+      lower.press(forDuration: 0.05, thenDragTo: upper, withVelocity: .fast, thenHoldForDuration: 0)
+      XCTAssertTrue(app.buttons["pet.adoption.painted-1"].waitForExistence(timeout: 5))
+      upper.press(forDuration: 0.05, thenDragTo: lower, withVelocity: .fast, thenHoldForDuration: 0)
+      XCTAssertTrue(app.buttons["pet.adoption.razor"].waitForExistence(timeout: 5))
+    }
   }
 
   func testPublicTwoFeedTabs() throws {
@@ -94,8 +153,11 @@ extension Acceptance {
     XCTAssertTrue(app.buttons["feed.mine"].isHittable)
     XCTAssertLessThan(app.buttons["feed.discover"].frame.midX, app.buttons["feed.mine"].frame.midX)
     for label in ["主页","登录 / 注册","菜单","直播","图文"] { XCTAssertFalse(app.buttons[label].exists) }
-    capture("two-tab-feed")
     expect("razor")
+    let page = app.collectionViews["pet.feed.pager"]
+    XCTAssertEqual(page.frame.maxY, app.frame.maxY, accuracy: 2, "影像应延伸到屏幕底边")
+    XCTAssertLessThan(app.buttons["展开文案"].frame.maxY, app.buttons["nav.home"].frame.minY)
+    capture("two-tab-feed")
     // Hold at release so this first drag has distance and negligible velocity.
     at(0.40, 0.59).press(forDuration: 0.08, thenDragTo: at(0.40, 0.49),
                           withVelocity: .slow, thenHoldForDuration: 0.4)
@@ -107,7 +169,7 @@ extension Acceptance {
     at(0.81, 0.44).press(forDuration: 0.08, thenDragTo: at(0.15, 0.44))
     XCTAssertTrue(app.staticTexts["2 / 2 · 图文"].waitForExistence(timeout: 5))
     expect("painted-1")
-    let feed = app.scrollViews.firstMatch
+    let feed = app.collectionViews["pet.feed.pager"]
     feed.swipeUp(velocity: .fast)
     expect("painted-2")
     feed.swipeUp(velocity: .fast)
@@ -138,7 +200,7 @@ extension Acceptance {
   }
 
   func testPublicShortFlickAndFirstPageEdge() throws {
-    let feed = app.scrollViews.firstMatch
+    let feed = app.collectionViews["pet.feed.pager"]
     let first = app.buttons["pet.adoption.razor"]
     XCTAssertTrue(first.waitForExistence(timeout: 12))
     let lower = app.coordinate(withNormalizedOffset: CGVector(dx: 0.40, dy: 0.66))
@@ -246,7 +308,7 @@ extension Acceptance {
         Thread.sleep(forTimeInterval: 0.25)
         continue
       }
-      let feed = app.scrollViews.firstMatch
+      let feed = app.collectionViews["pet.feed.pager"]
       if current < target {
         feed.swipeUp()
       } else {

@@ -126,7 +126,7 @@ import ImageIO
         if HomeTrialState.localMode {
             HomeTrialView()
         } else if Bundle.main.object(forInfoDictionaryKey: "GHAPIOrigin") as? String == PetService.origin {
-            PetFeed()
+            PetAppearanceRoot()
         } else {
             ConnectedParkHome()
         }

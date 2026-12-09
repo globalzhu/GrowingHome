@@ -5,6 +5,7 @@
 
   /// One read-only run on the public timeline. Exported names do not depend on server input.
   @MainActor enum PetPlaybackProbe {
+    static let inspectItem = ProcessInfo.processInfo.arguments.contains("-inspectThemePlayback")
     private static let runID: UUID? = {
       let args = ProcessInfo.processInfo.arguments
       guard PetService.fixturePrefix.isEmpty,

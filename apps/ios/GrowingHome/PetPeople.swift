@@ -21,7 +21,7 @@ struct PetAdoption: View {
             Text(pet.adoption == "可认养" ? "由管理员确认并登记认养人。" : "目前没有公开的认养人。")
           }
         }
-      }.navigationTitle("认养信息").toolbar {
+      }.scrollContentBackground(.hidden).background(PetPalette.canvas).navigationTitle("认养信息").toolbar {
         ToolbarItem(placement: .topBarTrailing) { Button("关闭") { dismiss() } }
       }
     }
@@ -46,7 +46,7 @@ struct PublicCompanion: View {
         NavigationLink("发私信") { PetConversation(person: person, token: token) }
           .accessibilityIdentifier("profile.message")
       }
-    }.navigationTitle("公开主页")
+    }.scrollContentBackground(.hidden).background(PetPalette.canvas).navigationTitle("公开主页")
   }
 }
 struct PetConversation: View {
@@ -70,7 +70,7 @@ struct PetConversation: View {
               HStack {
                 if line.mine { Spacer(minLength: 36) }
                 Text(line.body).padding(12).background(
-                  line.mine ? Color.green.opacity(0.18) : Color.secondary.opacity(0.15),
+                  line.mine ? PetPalette.accent.opacity(0.18) : Color.secondary.opacity(0.15),
                   in: .rect(cornerRadius: 14))
                 if !line.mine { Spacer(minLength: 36) }
               }.id(line.id)
@@ -94,7 +94,7 @@ struct PetConversation: View {
             || draft.count > 1000
         ).accessibilityIdentifier("dm.send")
       }.padding()
-    }.navigationTitle(person.nickname).navigationBarTitleDisplayMode(.inline)
+    }.background(PetPalette.canvas).navigationTitle(person.nickname).navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItemGroup(placement: .keyboard) {
           Spacer()

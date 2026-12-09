@@ -88,7 +88,7 @@ struct PetAccount: View {
             )
         }.textFieldStyle(.roundedBorder).textInputAutocapitalization(.never)
           .autocorrectionDisabled().padding(22)
-      }.scrollDismissesKeyboard(.interactively).background(Color(red: 1, green: 0.985, blue: 0.96))
+      }.scrollDismissesKeyboard(.interactively).background(PetPalette.canvas)
         .toolbar {
           ToolbarItem(placement: .topBarTrailing) { Button("关闭") { dismiss() }.disabled(busy) }
           ToolbarItemGroup(placement: .keyboard) {
@@ -97,9 +97,8 @@ struct PetAccount: View {
           }
         }
     }.onChange(of: register) { revealPassword = false }.onChange(of: email) { name = "" }.tint(
-      Color(red: 0.09, green: 0.42, blue: 0.36)
+      PetPalette.accent
     )
-    .preferredColorScheme(.light)
   }
   private func passwordField(_ title: String, value: Binding<String>, focusKey: String, id: String)
     -> some View

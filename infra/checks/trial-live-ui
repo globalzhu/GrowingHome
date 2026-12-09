@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../.."
 [[ $# -eq 2 || $# -eq 3 ]]
 method="${3:-testLiveDemoReceiptAndQuota}"
 case "$method" in
-  testPublishedAnimalVideo|testPublicFeedPagingGestures|testPublicShortFlickAndFirstPageEdge|testPublicTwoFeedTabs|testPublicSlowReleaseBoundary)
+  testPublishedAnimalVideo|testPublicFeedPagingGestures|testPublicShortFlickAndFirstPageEdge|testPublicTwoFeedTabs|testPublicSlowReleaseBoundary|testPublicPageSnapLatency|testPublicAppearanceKeepsPlayerAndPreference)
     unset GH_UI_FIXTURE_FILE ;;
   *)
     : "${GH_UI_FIXTURE_FILE:?Set GH_UI_FIXTURE_FILE to a private mobile UI fixture file}"

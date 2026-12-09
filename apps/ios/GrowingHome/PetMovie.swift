@@ -23,6 +23,10 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
 
   #if DEBUG
     private var selectionUptime = 0.0
+    var itemStamp: String {
+      guard let item = player.currentItem else { return "等待画面" }
+      return "画面就绪 " + String(selectionUptime) + " " + String(describing: ObjectIdentifier(item))
+    }
     private(set) var layerLatency: TimeInterval?
     private(set) var bufferedAtSelection: Double?
   #endif

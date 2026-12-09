@@ -75,7 +75,7 @@ import Vision
         let options = XCTMeasureOptions()
         options.iterationCount = 3
         measure(metrics: [XCTMemoryMetric(application: app), XCTOSSignpostMetric.scrollingAndDecelerationMetric], options: options) {
-            let scroll = app.scrollViews.firstMatch
+            let scroll = app.collectionViews["pet.feed.pager"]
             scroll.swipeUp()
             scroll.swipeDown()
         }
@@ -204,7 +204,7 @@ import Vision
             nav(label)
             if guest && label != "首页" { closeAccountSheet() }
         }
-        let feed = app.scrollViews.firstMatch
+        let feed = app.collectionViews["pet.feed.pager"]
         XCTAssertTrue(app.staticTexts["栗子"].waitForExistence(timeout: 12))
         capture("03-video")
         feed.swipeUp()
@@ -260,7 +260,7 @@ import Vision
             closeAccountSheet()
             XCTAssertTrue(app.buttons["遇见"].waitForExistence(timeout: 4))
         }
-        app.scrollViews.firstMatch.swipeUp()
+        app.collectionViews["pet.feed.pager"].swipeUp()
         XCTAssertTrue(app.staticTexts["1 / 2 · 图文"].waitForExistence(timeout: 6))
     }
     func testAdopterPrivateConversation() throws {

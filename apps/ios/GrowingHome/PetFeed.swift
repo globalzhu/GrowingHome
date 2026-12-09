@@ -38,7 +38,6 @@ struct PetFeed: View {
   @State private var activeMark: MarkIntent?
   @State private var tab = Tab.home
   @State private var selected: String?
-  @State private var dragOrigin: String?
   @State private var returnPet: String?
   @State private var restoreScroll = 0
   @State private var live: PetChannel?
@@ -57,7 +56,7 @@ struct PetFeed: View {
   private var signedIn: Bool { token != nil && timeline?.signedIn == true }
   private var channels: [PetChannel] { mine ? timeline?.favorites ?? [] : timeline?.groups ?? [] }
   private var current: PetChannel? {
-    channels.first { $0.id == (dragOrigin ?? selected) } ?? channels.first
+    channels.first { $0.id == selected } ?? channels.first
   }
   private var video: URL? {
     guard tab == .home, scene == .active, live == nil, adoptionPet == nil, peer == nil
@@ -70,19 +69,33 @@ struct PetFeed: View {
 
   var body: some View {
     GeometryReader { safe in
-      GeometryReader { canvas in
-        let bottom = max(canvas.size.height * 0.104, safe.safeAreaInsets.bottom + 48)
-        VStack(spacing: 0) {
+      GeometryReader { _ in
+        let bottom = safe.safeAreaInsets.bottom + 48
+        Group {
           if tab == .home {
             ZStack(alignment: .top) {
-              pager
-              header.padding(.top, max(30, safe.safeAreaInsets.top - 2)).zIndex(1)
-            }.frame(height: canvas.size.height - bottom)
+              pager(footerHeight: bottom)
+              LinearGradient(colors: [PetPalette.bar.opacity(0.70), .clear], startPoint: .top, endPoint: .bottom)
+                .frame(height: safe.safeAreaInsets.top + 6).allowsHitTesting(false).accessibilityHidden(true)
+              header.padding(.top, max(30, safe.safeAreaInsets.top - 2))
+            }
+            .overlay(alignment: .bottom) {
+              footer.frame(height: 48).padding(.bottom, safe.safeAreaInsets.bottom)
+                .shadow(color: .black.opacity(0.60), radius: 2, y: 1)
+                .background {
+                  LinearGradient(colors: [.clear, .black.opacity(0.25), .black.opacity(0.50)],
+                                 startPoint: .top, endPoint: .bottom).allowsHitTesting(false)
+                }
+            }
+            .foregroundStyle(.white).tint(.white)
           } else {
-            secondary.padding(.top, safe.safeAreaInsets.top)
+            VStack(spacing: 0) {
+              secondary.padding(.top, safe.safeAreaInsets.top)
+              footer.frame(height: 48).padding(.bottom, safe.safeAreaInsets.bottom)
+                .background(PetPalette.surface)
+                .overlay(alignment: .top) { Rectangle().fill(PetPalette.line).frame(height: 0.5) }
+            }
           }
-          footer.padding(.bottom, safe.safeAreaInsets.bottom)
-            .frame(height: bottom).background(Color(white: 0.065))
         }
         .overlay(alignment: .bottom) {
           if let feedback = errorText ?? notice, !sheet && live == nil {
@@ -97,13 +110,13 @@ struct PetFeed: View {
                 Image(systemName: "xmark")
               }
               .accessibilityLabel("收起提示")
-            }.padding(10).background(.black.opacity(0.88)).padding(.bottom, bottom)
+            }.padding(10).background(PetPalette.surface).padding(.bottom, bottom)
           }
         }
       }.ignoresSafeArea(.container)
-    }.ignoresSafeArea(.keyboard, edges: .bottom).background(Color(white: 0.065).ignoresSafeArea())
-      .foregroundStyle(.white).tint(.white).preferredColorScheme(.dark)
-      .sheet(item: $panel) { value in directory(value) }
+    }.ignoresSafeArea(.keyboard, edges: .bottom).background(PetPalette.canvas.ignoresSafeArea())
+      .foregroundStyle(PetPalette.text).tint(PetPalette.accent)
+      .sheet(item: $panel) { value in directory(value).tint(PetPalette.accent) }
       .sheet(
         isPresented: $sheet,
         onDismiss: {
@@ -126,8 +139,7 @@ struct PetFeed: View {
       }
       .sheet(item: $adoptionPet, onDismiss: { Task { await load() } }) { c in
         if let token, let timeline {
-          PetAdoption(pet: c, timeline: timeline, token: token).foregroundStyle(.primary).tint(
-            .accentColor)
+          PetAdoption(pet: c, timeline: timeline, token: token).foregroundStyle(PetPalette.text).tint(PetPalette.accent)
         }
       }
       .sheet(item: $peer, onDismiss: { Task { await load() } }) { person in
@@ -136,7 +148,7 @@ struct PetFeed: View {
             PetConversation(person: person, token: token).toolbar {
               ToolbarItem(placement: .topBarTrailing) { Button("关闭") { peer = nil } }
             }
-          }.tint(.accentColor)
+          }.tint(PetPalette.accent)
         }
       }
       .sheet(item: $live) { c in
@@ -156,7 +168,7 @@ struct PetFeed: View {
           }
           if let feedback = errorText ?? notice { Text(feedback).font(.footnote) }
           Button("返回") { live = nil }.buttonStyle(.bordered)
-        }.padding()
+        }.padding().presentationBackground(PetPalette.canvas).tint(PetPalette.accent)
       }
       .task(id: coverPages.compactMap(\.url)) {
         posters.update(coverPages.compactMap { page in
@@ -227,7 +239,6 @@ struct PetFeed: View {
         playback.clearPreload()
       }
       .onDisappear {
-        dragOrigin = nil
         posters.update([])
         playback.release()
         playback.clearPreload()
@@ -251,88 +262,74 @@ struct PetFeed: View {
     }
     playback.warm(channels[i + 1].movie ?? TrialPlayback.bloom)
   }
-  private var pager: some View {
+  private func pager(footerHeight: CGFloat) -> some View {
     GeometryReader { geo in
-      ScrollViewReader { proxy in
-        ScrollView(.vertical) {
-          LazyVStack(spacing: 0) {
-            if channels.isEmpty {
-              ZStack {
-                art("dawn", geo.size)
-                if timeline == nil {
-                  PetMovie(playback: playback, url: TrialPlayback.bloom).opacity(playback.ready ? 1 : 0).allowsHitTesting(
-                    false)
-                }
-                VStack(spacing: 14) {
-                  Text(mine ? "还没有关注的爱宠" : (timeline == nil ? String(localized: "brand.name") : "暂无已发布内容")).font(
-                    .title.bold())
-                  Button(mine ? "去遇见爱宠" : "刷新") {
-                    mine = false
-                    Task { await load() }
-                  }
-                }
-              }.frame(width: geo.size.width, height: geo.size.height)
-            }
-            ForEach(channels) { c in
-              ZStack(alignment: .bottomLeading) {
-                if c.format == "album" {
-                  TrialAlbum(channel: c)
-                } else {
-                  if c.pages?.first?.url != nil {
-                    TrialPosterPhoto(shelf: posters, url: c.pages?.first?.url) {
-                      Color(white: 0.08)
-                    }.frame(width: geo.size.width, height: geo.size.height).clipped()
-                  } else {
-                    art("dawn", geo.size)
-                  }
-                  if current?.id == c.id, let url = video {
-                    PetMovie(playback: playback, url: url).id(url).allowsHitTesting(false).opacity(
-                      playback.source == url && playback.ready ? 1 : 0)
-                  }
-                  Color.clear.contentShape(Rectangle()).onTapGesture(count: 2) { act("heart", c) }
-                    .onTapGesture {
-                      if c.format == "live" { openLive(c) } else { paused.toggle() }
-                    }
-                  if paused && c.id == current?.id && c.format == "video" {
-                    Image(systemName: "play.fill").font(.largeTitle).frame(
-                      maxWidth: .infinity, maxHeight: .infinity
-                    ).allowsHitTesting(false)
-                  }
-                }
-                LinearGradient(
-                  colors: [.black.opacity(0.25), .clear, .clear, .black.opacity(0.77)],
-                  startPoint: .top, endPoint: .bottom
-                ).allowsHitTesting(false)
-                caption(c).padding(.leading, 12).padding(.bottom, 12)
-                  .frame(width: geo.size.width * 0.80, alignment: .leading)
-
-              }.frame(width: geo.size.width, height: geo.size.height)
-                .overlay { controls(c, size: geo.size) }
-                .clipped()
-                .accessibilityHidden(current?.id != c.id)
-                .id(c.id)
-            }
-          }.scrollTargetLayout()
-        }.scrollPosition(id: $selected, anchor: .top).scrollTargetBehavior(PetPaging(startIndex: channels.firstIndex { $0.id == dragOrigin }))
-          .scrollIndicators(.hidden)
-          .refreshable { await load() }
-          .onChange(of: restoreScroll) {
-            if let selected { proxy.scrollTo(selected, anchor: .top) }
-          }
-          .onScrollPhaseChange { _, phase, context in
-            if phase == .interacting {
-              let height = context.geometry.containerSize.height
-              guard height > 0 else { return }
-              let offset = context.geometry.contentOffset.y + context.geometry.contentInsets.top
-              let index = Int((offset / height).rounded())
-              if channels.indices.contains(index) { dragOrigin = channels[index].id }
-            } else if phase == .idle {
-              dragOrigin = nil
-            }
-          }
-          .onDisappear { dragOrigin = nil }
+      let cards = channels
+      if cards.isEmpty {
+        emptyCard(size: geo.size)
+      } else {
+        PetPager(ids: cards.map(\.id), selected: selected, revision: restoreScroll,
+                 refresh: { await load() }, select: { selected = $0 }) { index in
+          card(cards[index], size: geo.size, footerHeight: footerHeight)
+        }
       }
     }
+  }
+  private func emptyCard(size: CGSize) -> some View {
+    ZStack {
+      art("dawn", size)
+      if timeline == nil {
+        PetMovie(playback: playback, url: TrialPlayback.bloom).opacity(playback.ready ? 1 : 0).allowsHitTesting(
+          false)
+      }
+      VStack(spacing: 14) {
+        Text(mine ? "还没有关注的爱宠" : (timeline == nil ? String(localized: "brand.name") : "暂无已发布内容")).font(
+          .title.bold())
+        Button(mine ? "去遇见爱宠" : "刷新") {
+          mine = false
+          Task { await load() }
+        }
+      }
+    }.frame(width: size.width, height: size.height)
+  }
+  private func card(_ c: PetChannel, size: CGSize, footerHeight: CGFloat) -> some View {
+    ZStack(alignment: .bottomLeading) {
+      if c.format == "album" {
+        TrialAlbum(channel: c)
+      } else {
+        if c.pages?.first?.url != nil {
+          TrialPosterPhoto(shelf: posters, url: c.pages?.first?.url) {
+            PetPalette.mediaBackdrop
+          }.frame(width: size.width, height: size.height).clipped()
+        } else {
+          art("dawn", size)
+        }
+        if current?.id == c.id, let url = video {
+          PetMovie(playback: playback, url: url).id(url).allowsHitTesting(false).opacity(
+            playback.source == url && playback.ready ? 1 : 0)
+        }
+        Color.clear.contentShape(Rectangle()).onTapGesture(count: 2) { act("heart", c) }
+          .onTapGesture {
+            if c.format == "live" { openLive(c) } else { paused.toggle() }
+          }
+        if paused && c.id == current?.id && c.format == "video" {
+          Image(systemName: "play.fill").font(.largeTitle).frame(
+            maxWidth: .infinity, maxHeight: .infinity
+          ).allowsHitTesting(false)
+        }
+      }
+      LinearGradient(
+        colors: [PetPalette.mediaShade.opacity(0.25), .clear, .clear, PetPalette.mediaShade.opacity(0.77)],
+        startPoint: .top, endPoint: .bottom
+      ).allowsHitTesting(false)
+      caption(c).padding(.leading, 12).padding(.bottom, footerHeight + 8)
+        .frame(width: size.width * 0.80, alignment: .leading)
+
+    }.frame(width: size.width, height: size.height)
+      .overlay { controls(c, size: size) }
+      .clipped()
+      .accessibilityHidden(current?.id != c.id)
+      .id(c.id)
   }
   private var header: some View {
     HStack(spacing: 20) {
@@ -344,7 +341,7 @@ struct PetFeed: View {
             .frame(minWidth: 52, minHeight: 44)
             .contentShape(Rectangle())
             .overlay(alignment: .bottom) {
-              if mine == isMine { Capsule().fill(.white).frame(width: 24, height: 2.5) }
+              if mine == isMine { Capsule().fill(PetPalette.sun).frame(width: 24, height: 2.5) }
             }
         }
         .accessibilityIdentifier(isMine ? "feed.mine" : "feed.discover")
@@ -414,22 +411,29 @@ struct PetFeed: View {
   }
   private var footer: some View {
     HStack(spacing: 0) {
-      ForEach(Tab.allCases, id: \.rawValue) { item in tabButton(item) }
+      ForEach(Tab.allCases, id: \.rawValue) { item in
+        if item == .home {
+          tabButton(item).contextMenu { PetAppearanceOptions(compact: true) }
+        } else { tabButton(item) }
+      }
     }.buttonStyle(.plain)
   }
   private func tabButton(_ item: Tab) -> some View {
     let unread =
       (timeline?.messages?.filter { !$0.seen }.count ?? 0)
       + (timeline?.threads?.filter { !$0.seen }.count ?? 0)
+    let color = tab == .home
+      ? (item == tab ? PetPalette.feedSelection : Color.white.opacity(0.83))
+      : (item == tab ? PetPalette.accent : PetPalette.secondary)
     return Button {
       navigate(item)
     } label: {
       Text(item.rawValue).font(.system(size: 16, weight: item == tab ? .bold : .medium))
-        .foregroundStyle(item == tab ? .white : Color(white: 0.66))
+        .foregroundStyle(color)
         .overlay(alignment: .topTrailing) {
           if item == .messages && unread > 0 {
             Text(unread > 99 ? "99+" : String(unread)).font(.system(size: 10, weight: .bold))
-              .foregroundStyle(.white).padding(.horizontal, 4).background(.pink, in: Capsule())
+              .foregroundStyle(.white).padding(.horizontal, 4).background(PetPalette.ember, in: Capsule())
               .offset(x: 13, y: -6)
           }
         }.frame(maxWidth: .infinity, minHeight: 46).contentShape(Rectangle())
@@ -478,6 +482,7 @@ struct PetFeed: View {
           }
         }
       }
+      .scrollContentBackground(.hidden).background(PetPalette.canvas)
       .navigationTitle("关注爱宠")
       .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("关闭") { panel = nil } } }
     }
@@ -492,8 +497,7 @@ struct PetFeed: View {
           let active = current?.id == c.id
           Text(c.movie == nil ? "原创动态插画" : "爱宠影像").font(.system(size: 10))
             .foregroundStyle(.white.opacity(0.8)).accessibilityIdentifier("media.status." + c.id)
-            .accessibilityValue(active && playback.ready && playback.source == (c.movie ?? TrialPlayback.bloom)
-              ? "画面就绪" : "等待画面")
+            .accessibilityValue(mediaStatus(c, active: active))
           if active, let url = c.movie, !url.isFileURL {
             if !online {
               Text("等待网络").font(.caption2)
@@ -516,9 +520,16 @@ struct PetFeed: View {
       if expandedID == c.id { Text(c.species + " · " + (c.adoption ?? "暂不开放")).font(.caption) }
     }.font(.system(size: 14)).shadow(color: .black.opacity(0.85), radius: 2, y: 1)
   }
+  private func mediaStatus(_ channel: PetChannel, active: Bool) -> String {
+    guard active, playback.ready, playback.source == (channel.movie ?? TrialPlayback.bloom) else { return "等待画面" }
+    #if DEBUG
+      if PetPlaybackProbe.inspectItem { return playback.itemStamp }
+    #endif
+    return "画面就绪"
+  }
   private func controls(_ c: PetChannel, size: CGSize) -> some View {
     let x: CGFloat = 27
-    let h = size.height / 0.896
+    let h = size.height
     let following = visibleMark("follow", c, confirmed: c.following)
     let loved = visibleMark("heart", c, confirmed: c.loved)
     let saved = visibleMark("save", c, confirmed: c.saved == true)
@@ -548,7 +559,7 @@ struct PetFeed: View {
       } label: {
         Image(systemName: following ? "checkmark" : "plus").font(.system(size: 11, weight: .bold))
           .frame(width: 18, height: 18).background(
-            following ? Color(white: 0.25) : .pink, in: Circle()
+            following ? Color(white: 0.25) : PetPalette.ember, in: Circle()
           )
           .frame(width: 28, height: 28).contentShape(Rectangle())
       }.accessibilityLabel(following ? "已关注" : "关注").disabled(
@@ -558,7 +569,7 @@ struct PetFeed: View {
       Button {
         act(c.loved ? "unheart" : "heart", c)
       } label: {
-        railLabel("heart.fill", String(hearts), color: loved ? .pink : .white)
+        railLabel("heart.fill", String(hearts), color: loved ? PetPalette.sun : .white)
       }.accessibilityLabel(loved ? "已点赞" : "点赞").disabled(
         awaitingMark(c.loved ? "unheart" : "heart", c)
       )
@@ -654,7 +665,7 @@ struct PetFeed: View {
                 Text(t.body).lineLimit(2)
                 Text(t.seen ? "已读" : "未读私信").font(.caption)
               }.frame(maxWidth: .infinity, alignment: .leading).padding().background(
-                .white.opacity(0.1), in: .rect(cornerRadius: 14))
+                PetPalette.surface, in: .rect(cornerRadius: 14))
             }.accessibilityIdentifier("dm.thread." + t.id)
           }
           ForEach(messages) { m in
@@ -666,7 +677,7 @@ struct PetFeed: View {
                 Text(m.seen ? "已读" : "未读 · 点按标记").font(.caption).foregroundStyle(.secondary)
               }
               .frame(maxWidth: .infinity, alignment: .leading).padding().background(
-                .white.opacity(0.1), in: .rect(cornerRadius: 14))
+                PetPalette.surface, in: .rect(cornerRadius: 14))
             }.disabled(busy)
           }
         } else {
@@ -675,6 +686,7 @@ struct PetFeed: View {
             if let me = timeline?.me {
               Text("公开 ID " + me.id).font(.caption).textSelection(.enabled)
             }
+            PetAppearanceOptions(compact: false)
             Picker("我的内容", selection: $filter) {
               Text("收藏").tag("收藏")
               Text("点赞").tag("点赞")
@@ -700,7 +712,7 @@ struct PetFeed: View {
                 }
                 Spacer()
                 Image(systemName: "chevron.right")
-              }.padding().background(.white.opacity(0.1), in: .rect(cornerRadius: 14))
+              }.padding().background(PetPalette.surface, in: .rect(cornerRadius: 14))
             }
           }
           if tab == .profile {
@@ -711,7 +723,7 @@ struct PetFeed: View {
           }
         }
       }.padding(22).frame(maxWidth: .infinity, alignment: .leading)
-    }.refreshable { await load() }.environment(\.colorScheme, .dark)
+    }.refreshable { await load() }
   }
   private func openLive(_ c: PetChannel) {
     guard signedIn else {
@@ -919,7 +931,7 @@ private struct PetSearch: View {
             }.accessibilityLabel("清除搜索")
           }
         }.padding(.horizontal, 12).frame(minHeight: 46)
-          .background(.thinMaterial, in: .rect(cornerRadius: 14)).padding(.horizontal)
+          .background(PetPalette.surface, in: .rect(cornerRadius: 14)).padding(.horizontal)
         if pets.isEmpty && works.isEmpty {
           ContentUnavailableView(term.isEmpty ? "暂无已发布的爱宠" : "没有找到相关结果",
             systemImage: "magnifyingglass")
@@ -936,9 +948,9 @@ private struct PetSearch: View {
                 row(c, title: c.title ?? c.displayName, subtitle: c.displayName + " · " + format, kind: "work")
               } }
             }
-          }.listStyle(.plain).scrollDismissesKeyboard(.interactively)
+          }.listStyle(.plain).scrollContentBackground(.hidden).scrollDismissesKeyboard(.interactively)
         }
-      }.navigationTitle("搜索").navigationBarTitleDisplayMode(.inline)
+      }.background(PetPalette.canvas).navigationTitle("搜索").navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("关闭", action: close) } }
         .onAppear { focused = true }
     }
@@ -952,27 +964,7 @@ private struct PetSearch: View {
         Text(title).font(.headline)
         Text(subtitle).font(.caption).foregroundStyle(.secondary)
       }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
-    }.buttonStyle(.plain).accessibilityIdentifier("search." + kind + "." + c.id)
-  }
-}
-
-private struct PetPaging: ScrollTargetBehavior {
-  let startIndex: Int?
-
-  func updateTarget(_ target: inout ScrollTarget, context: TargetContext) {
-    let height = context.containerSize.height
-    guard let startIndex, height > 0 else {
-      PagingScrollTargetBehavior().updateTarget(&target, context: context)
-      return
-    }
-    let start = CGFloat(startIndex) * height
-    // The proposed destination includes the release velocity, so a short flick
-    // and a longer, deliberate drag can both settle on the adjacent work.
-    let travel = (target.rect.minY - start) / height
-    let step: CGFloat = abs(travel) >= 0.235 ? (travel > 0 ? 1 : -1) : 0
-    let lastOffset = max(0, context.contentSize.height - height)
-    target.rect.origin.y = min(lastOffset, max(0, start + step * height))
-    target.anchor = .top
+    }.buttonStyle(.plain).listRowBackground(PetPalette.canvas).accessibilityIdentifier("search." + kind + "." + c.id)
   }
 }
 
@@ -985,6 +977,7 @@ private struct TrialAlbum: View {
       TabView(selection: $index) {
         ForEach(Array(pages.enumerated()), id: \.offset) { i, p in
           ZStack {
+            PetPalette.mediaBackdrop
             Image(p.image == "dusk" ? "BloomDusk.jpg" : "BloomPoster.jpg").resizable()
               .scaledToFill().frame(width: geo.size.width, height: geo.size.height).clipped()
             if let url = p.url {
