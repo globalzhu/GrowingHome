@@ -22,6 +22,8 @@ PC 管理后台的「爱宠家内测」允许选择爱宠、添加视频、编�
 | 星点 | [孔雀鱼繁殖观察](https://petgrowing.com/app/v1/assets/asset-f62ea4980fa2880a82be1e52bf7c41bb4fcbb35a28e103c1cf7bef381f712563.mp4) | [mari.sergio](https://commons.wikimedia.org/wiki/File:Guppy_riproduzione.ogv) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
 | 星点 | [从上方看孔雀鱼跃起的一瞬](https://petgrowing.com/app/v1/assets/asset-015056fbea1bbcccd255847454e18b295eb9b2d88266b695b0a4d77be0e971d7.mp4) | [D. Soares、H. S. Bierman](https://commons.wikimedia.org/wiki/File:Aerial-Jumping-in-the-Trinidadian-Guppy-(Poecilia-reticulata)-pone.0061617.s001.ogv) | [CC BY 2.5](https://creativecommons.org/licenses/by/2.5/) |
 
+iPhone 12 Pro Max 已从「遇见」上滑逐条打开全部八条短片，每条取得两张系统截图。新增五条的十张截图均与对应影片原帧匹配，中央像素亮度相关系数为 0.991–0.997。跃起研究片时长约 2.2 秒，画面变化集中在小鱼周围；两帧分别对齐原片 1.04 秒和循环后的 0.04 秒。此次 XCTest 耗时 146 秒，结束后按普通模式重新打开首页。
+
 ## 原作与授权
 
 - 锦龟录像 [Mosquitoes vs painted turtle (Chrysemys picta)](https://commons.wikimedia.org/wiki/File:Mosquitoes_vs_painted_turtle_(Chrysemys_picta).webm) 由 Courtney Celley 拍摄，USFWS Midwest Region 发布。本片按 [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/) 标注作者。文件页亦标注 USFWS 公有领域。
