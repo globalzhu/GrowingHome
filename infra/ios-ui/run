@@ -29,6 +29,19 @@ common=(-project infra/ios-ui/Acceptance.xcodeproj -scheme Acceptance -configura
 if [[ -n "${GH_UI_FIXTURE_FILE:-}" ]]; then
   xcodebuild build-for-testing "${common[@]}"
   product="$out/build-$sdk/Build/Products"
+  if [[ $sdk == iphonesimulator ]]; then
+    runner="$product/Debug-iphonesimulator/Acceptance-Runner.app"
+    runner_id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$runner/Info.plist")
+    [[ "$runner_id" == org.growinghome.acceptance.sim.xctrunner ]]
+    # Replace the disposable runner alone. Xcode sometimes retains a runner
+    # with the same build number even after its test bundle has changed.
+    if xcrun simctl get_app_container "$2" "$runner_id" app >/dev/null 2>&1; then
+      xcrun simctl uninstall "$2" "$runner_id"
+    fi
+    xcrun simctl install "$2" "$runner"
+    installed_runner=$(xcrun simctl get_app_container "$2" "$runner_id" app)
+    cmp "$runner/PlugIns/Acceptance.xctest/Acceptance" "$installed_runner/PlugIns/Acceptance.xctest/Acceptance"
+  fi
   set -- "$product"/Acceptance_"$sdk"*.xctestrun
   [[ $# == 1 && -f "$1" ]] || { echo 'Cannot identify the test manifest'; exit 1; }
   # __TESTROOT__ in this manifest is relative to its own directory.
