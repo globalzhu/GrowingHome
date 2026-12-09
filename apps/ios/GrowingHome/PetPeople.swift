@@ -1,0 +1,121 @@
+import SwiftUI
+
+struct PetAdoption: View {
+  let pet: PetChannel
+  let timeline: PetTimeline
+  let token: String
+  @Environment(\.dismiss) private var dismiss
+  var body: some View {
+    NavigationStack {
+      List {
+        Section(pet.displayName) {
+          Text(pet.adoption ?? "暂不开放")
+          if let owner = pet.owner {
+            NavigationLink {
+              PublicCompanion(person: owner, timeline: timeline, token: token)
+            } label: {
+              Label(owner.nickname, systemImage: "person.crop.circle")
+            }
+            .accessibilityIdentifier("adoption.owner")
+          } else {
+            Text(pet.adoption == "可认养" ? "由管理员确认并登记认养人。" : "目前没有公开的认养人。")
+          }
+        }
+      }.navigationTitle("认养信息").toolbar {
+        ToolbarItem(placement: .topBarTrailing) { Button("关闭") { dismiss() } }
+      }
+    }
+  }
+}
+struct PublicCompanion: View {
+  let person: TrialPerson
+  let timeline: PetTimeline
+  let token: String
+  var body: some View {
+    List {
+      Section {
+        Label(person.nickname, systemImage: "person.crop.circle.fill").font(.title2.bold())
+        Text("公开 ID " + person.id).font(.caption).textSelection(.enabled)
+      }
+      Section("认养的爱宠") {
+        ForEach(timeline.groups.filter { $0.owner?.id == person.id }) {
+          Text($0.displayName + " · " + $0.species)
+        }
+      }
+      if timeline.me?.id != person.id {
+        NavigationLink("发私信") { PetConversation(person: person, token: token) }
+          .accessibilityIdentifier("profile.message")
+      }
+    }.navigationTitle("公开主页")
+  }
+}
+struct PetConversation: View {
+  let person: TrialPerson
+  let token: String
+  @State private var lines: [TrialLine] = []
+  @State private var draft = ""
+  @State private var lastRequest: (String, String)?
+  @State private var error: String?
+  @State private var busy = false
+  @FocusState private var composing: Bool
+  @Environment(\.scenePhase) private var phase
+  var body: some View {
+    VStack {
+      ScrollViewReader { proxy in
+        ScrollView {
+          LazyVStack(spacing: 10) {
+            if lines.isEmpty { Text("暂无私信").foregroundStyle(.secondary) }
+            ForEach(lines) { line in
+              HStack {
+                if line.mine { Spacer(minLength: 36) }
+                Text(line.body).padding(12).background(
+                  line.mine ? Color.green.opacity(0.18) : Color.secondary.opacity(0.15),
+                  in: .rect(cornerRadius: 14))
+                if !line.mine { Spacer(minLength: 36) }
+              }.id(line.id)
+            }
+          }.padding()
+        }.onChange(of: lines.last?.id) {
+          if let id = lines.last?.id { proxy.scrollTo(id, anchor: .bottom) }
+        }
+      }
+      if let error { Text(error).font(.footnote).foregroundStyle(.red) }
+      HStack {
+        TextField("写私信", text: $draft, axis: .vertical).textFieldStyle(.roundedBorder).focused(
+          $composing
+        ).accessibilityIdentifier("dm.text")
+        Button("发送") { Task { await request(send: true) } }.disabled(
+          busy || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || draft.count > 1000
+        ).accessibilityIdentifier("dm.send")
+      }.padding()
+    }.navigationTitle(person.nickname).navigationBarTitleDisplayMode(.inline)
+      .task(id: phase) {
+        guard phase == .active else { return }
+        while !Task.isCancelled {
+          await request(send: false)
+          do { try await Task.sleep(for: .seconds(5)) } catch { return }
+        }
+      }
+  }
+  private func request(send: Bool) async {
+    guard !busy else { return }
+    busy = true
+    defer { busy = false }
+    let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    if send && lastRequest?.0 != text { lastRequest = (text, UUID().uuidString) }
+    do {
+      let result = try await PetService.shared.chat(
+        peer: person.id, token: token, text: send ? text : nil, request: send ? lastRequest?.1 : nil
+      )
+      if Task.isCancelled { return }
+      lines = result.items
+      error = nil
+      if send {
+        if draft.trimmingCharacters(in: .whitespacesAndNewlines) == text { draft = "" }
+        lastRequest = nil
+        composing = false
+      }
+    } catch { if !Task.isCancelled { self.error = "暂时无法同步私信，请重试。" } }
+  }
+}

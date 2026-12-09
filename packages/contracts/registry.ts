@@ -1,3 +1,4 @@
+import {trialRoutes} from "./mobile-trial";
 import {kitRoutes} from "./kits";
 import {equipmentRoutes} from "./equipment";
 import {aquaticRoutes} from "./aquatic";
@@ -1336,6 +1337,7 @@ export const routes = {
   ...visitRoutes(route),
   ...companionReportRoutes(route),
   ...kitRoutes(route),
+  ...trialRoutes(route),
   ...equipmentRoutes(route),
   ...aquaticRoutes(route),
   ...aquaticCareRoutes(route),

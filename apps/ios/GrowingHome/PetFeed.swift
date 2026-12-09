@@ -1,303 +1,567 @@
 import SwiftUI
 
-private let jade = Color(red: 0.09, green: 0.42, blue: 0.36)
-private let cream = Color(red: 1, green: 0.985, blue: 0.95)
-
 struct PetFeed: View {
-    @Environment(\.scenePhase) private var scene
-    @State private var timeline: PetTimeline?
-    @State private var token: String?
-    @State private var initialized = false
-    @State private var mine = false
-    @State private var selected: String?
-    @State private var paused = false
-    @State private var sheet = false
-    @State private var busy = false
-    @State private var errorText: String?
-    @State private var pending: (String, String)?
-    @State private var reaction: String?
-    @State private var pulse = 0
-    private let api = PetService.shared
-    private var signedIn: Bool { timeline?.signedIn == true }
-    private var channels: [PetChannel] {
-        guard let timeline else { return [] }
-        return mine ? timeline.favorites : timeline.groups
+  private enum Tab: String, CaseIterable {
+    case home = "首页"
+    case friends = "朋友"
+    case messages = "消息"
+    case profile = "我"
+    var icon: String {
+      switch self {
+      case .home: "house"
+      case .friends: "person.2"
+      case .messages: "bubble.left"
+      case .profile: "person.crop.circle"
+      }
     }
-    private var current: PetChannel? { channels.first { $0.id == selected } ?? channels.first }
+  }
+  @Environment(\.scenePhase) private var scene
+  @StateObject private var playback = TrialPlayback()
+  @State private var timeline: PetTimeline?
+  @State private var token: String?
+  @State private var restored = false
+  @State private var mine = false
+  @State private var paused = false
+  @State private var sheet = false
+  @State private var busy = false
+  @State private var tab = Tab.home
+  @State private var selected: String?
+  @State private var live: PetChannel?
+  @State private var adoptionPet: PetChannel?
+  @State private var peer: TrialPerson?
+  @State private var errorText: String?
+  @State private var notice: String?
+  @State private var filter = "收藏"
+  @State private var limited = true
+  @State private var online = true
+  @State private var pressured = false
+  @State private var pending: (String, String)?
+  @State private var returnTab: Tab?
+  @State private var requestIDs: [String: String] = [:]
+  private let api = PetService.shared
+  private var signedIn: Bool { timeline?.signedIn == true }
+  private var channels: [PetChannel] { mine ? timeline?.favorites ?? [] : timeline?.groups ?? [] }
+  private var current: PetChannel? { channels.first { $0.id == selected } ?? channels.first }
+  private var video: URL? {
+    guard tab == .home, scene == .active, live == nil, adoptionPet == nil else { return nil }
+    if timeline == nil { return TrialPlayback.bloom }
+    guard let c = current, (c.format ?? "video") == "video" else { return nil }
+    return (online ? c.movie : nil) ?? TrialPlayback.bloom
+  }
 
-    var body: some View {
-        GeometryReader { geo in
-            let top = geo.safeAreaInsets.top
-            let bottom = max(geo.safeAreaInsets.bottom, 18)
-            ZStack {
-                Color(red: 0.25, green: 0.52, blue: 0.49)
-                PetMovie(clip: current?.movie, playing: scene == .active && !paused && !sheet)
-                    .id(current?.movie).ignoresSafeArea()
-                pager(top: top, bottom: bottom).ignoresSafeArea()
-                if paused {
-                    Image(systemName: "play.fill").font(.largeTitle).padding(24)
-                        .background(.black.opacity(0.25), in: Circle()).allowsHitTesting(false)
-                }
-                if let reaction {
-                    Image(systemName: reaction).font(.system(size: 94))
-                        .foregroundStyle(reaction == "heart.fill" ? Color.pink : .yellow)
-                        .shadow(radius: 14).id(pulse).transition(.scale.combined(with: .opacity))
-                        .allowsHitTesting(false)
-                }
-                VStack {
-                    header
-                    if let errorText, !sheet {
-                        Button { Task { await load() } } label: {
-                            Text(errorText + "  ·  重试").font(.footnote).padding(10)
-                                .background(.black.opacity(0.45), in: Capsule())
-                        }
-                    }
-                    Spacer()
-                }.padding(.horizontal, 20).padding(.top, 10)
-            }.frame(width: geo.size.width, height: geo.size.height).foregroundStyle(.white)
-        }
-        .background(Color.black.ignoresSafeArea())
-        .task(id: scene) {
-            guard scene == .active else { return }
-            if !initialized {
-                PetSession.removeOldCookie()
-                token = PetSession.load()
-                initialized = true
+  var body: some View {
+    VStack(spacing: 0) {
+      if tab == .home {
+        ZStack(alignment: .top) {
+          pager
+          HStack(spacing: 18) {
+            if returnTab != nil {
+              Button {
+                if let back = returnTab { tab = back }
+                returnTab = nil
+              } label: {
+                Image(systemName: "chevron.left")
+              }.accessibilityLabel("返回")
             }
-            await load()
-        }
-        .onChange(of: selected) { paused = false }
-        .task(id: pulse) {
-            guard reaction != nil else { return }
-            do { try await Task.sleep(for: .milliseconds(850)) } catch { return }
-            withAnimation { reaction = nil }
-        }
-        .sheet(isPresented: $sheet, onDismiss: { pending = nil; errorText = nil }) {
-            PetAccount(username: timeline?.username ?? "", busy: busy, error: errorText,
-                       login: { register, name, pass in Task { await login(register,name,pass) } },
-                       logout: { Task { await logout() } })
-                .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
-                .interactiveDismissDisabled(busy)
-        }
-    }
-
-    private var header: some View {
-        HStack(spacing: 18) {
-            ForEach([false,true],id: \.self) { onlyMine in
-                Button {
-                    if onlyMine && !signedIn { account(); return }
-                    mine = onlyMine
-                    selected = channels.first?.id
-                } label: {
-                    VStack(spacing: 6) {
-                        Text(onlyMine ? "我的爱宠" : "遇见").font(.headline)
-                        Capsule().frame(width: 20,height: 3).opacity(mine == onlyMine ? 1 : 0)
-                    }.opacity(mine == onlyMine ? 1 : 0.72)
+            ForEach([false, true], id: \.self) { value in
+              Button {
+                if value && !signedIn {
+                  account()
+                  return
                 }
+                if mine == value { Task { await load() } }
+                mine = value
+                selected = channels.first?.id
+              } label: {
+                VStack(spacing: 4) {
+                  Text(value ? "我的爱宠" : "遇见").font(.headline)
+                  Capsule().frame(width: 20, height: 3).opacity(value == mine ? 1 : 0)
+                }
+              }
+              .accessibilityLabel(value ? "我的爱宠" : "遇见")
             }
             Spacer()
-            Button { account() } label: {
-                Label(signedIn ? "我的" : "登录 / 注册", systemImage: "person.crop.circle")
-                    .font(.subheadline.weight(.medium)).padding(.horizontal, 12).padding(.vertical, 9)
-                    .background(.black.opacity(0.21), in: Capsule())
-            }.disabled(busy)
-        }.shadow(color: .black.opacity(0.2), radius: 5)
-    }
-
-    private func pager(top: CGFloat, bottom: CGFloat) -> some View {
-        ScrollView(.vertical) {
-            LazyVStack(spacing: 0) {
-                if channels.isEmpty {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Spacer()
-                        Text(mine ? "还没有关注的爱宠" : "爱宠家").font(.largeTitle.bold())
-                        if mine {
-                            Button("去遇见爱宠") { mine = false; selected = channels.first?.id }
-                                .buttonStyle(.bordered)
-                        } else {
-                            Text(timeline == nil ? "陪伴，从这一刻开始" : "爱宠正在休息，稍后再来看看吧")
-                        }
-                    }.padding(.horizontal, 22).padding(.bottom, bottom + 18)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .containerRelativeFrame([.horizontal,.vertical])
-                        .contentShape(Rectangle()).onTapGesture { paused.toggle() }
-                }
-                ForEach(channels) { channel in
-                    ZStack(alignment: .bottom) {
-                        Color.clear.contentShape(Rectangle())
-                            .onTapGesture(count: 2) { act("heart",channel) }
-                            .onTapGesture { paused.toggle() }
-                        HStack(alignment: .bottom) {
-                            VStack(alignment: .leading, spacing: 9) {
-                                Text(channel.species).font(.largeTitle.bold())
-                                Text("\(channel.age)  ·  \(channel.count) 只").font(.headline)
-                                Text(channel.days > 0 ? "已陪伴 \(channel.days) 天" : "今天，来和我打个招呼吧")
-                                    .font(.subheadline)
-                                if channels.count > 1 {
-                                    Label("上滑切换爱宠",systemImage: "chevron.up").font(.caption)
-                                }
-                            }.shadow(radius: 4)
-                            Spacer()
-                            VStack(spacing: 22) {
-                                action(channel.following ? "checkmark" : "plus", channel.following ? "已关注" : "关注", false) {
-                                    act(channel.following ? "unfollow" : "follow",channel)
-                                }
-                                action(channel.loved ? "heart.fill" : "heart", channel.hearts > 0 ? "\(channel.hearts) 颗心" : "送爱心", channel.loved) {
-                                    act("heart",channel)
-                                }
-                                action("hand.wave.fill",channel.greeted ? "已问好" : "打招呼",channel.greeted) {
-                                    act("hello",channel)
-                                }
-                            }.disabled(busy)
-                        }.padding(.horizontal,22).padding(.bottom,bottom + 14)
-                    }
-                    .containerRelativeFrame([.horizontal,.vertical]).id(channel.id)
-                }
-            }.scrollTargetLayout()
+            Button(signedIn ? "我的主页" : "登录 / 注册") {
+              if signedIn { tab = .profile } else { account() }
+            }
+            .font(.subheadline.bold()).padding(8).background(.black.opacity(0.28), in: Capsule())
+          }.shadow(radius: 3).padding(.horizontal, 16).padding(.top, 8)
         }
-        .scrollPosition(id: $selected).scrollTargetBehavior(.paging)
-        .scrollIndicators(.hidden)
+      } else {
+        secondary
+      }
+      if let feedback = errorText ?? notice, !sheet {
+        HStack {
+          Text(feedback).font(.footnote)
+          Spacer()
+          if errorText != nil { Button("重试") { Task { await load() } } }
+          Button {
+            errorText = nil
+            notice = nil
+          } label: {
+            Image(systemName: "xmark")
+          }.accessibilityLabel("收起提示")
+        }.padding(10).background(.white.opacity(0.1))
+      }
+      HStack(spacing: 0) {
+        ForEach(Tab.allCases, id: \.self) { item in
+          Button {
+            if item != .home && !signedIn {
+              account()
+              return
+            }
+            tab = item
+            if item != .home { Task { await load() } }
+            returnTab = nil
+            notice = nil
+          } label: {
+            VStack(spacing: 3) {
+              Image(systemName: item.icon + (tab == item ? ".fill" : ""))
+              Text(item.rawValue).font(.caption.bold())
+            }
+            .frame(maxWidth: .infinity).padding(.vertical, 7)
+          }.accessibilityLabel(item.rawValue).accessibilityIdentifier(
+            "nav." + String(describing: item)
+          )
+          .foregroundStyle(tab == item ? .white : Color(white: 0.7))
+        }
+      }.background(Color(white: 0.065))
+    }.background(Color(white: 0.065).ignoresSafeArea()).foregroundStyle(.white).tint(.white)
+      .sheet(
+        isPresented: $sheet,
+        onDismiss: {
+          pending = nil
+          errorText = nil
+        }
+      ) {
+        PetAccount(busy: busy, error: errorText) { reg, name, pass, invite in
+          Task { await login(reg, name, pass, invite) }
+        }
+        .presentationDetents([.large]).presentationDragIndicator(.visible)
+        .interactiveDismissDisabled(busy)
+      }
+      .sheet(item: $adoptionPet, onDismiss: { Task { await load() } }) { c in
+        if let token, let timeline {
+          PetAdoption(pet: c, timeline: timeline, token: token).tint(.accentColor)
+        }
+      }
+      .sheet(item: $peer, onDismiss: { Task { await load() } }) { person in
+        if let token {
+          NavigationStack {
+            PetConversation(person: person, token: token).toolbar {
+              ToolbarItem(placement: .topBarTrailing) { Button("关闭") { peer = nil } }
+            }
+          }.tint(.accentColor)
+        }
+      }
+      .sheet(item: $live) { c in
+        VStack(spacing: 22) {
+          Image(systemName: "video.slash").font(.largeTitle)
+          Text(c.displayName + "的直播间").font(.title.bold())
+          Text("尚未开播")
+          Text(c.liveNote ?? "时间待公布")
+          Button("现场设备 · 未开播") {}.disabled(true)
+          if let cap = c.capability {
+            Button(cap == "feed" ? "演示喂食" : "演示灯光互动") { act(cap, c) }.buttonStyle(
+              .borderedProminent
+            ).disabled(busy)
+            Text("内测虚拟设备 · 每只每日一次，仅生成演示回执。").font(.footnote)
+          } else {
+            Text("未绑定演示设备").font(.footnote)
+          }
+          if let feedback = errorText ?? notice { Text(feedback).font(.footnote) }
+          Button("返回") { live = nil }.buttonStyle(.bordered)
+        }.padding()
+      }
+      .task(id: scene) {
+        if scene == .active {
+          if !restored {
+            PetSession.removeOldCookie()
+            token = PetSession.load()
+            restored = true
+          }
+          updatePlayback()
+          await load()
+        } else {
+          playback.release()
+          playback.clearPreload()
+        }
+      }
+      .task {
+        for await path in Connectivity.updates() {
+          online = path.online
+          limited = path.expensive
+          updatePlayback()
+        }
+      }
+      .onChange(of: video) { updatePlayback() }
+      .onChange(of: selected) {
+        paused = false
+        updatePlayback()
+      }
+      .onChange(of: sheet) { updatePlayback() }
+      .onChange(of: paused) { updatePlayback() }
+      .onReceive(
+        NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)
+      ) { _ in
+        pressured = true
+        playback.clearPreload()
+      }
+      .onDisappear {
+        playback.release()
+        playback.clearPreload()
+      }
+  }
+  private func updatePlayback() {
+    playback.display(video, play: !paused && !sheet)
+    guard tab == .home, scene == .active, !sheet, !pressured, !limited, online,
+      !ProcessInfo.processInfo.isLowPowerModeEnabled,
+      let i = channels.firstIndex(where: { $0.id == current?.id }), i + 1 < channels.count,
+      channels[i + 1].format == "video"
+    else {
+      playback.clearPreload()
+      return
+    }
+    playback.warm(channels[i + 1].movie ?? TrialPlayback.bloom)
+  }
+  private var pager: some View {
+    GeometryReader { geo in
+      ScrollView(.vertical) {
+        LazyVStack(spacing: 0) {
+          if channels.isEmpty {
+            ZStack {
+              art("dawn", geo.size)
+              if timeline == nil {
+                PetMovie(playback: playback).opacity(playback.ready ? 1 : 0).allowsHitTesting(false)
+              }
+              VStack(spacing: 14) {
+                Text(mine ? "还没有关注的爱宠" : (timeline == nil ? "爱宠家" : "暂无已发布内容")).font(.title.bold())
+                Button(mine ? "去遇见爱宠" : "刷新") {
+                  mine = false
+                  Task { await load() }
+                }
+              }
+            }.frame(width: geo.size.width, height: geo.size.height)
+          }
+          ForEach(channels) { c in
+            ZStack(alignment: .bottomLeading) {
+              if c.format == "album" {
+                TrialAlbum(channel: c)
+              } else {
+                art("dawn", geo.size)
+                if current?.id == c.id, video != nil {
+                  PetMovie(playback: playback).allowsHitTesting(false).opacity(
+                    playback.ready ? 1 : 0)
+                }
+                Color.clear.contentShape(Rectangle()).onTapGesture(count: 2) { act("heart", c) }
+                  .onTapGesture {
+                    if c.format == "live" { openLive(c) } else { paused.toggle() }
+                  }
+                if paused && c.id == current?.id && c.format == "video" {
+                  Image(systemName: "play.fill").font(.largeTitle).frame(
+                    maxWidth: .infinity, maxHeight: .infinity
+                  ).allowsHitTesting(false)
+                }
+              }
+              LinearGradient(
+                colors: [.black.opacity(0.25), .clear, .clear, .black.opacity(0.77)],
+                startPoint: .top, endPoint: .bottom
+              ).allowsHitTesting(false)
+              HStack(alignment: .bottom, spacing: 12) {
+                VStack(alignment: .leading, spacing: 7) {
+                  Text("内测素材 · " + c.species).font(.caption.bold())
+                  Text(c.displayName).font(.largeTitle.bold())
+                  Text(c.title ?? c.species).font(.headline)
+                  if let intro = c.intro { Text(intro).font(.subheadline).lineLimit(3) }
+                  Button(c.format == "live" ? "进入直播间 · 未开播" : "直播间") { openLive(c) }.buttonStyle(
+                    .bordered)
+                  if c.format == "video" {
+                    Label(
+                      c.movie == nil || playback.fallback ? "原创动态插画" : "爱宠影像", systemImage: "film"
+                    ).font(.caption)
+                  }
+                }.shadow(radius: 4)
+                Spacer()
+                VStack(spacing: 14) {
+                  Button {
+                    guard signedIn else {
+                      account()
+                      return
+                    }
+                    adoptionPet = c
+                  } label: {
+                    VStack(spacing: -5) {
+                      Image("WelcomeMark").resizable().frame(width: 43, height: 43).clipShape(
+                        Circle()
+                      ).overlay(Circle().stroke(.white, lineWidth: 1))
+                      Text(c.adoption ?? "暂不开放").font(.caption2.bold()).padding(.horizontal, 6)
+                        .padding(.vertical, 2).background(.black.opacity(0.8), in: Capsule())
+                    }
+                  }.accessibilityLabel(c.adoption ?? "暂不开放").accessibilityIdentifier(
+                    "pet.adoption." + c.id)
+                  action(
+                    c.following
+                      ? "person.crop.circle.badge.checkmark" : "person.crop.circle.badge.plus",
+                    c.following ? "已关注" : "关注", c.following
+                  ) { act(c.following ? "unfollow" : "follow", c) }
+                  action(c.loved ? "heart.fill" : "heart", c.loved ? "已点赞" : "点赞", c.loved) {
+                    act(c.loved ? "unheart" : "heart", c)
+                  }
+                  action(
+                    c.saved == true ? "bookmark.fill" : "bookmark", c.saved == true ? "已收藏" : "收藏",
+                    c.saved == true
+                  ) { act(c.saved == true ? "unsave" : "save", c) }
+                }
+              }.padding(16)
+            }.frame(width: geo.size.width, height: geo.size.height).clipped().id(c.id)
+          }
+        }.scrollTargetLayout()
+      }.scrollPosition(id: $selected).scrollTargetBehavior(.paging).scrollIndicators(.hidden)
         .refreshable { await load() }
     }
-
-    private func action(_ icon: String,_ text: String,_ on: Bool,run: @escaping () -> Void) -> some View {
-        Button(action: run) {
-            VStack(spacing: 6) {
-                Image(systemName: icon).font(.system(size: 25, weight: .medium))
-                    .foregroundStyle(on ? Color(red: 1, green: 0.61, blue: 0.49) : .white)
-                    .frame(width: 52,height: 52).background(.black.opacity(0.25), in: Circle())
-                Text(text).font(.caption.bold()).shadow(radius: 4)
+  }
+  private func art(_ image: String, _ size: CGSize) -> some View {
+    Image(image == "dusk" ? "BloomDusk.jpg" : "BloomPoster.jpg").resizable().scaledToFill().frame(
+      width: size.width, height: size.height
+    ).clipped().accessibilityHidden(true)
+  }
+  private func action(
+    _ symbol: String, _ label: String, _ selected: Bool, _ perform: @escaping () -> Void
+  ) -> some View {
+    Button(action: perform) {
+      VStack(spacing: 3) {
+        Image(systemName: symbol).font(.title2.bold())
+        Text(label).font(.caption2.bold())
+      }.frame(minWidth: 48, minHeight: 48)
+    }
+    .foregroundStyle(selected ? Color(red: 1, green: 0.63, blue: 0.56) : .white).shadow(radius: 3)
+    .accessibilityLabel(label).disabled(busy)
+  }
+  private var secondary: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 18) {
+        Text(tab.rawValue).font(.largeTitle.bold())
+        if !signedIn {
+          Text(
+            tab == .friends
+              ? "关注后，就能在这里再次遇见它。" : tab == .messages ? "登录后查看关注通知与演示回执。" : "登录后查看你的点赞与收藏。")
+          Button("登录 / 注册") { account() }.buttonStyle(.bordered)
+        } else if tab == .messages {
+          let messages = timeline?.messages ?? []
+          let threads = timeline?.threads ?? []
+          if messages.isEmpty && threads.isEmpty { Text("还没有消息") }
+          ForEach(threads) { t in
+            Button {
+              peer = t.person
+            } label: {
+              VStack(alignment: .leading) {
+                Text(t.nickname).bold()
+                Text(t.body).lineLimit(2)
+                Text(t.seen ? "已读" : "未读私信").font(.caption)
+              }.frame(maxWidth: .infinity, alignment: .leading).padding().background(
+                .white.opacity(0.1), in: .rect(cornerRadius: 14))
+            }.accessibilityIdentifier("dm.thread." + t.id)
+          }
+          ForEach(messages) { m in
+            Button {
+              Task { await read(m) }
+            } label: {
+              VStack(alignment: .leading, spacing: 6) {
+                Text(m.body)
+                Text(m.seen ? "已读" : "未读 · 点按标记").font(.caption).foregroundStyle(.secondary)
+              }
+              .frame(maxWidth: .infinity, alignment: .leading).padding().background(
+                .white.opacity(0.1), in: .rect(cornerRadius: 14))
+            }.disabled(busy)
+          }
+        } else {
+          if tab == .profile {
+            Text(timeline?.me?.nickname ?? "内测用户").font(.headline)
+            if let me = timeline?.me {
+              Text("公开 ID " + me.id).font(.caption).textSelection(.enabled)
             }
-        }.accessibilityLabel(text)
-    }
-
-    private func account() { errorText = nil; sheet = true }
-    private func apply(_ data: PetTimeline, initial: Bool = false) {
-        timeline = data
-        if initial || !data.signedIn { mine = data.signedIn && !data.favorites.isEmpty }
-        if !channels.contains(where: { $0.id == selected }) { selected = channels.first?.id }
-    }
-    private func load() async {
-        guard !busy else { return }
-        busy = true; defer { busy = false }
-        do {
-            let data = try await api.timeline(token: token)
-            apply(data, initial: timeline == nil)
-            errorText = nil
-        } catch { await handle(error) }
-    }
-    private func handle(_ error: Error) async {
-        if Task.isCancelled { return }
-        if case PetService.Issue.api(let code) = error {
-            if code == "SIGN_IN" {
-                reset()
-                if let data = try? await api.timeline(token: nil) { apply(data) }
-                sheet = true
-            }
-            errorText = ["SIGN_IN":"登录已过期，请重新登录。","TAKEN":"这个用户名已被使用。",
-                         "INVALID":"用户名或密码不正确。","WEAK_PASSWORD":"请换一个更安全的字母和数字组合。",
-                         "INPUT":"请检查用户名和密码的格式。","SLOW_DOWN":"操作频繁，请稍后再试。",
-                         "KEYCHAIN":"请解锁手机后重试。","GROUP_CLOSED":"暂时无法互动，请刷新。"][code] ?? "服务暂时不可用"
-        } else { errorText = "暂时无法连接爱宠家" }
-    }
-    private func login(_ register: Bool,_ name: String,_ password: String) async {
-        guard !busy else { return }
-        busy = true; errorText = nil
-        let intent = pending
-        do {
-            let (key,data) = try await api.signIn(register: register,username: name,password: password)
-            try PetSession.save(key)
-            token = key; apply(data,initial: true)
-            if let intent, data.groups.contains(where: { $0.id == intent.1 }) {
-                mine = false; selected = intent.1
-            }
-            sheet = false
-        } catch { await handle(error); busy = false; return }
-        busy = false
-        if let intent, let group = channels.first(where: { $0.id == intent.1 }) {
-            if intent.0 != "follow" || !group.following { act(intent.0,group) }
-        }
-    }
-    private func reset() {
-        try? PetSession.save(nil)
-        token = nil; timeline = nil; mine = false; selected = nil
-    }
-    private func logout() async {
-        guard let token, !busy else { return }
-        busy = true
-        reset()
-        sheet = false
-        try? await api.logout(token: token)
-        busy = false
-        await load()
-    }
-    private func act(_ kind: String,_ group: PetChannel) {
-        guard !busy else { return }
-        guard let token, signedIn else { pending = (kind,group.id); account(); return }
-        busy = true
-        Task {
-            defer { busy = false }
-            do {
-                let data = try await api.interact(kind, group: group.id, token: token)
-                apply(data)
-                errorText = nil
-                if kind == "hello" || kind == "heart" {
-                    withAnimation(.spring) { pulse += 1; reaction = kind == "hello" ? "hand.wave.fill" : "heart.fill" }
+            Picker("我的内容", selection: $filter) {
+              Text("收藏").tag("收藏")
+              Text("点赞").tag("点赞")
+            }.pickerStyle(.segmented)
+          }
+          let pets =
+            tab == .friends
+            ? timeline?.favorites ?? []
+            : (timeline?.groups ?? []).filter { filter == "收藏" ? $0.saved == true : $0.loved }
+          if pets.isEmpty {
+            Text(tab == .friends ? "还没有关注的爱宠" : "暂无" + filter).foregroundStyle(.secondary)
+          }
+          ForEach(pets) { c in
+            Button {
+              returnTab = tab
+              mine = false
+              selected = c.id
+              tab = .home
+            } label: {
+              HStack {
+                VStack(alignment: .leading) {
+                  Text(c.displayName).font(.headline)
+                  Text(c.title ?? c.species).font(.subheadline)
                 }
-            } catch { await handle(error) }
+                Spacer()
+                Image(systemName: "chevron.right")
+              }.padding().background(.white.opacity(0.1), in: .rect(cornerRadius: 14))
+            }
+          }
+          if tab == .profile {
+            Button("退出登录", role: .destructive) { Task { await logout() } }.disabled(busy)
+          }
         }
+      }.padding(22).frame(maxWidth: .infinity, alignment: .leading)
+    }.refreshable { await load() }.environment(\.colorScheme, .dark)
+  }
+  private func openLive(_ c: PetChannel) {
+    guard signedIn else {
+      account()
+      return
     }
+    notice = nil
+    errorText = nil
+    live = c
+  }
+  private func account() {
+    errorText = nil
+    sheet = true
+  }
+  private func apply(_ data: PetTimeline) {
+    timeline = data
+    if !data.signedIn { mine = false }
+    if !channels.contains(where: { $0.id == selected }) { selected = channels.first?.id }
+    updatePlayback()
+  }
+  private func load() async {
+    guard !busy else { return }
+    busy = true
+    defer { busy = false }
+    do {
+      apply(try await api.timeline(token: token))
+      errorText = nil
+    } catch { handle(error) }
+  }
+  private func handle(_ error: Error) {
+    if Task.isCancelled { return }
+    guard case PetService.Issue.api(let code) = error else {
+      errorText = "连接中断，请检查网络后重试"
+      return
+    }
+    if code == "SIGN_IN" {
+      try? PetSession.save(nil)
+      token = nil
+      timeline = nil
+      mine = false
+      sheet = true
+    }
+    errorText =
+      [
+        "INVALID": "账号或密码不正确", "INPUT": "请检查账号格式", "TAKEN": "该账号已被使用", "INVITE": "邀请码无效、已过期或名额已满",
+        "WEAK_PASSWORD": "请换一个更安全的字母数字组合", "SIGN_IN": "请重新登录", "DISABLED": "当前设备未启用此能力",
+        "QUOTA": "今日演示次数已用完", "GROUP_CLOSED": "素材已下架，请刷新", "SLOW_DOWN": "尝试过于频繁，请稍后再试",
+      ][code] ?? "暂时无法连接爱宠家"
+  }
+  private func login(_ register: Bool, _ name: String, _ password: String, _ invite: String) async {
+    guard !busy else { return }
+    busy = true
+    let intent = pending
+    do {
+      let (key, data) = try await api.signIn(
+        register: register, username: name, password: password, invite: invite)
+      try PetSession.save(key)
+      token = key
+      apply(data)
+      errorText = nil
+      sheet = false
+      busy = false
+      if let intent, let c = data.groups.first(where: { $0.id == intent.1 }) { act(intent.0, c) }
+    } catch {
+      busy = false
+      handle(error)
+    }
+  }
+  private func logout() async {
+    guard let token, !busy else { return }
+    busy = true
+    do {
+      try await api.logout(token: token)
+      try PetSession.save(nil)
+      self.token = nil
+      peer = nil
+      adoptionPet = nil
+      live = nil
+      timeline = nil
+      mine = false
+      returnTab = nil
+      tab = .home
+      requestIDs = [:]
+      notice = nil
+      busy = false
+      await load()
+    } catch {
+      busy = false
+      handle(error)
+    }
+  }
+  private func act(_ kind: String, _ c: PetChannel) {
+    guard !busy else { return }
+    guard let token, signedIn else {
+      pending = (kind, c.id)
+      account()
+      return
+    }
+    let key = c.id + "/" + kind
+    let demo = ["light", "feed"].contains(kind)
+    if demo && requestIDs[key] == nil { requestIDs[key] = UUID().uuidString }
+    busy = true
+    Task {
+      defer { busy = false }
+      do {
+        apply(try await api.interact(kind, group: c.id, token: token, request: requestIDs[key]))
+        requestIDs[key] = nil
+        errorText = nil
+        if demo { notice = "演示回执已送达消息页" }
+      } catch { handle(error) }
+    }
+  }
+  private func read(_ message: TrialMessage) async {
+    guard let token, !busy, !message.seen else { return }
+    busy = true
+    defer { busy = false }
+    do {
+      apply(try await api.read(message.id, token: token))
+      errorText = nil
+    } catch { handle(error) }
+  }
 }
-
-private struct PetAccount: View {
-    let username: String
-    let busy: Bool
-    let error: String?
-    let login: (Bool,String,String) -> Void
-    let logout: () -> Void
-    @State private var register = false
-    @State private var name = ""
-    @State private var password = ""
-    @State private var confirm = ""
-    private var valid: Bool {
-        name.range(of:"^[A-Za-z0-9_]{4,24}$",options:.regularExpression) != nil &&
-        (8...128).contains(password.count) && (!register || confirm == password)
+private struct TrialAlbum: View {
+  let channel: PetChannel
+  @State private var index = 0
+  var body: some View {
+    GeometryReader { geo in
+      let pages = channel.pages ?? []
+      TabView(selection: $index) {
+        ForEach(Array(pages.enumerated()), id: \.offset) { i, p in
+          ZStack {
+            Image(p.image == "dusk" ? "BloomDusk.jpg" : "BloomPoster.jpg").resizable()
+              .scaledToFill().frame(width: geo.size.width, height: geo.size.height).clipped()
+            if let url = p.url {
+              AsyncImage(url: url) { image in
+                image.resizable().scaledToFill()
+              } placeholder: {
+                Color.clear
+              }.frame(width: geo.size.width, height: geo.size.height).clipped()
+            }
+            VStack {
+              Text("\(i+1) / \(pages.count) · 图文").font(.caption.bold())
+              Text(p.text).font(.title3.bold())
+            }.shadow(radius: 4)
+          }.tag(i)
+        }
+      }.tabViewStyle(.page(indexDisplayMode: .never))
     }
-    var body: some View {
-        ScrollView {
-            VStack(spacing: 14) {
-                Image("WelcomeMark").resizable().frame(width: 65,height: 65)
-                    .clipShape(RoundedRectangle(cornerRadius: 16))
-                Text(username.isEmpty ? "欢迎来到爱宠家" : username).font(.title2.bold())
-                if !username.isEmpty {
-                    Text("每天的陪伴，都记在这里。").foregroundStyle(.secondary)
-                    Button("退出登录",role:.destructive,action: logout).buttonStyle(.bordered)
-                } else {
-                    Picker("账户", selection: $register) {
-                        Text("登录").tag(false)
-                        Text("注册").tag(true)
-                    }.pickerStyle(.segmented)
-                    TextField("用户名",text:$name).textContentType(.username)
-                        .autocorrectionDisabled().textInputAutocapitalization(.never).keyboardType(.asciiCapable)
-                        .padding().background(.white,in:RoundedRectangle(cornerRadius: 14))
-                    SecureField("密码",text:$password).textContentType(register ? .newPassword : .password)
-                        .padding().background(.white,in:RoundedRectangle(cornerRadius: 14))
-                    if register {
-                        SecureField("再次输入密码",text:$confirm).textContentType(.newPassword)
-                            .padding().background(.white,in:RoundedRectangle(cornerRadius: 14))
-                        Text("用户名用 4–24 位字母、数字或下划线。密码至少 8 位，包含英文字母和数字。")
-                            .font(.footnote).foregroundStyle(.secondary)
-                        if !confirm.isEmpty && confirm != password { Text("两次输入的密码不一致").font(.caption).foregroundStyle(.red) }
-                    }
-                    if let error { Text(error).font(.footnote).foregroundStyle(.red) }
-                    Button {
-                        login(register,name,password)
-                    } label: {
-                        Text(busy ? "请稍候…" : (register ? "注册并登录" : "登录"))
-                            .frame(maxWidth:.infinity).padding(.vertical, 8)
-                    }.buttonStyle(.borderedProminent).disabled(!valid || busy)
-                }
-            }.padding(24)
-        }.background(cream).tint(jade).preferredColorScheme(.light)
-    }
+  }
 }

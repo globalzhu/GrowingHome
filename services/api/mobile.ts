@@ -11,39 +11,39 @@ import {
   uuid,
   type Runtime,
 } from "./base";
-import type { Store, SQL } from "./db";
+import type { Store } from "./db";
 import { hash, verify } from "./password";
 
+import { conversation, ensureProfile } from "./trial-people";
+import { trialAction, trialHome as home, inviteDigest } from "./mobile-trial";
+const legacy = /^[a-z0-9_]{4,24}$/;
+const email = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/;
+const phone = /^(?:\+[1-9][0-9]{7,14}|1[3-9][0-9]{9})$/;
 const credentials = z.strictObject({
   username: z
     .string()
     .trim()
-    .regex(/^[a-zA-Z0-9_]{4,24}$/)
+    .min(4)
+    .max(254)
     .transform((s) => s.toLowerCase()),
   password: z.string().min(8).max(128),
+  invite: z.string().trim().max(32).optional(),
 });
 const action = z.strictObject({
   group: z.string().regex(/^[a-z0-9-]{1,40}$/),
-  kind: z.enum(["heart", "hello", "follow", "unfollow"]),
+  kind: z.enum([
+    "heart",
+    "unheart",
+    "save",
+    "unsave",
+    "follow",
+    "unfollow",
+    "feed",
+    "light",
+  ]),
+  request: z.uuid().optional(),
 });
 const digest = (token: string) => sha("gh-mobile-v1:" + token);
-const groupQuery = `select g.id, g.species, g.clip, k.data#>>'{unit,age}' as age, (k.data#>>'{unit,count}')::int as count
- from gh_app_groups g join gh_unit_kits k on k.id=g.kit_id
- where k.data#>>'{unit,purpose}'='occupied' and k.data#>>'{unit,species}'=g.species`;
-
-async function home(sql: SQL, uid: string, username: string, today: string) {
-  const groups = await sql(
-    `select g.*,
-    exists(select 1 from gh_app_follows where group_id=g.id and user_id=$1) as following,
-    (select count(distinct day)::int from gh_app_visits where group_id=g.id and user_id=$1) as days,
-    (select count(*)::int from gh_app_visits where group_id=g.id and day=$2 and kind='heart') as hearts,
-    exists(select 1 from gh_app_visits where group_id=g.id and day=$2 and kind='heart' and user_id=$1) as loved,
-    exists(select 1 from gh_app_visits where group_id=g.id and day=$2 and kind='hello' and user_id=$1) as greeted
-    from (${groupQuery}) g order by following desc, g.id`,
-    [uid, today],
-  );
-  return { username, today, groups };
-}
 
 // Separate from staff cookies and the simulator. Public preview never uses a staff or user session.
 export function mountMobile(app: Express, db: Store, env: Runtime) {
@@ -58,8 +58,15 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
         return;
       }
       if (route === "POST /register" || route === "POST /login") {
-        const { username, password } = credentials.parse(req.body);
+        const {
+          username: input,
+          password,
+          invite,
+        } = credentials.parse(req.body);
         const register = route === "POST /register";
+        const contact = email.test(input) || phone.test(input);
+        if (!(contact || (!register && legacy.test(input)))) deny(422, "INPUT");
+        const username = /^1[3-9][0-9]{9}$/.test(input) ? "+86" + input : input;
         const ip = sign(
           env.secret,
           "mobile:" + (req.headers["x-forwarded-for"] ?? req.ip),
@@ -92,30 +99,48 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
               deny(422, "WEAK_PASSWORD");
             if (
               (
-                await sql("select 1 from gh_app_accounts where username=$1", [
-                  username,
-                ])
+                await sql(
+                  "select 1 from gh_app_accounts where username in ($1,$2)",
+                  [
+                    username,
+                    username.startsWith("+86") ? username.slice(3) : username,
+                  ],
+                )
               ).length
             )
               deny(409, "TAKEN");
+            const redeemed =
+              invite &&
+              (await sql(
+                "update gh_trial_invites set remaining=0,used_ms=$2 where digest=$1 and expires_ms>$2 and remaining=1 and used_ms is null and disabled_ms is null returning digest",
+                [inviteDigest(invite), env.now()],
+              ));
+            if (!redeemed?.length) deny(422, "INVITE");
             await sql(
               "insert into users(id,nickname,password_hash,guest,created_ms) values($1,$2,$3,false,$4)",
-              [uid, username, await hash(password), now],
+              [uid, "内测用户", await hash(password), now],
             );
             await sql("insert into gh_app_accounts values($1,$2)", [
               username,
               uid,
             ]);
           } else {
-            const [u] = await sql(
+            const accounts = await sql(
               `select u.id,u.password_hash from gh_app_accounts a join users u on a.user_id=u.id
-              where a.username=$1 and u.deletion_ms is null and not exists(select 1 from customer_bans where user_id=u.id)`,
-              [username],
+              where a.username in ($1,$2) and u.deletion_ms is null and not exists(select 1 from customer_bans where user_id=u.id)`,
+              [username, input],
             );
-            if (!u || !(await verify(u.password_hash, password)))
-              deny(401, "INVALID");
-            uid = u.id;
+            let found = false;
+            for (const u of accounts) {
+              if (await verify(u.password_hash, password)) {
+                uid = u.id;
+                found = true;
+                break;
+              }
+            }
+            if (!found) deny(401, "INVALID");
           }
+          await ensureProfile(sql, uid);
           const token = nonce(),
             until = now + 7 * DAY;
           await sql(
@@ -132,7 +157,16 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
         res.json(result);
         return;
       }
-      if (!["GET /home", "POST /interact", "POST /logout"].includes(route))
+      if (
+        ![
+          "GET /home",
+          "POST /chat",
+          "POST /send",
+          "POST /interact",
+          "POST /read",
+          "POST /logout",
+        ].includes(route)
+      )
         deny(404, "NOT_FOUND");
       const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(
         req.headers.authorization ?? "",
@@ -150,22 +184,24 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
           await sql("delete from sessions where id=$1", [u.id]);
           return { ok: true };
         }
+        if (route === "POST /chat" || route === "POST /send")
+          return conversation(
+            sql,
+            u.user_id,
+            req.body,
+            route === "POST /send",
+            now,
+          );
         if (route === "POST /interact") {
-          const { group, kind } = action.parse(req.body);
-          if (!(await sql(groupQuery + " and g.id=$1", [group])).length)
-            deny(404, "GROUP_CLOSED");
-          if (kind === "follow" || kind === "unfollow") {
-            await sql(
-              kind === "follow"
-                ? "insert into gh_app_follows values($1,$2) on conflict do nothing"
-                : "delete from gh_app_follows where user_id=$1 and group_id=$2",
-              [u.user_id, group],
-            );
-          } else
-            await sql(
-              "insert into gh_app_visits values($1,$2,$3,$4) on conflict do nothing",
-              [u.user_id, group, today, kind],
-            );
+          const { group, kind, request } = action.parse(req.body);
+          await trialAction(sql, u.user_id, group, kind, request, today, now);
+        }
+        if (route === "POST /read") {
+          const { id } = z.strictObject({ id: z.uuid() }).parse(req.body);
+          await sql(
+            "update gh_trial_messages set seen=true where user_id=$1 and id=$2",
+            [u.user_id, id],
+          );
         }
         return home(sql, u.user_id, u.username, today);
       });

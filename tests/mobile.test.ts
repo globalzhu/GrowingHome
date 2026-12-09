@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { database } from "../services/api/db";
+import { hash } from "../services/api/password";
 import { nonce } from "../services/api/base";
 import { server } from "../services/api/server";
 
-test("ECS app registration, isolation, daily interactions, session expiry", async () => {
+test("Mobile trial invitations, publishing, account isolation, reversible marks and demo receipts", async () => {
+  const media = await mkdtemp(join(tmpdir(), "gh-trial-"));
   const db = await database();
   const origin = "https://petgrowing.com";
   const password = nonce();
@@ -21,7 +26,7 @@ test("ECS app registration, isolation, daily interactions, session expiry", asyn
         throw Error("Unexpected mail");
       },
     },
-    ".",
+    media,
     { staffOrigin: origin, mobile: true },
   );
   try {
@@ -30,7 +35,7 @@ test("ECS app registration, isolation, daily interactions, session expiry", asyn
     const url = await app.getUrl();
     const call = async (
       path: string,
-      code: number,
+      code: number | number[],
       body?: object,
       extra: Record<string, string> = {},
     ) =>
@@ -52,7 +57,10 @@ test("ECS app registration, isolation, daily interactions, session expiry", asyn
             res.on("data", (b) => (payload += b));
             res.on("end", () => {
               try {
-                assert.equal(res.statusCode, code, path);
+                assert.ok(
+                  [code].flat().includes(res.statusCode!),
+                  path + " returned " + res.statusCode,
+                );
                 resolve({
                   json: JSON.parse(payload),
                   cookie: res.headers["set-cookie"]?.[0] ?? "",
@@ -66,98 +74,303 @@ test("ECS app registration, isolation, daily interactions, session expiry", asyn
         req.on("error", reject);
         req.end(body ? JSON.stringify(body) : undefined);
       });
-    await db.tx(async (sql) => {
-      await sql("insert into gh_unit_kits values('private',1,$1)", [
-        {
-          unit: {
-            species: "东部锦龟",
-            age: "成年",
-            count: 3,
-            purpose: "occupied",
-            name: "secret",
-          },
-          parts: ["secret"],
-        },
-      ]);
-      await sql(
-        "insert into gh_app_groups values('pond','private','东部锦龟')",
-      );
-    });
-    const path = "/app/v1/",
-      account = { username: "Cloud_1", password: "test-cloud42" };
-    await call(path + "home", 401);
-    await call(path + "auth/guest", 404, {});
-    await call(path + "register", 403, account, {
-      Origin: "https://wrong.test",
-    });
-    await call(path + "register", 422, { ...account, role: "admin" });
-    await call(path + "register", 422, { ...account, password: "12345678" });
-    const { json: registered } = await call(path + "register", 200, account);
-    assert.equal(registered.home.groups[0].count, 3);
-    assert.doesNotMatch(
-      JSON.stringify(registered),
-      /private|secret|device|inventory/,
-    );
-    await call(path + "register", 409, account);
-    await call(path + "login", 401, { ...account, password: "wrong-pass12" });
-    const bearer = { Authorization: "Bearer " + registered.token };
-    await call("/admin/v1/equipment", 401, undefined, bearer);
+    const path = "/app/v1/";
     const admin = await call("/admin/v1/auth/login", 200, {
       role: "admin",
       password,
     });
-    await call(path + "home", 401, undefined, {
+    const staff = {
       Cookie: admin.cookie.split(";")[0],
-    });
-    const preview = (await call(path + "feed", 200)).json;
-    assert.equal(preview.username, "");
-    assert.equal(preview.groups[0].following, false);
-    for (const kind of ["follow", "unfollow", "follow"]) {
-      const result = (
-        await call(path + "interact", 200, { group: "pond", kind }, bearer)
-      ).json;
-      assert.equal(result.groups[0].following, kind === "follow");
-      assert.equal(result.groups[0].days, 0);
-    }
-    assert.equal(
-      (await call(path + "feed", 200)).json.groups[0].following,
-      false,
+      "X-CSRF-Token": admin.json.csrf,
+    };
+    const adminBase = "/admin/v1/mobile-trial";
+    const editor = (await call(adminBase, 200, undefined, staff)).json;
+    assert.equal(editor.items.length, 5);
+    const pet = editor.items[0];
+    const edit = {
+      content: { ...pet.content, title: "本次隔离编辑" },
+      revision: pet.revision,
+      published: false,
+    };
+    await call(adminBase + "/" + pet.id, 403, edit, { Cookie: staff.Cookie });
+    await call(adminBase + "/" + pet.id, 200, edit, staff);
+    await call(adminBase + "/" + pet.id, 409, edit, staff);
+    assert.equal((await call(path + "feed", 200)).json.groups.length, 4);
+    await call(
+      adminBase + "/" + pet.id,
+      200,
+      { ...edit, published: true, revision: pet.revision + 1 },
+      staff,
     );
-    const act = { group: "pond", kind: "heart" };
-    await call(path + "interact", 422, { ...act, kind: "feed" }, bearer);
-    await call(path + "interact", 404, { ...act, group: "none" }, bearer);
-    for (const kind of ["heart", "heart", "hello"]) {
-      const { json } = await call(
-        path + "interact",
-        200,
-        { ...act, kind },
-        bearer,
+    assert.equal(
+      (await call(path + "feed", 200)).json.groups[0].title,
+      edit.content.title,
+    );
+    for (const [format, file] of [
+      ["jpg", "BloomDusk.jpg"],
+      ["mp4", "Bloom.mp4"],
+    ]) {
+      const data = (await readFile("apps/ios/GrowingHome/" + file)).toString(
+        "base64",
       );
-      assert.equal(json.groups[0].days, 1);
-      assert.equal(json.groups[0].hearts, 1);
+      const {
+        json: { name },
+      } = await call("/admin/v1/trial-media", 200, { format, data }, staff);
+      const asset = async () => {
+        const response = await new Promise<{ code: number; size: number }>(
+          (resolve, reject) => {
+            const req = request(
+              url + path + "assets/" + name,
+              { headers: { host: "petgrowing.com", range: "bytes=0-31" } },
+              (r) => {
+                let size = 0;
+                r.on("data", (b) => (size += b.length));
+                r.on("end", () => resolve({ code: r.statusCode!, size }));
+              },
+            );
+            req.on("error", reject);
+            req.end();
+          },
+        );
+        return response;
+      };
+      assert.equal((await asset()).code, 404);
+      const updated = (await call(adminBase, 200, undefined, staff)).json
+        .items[0];
+      const content =
+        format === "jpg"
+          ? {
+              ...updated.content,
+              format: "album",
+              pages: [{ image: name, text: "内测照片" }],
+            }
+          : { ...updated.content, format: "video", clip: name };
+      await call(
+        adminBase + "/" + pet.id,
+        200,
+        { revision: updated.revision, content, published: true },
+        staff,
+      );
+      assert.deepEqual(await asset(), { code: 206, size: 32 });
+      await call(
+        adminBase + "/" + pet.id,
+        200,
+        { revision: updated.revision + 1, content, published: false },
+        staff,
+      );
+      assert.equal((await asset()).code, 404);
+      await call(
+        adminBase + "/" + pet.id,
+        200,
+        {
+          revision: updated.revision + 2,
+          content: pet.content,
+          published: true,
+        },
+        staff,
+      );
     }
-    await call(path + "logout", 200, {}, bearer);
-    await call(path + "home", 401, undefined, bearer);
-    const { json: again } = await call(path + "login", 200, account);
-    assert.equal(again.home.groups[0].greeted, true);
-    const session = { Authorization: "Bearer " + again.token };
-    now += 86400000;
-    const { json: next } = await call(path + "interact", 200, act, session);
-    assert.equal(next.groups[0].days, 2);
-    await db.tx((sql) =>
-      sql(
-        "update gh_unit_kits set data=jsonb_set(data,'{unit,purpose}','\"bench\"')",
+    await call(
+      "/admin/v1/trial-media",
+      422,
+      { format: "mp4", data: "AAAA" },
+      staff,
+    );
+    const issueBatch = await call(
+      "/admin/v1/trial-invites",
+      200,
+      { count: 3, hours: 1 },
+      staff,
+    );
+    assert.equal(new Set(issueBatch.json.codes).size, 3);
+    const [disabled, expired] = issueBatch.json.codes;
+    const record = (
+      await call(adminBase, 200, undefined, staff)
+    ).json.invites.find((v: any) => v.suffix === disabled.slice(-6));
+    await call(
+      "/admin/v1/trial-invites/" + record.id + "/disable",
+      200,
+      {},
+      staff,
+    );
+    await call(path + "register", 422, {
+      username: "disabled@example.test",
+      password: "demo-pass123",
+      invite: disabled,
+    });
+    const invitation = async (count: number) =>
+      (await call("/admin/v1/trial-invites", 200, { count, hours: 1 }, staff))
+        .json.codes[0];
+    const account = {
+      username: "Trial@Example.test",
+      password: "test-cloud42",
+      invite: await invitation(1),
+    };
+    await call(path + "register", 403, account, {
+      Origin: "https://wrong.test",
+    });
+    await call(path + "register", 422, { ...account, invite: "wrong" });
+    await call(path + "register", 422, { ...account, username: "invalid" });
+    await call(path + "register", 422, { ...account, password: "12345678" });
+    const attempts = await Promise.all(
+      [account, { ...account, username: "second@example.test" }].map((a) =>
+        call(path + "register", [200, 422], a),
       ),
     );
-    assert.deepEqual(
-      (await call(path + "home", 200, undefined, session)).json.groups,
-      [],
+    assert.equal(attempts.filter((a) => a.json.code === "INVITE").length, 1);
+    const registered = attempts.find((a) => a.json.token)!.json;
+    const bearer = { Authorization: "Bearer " + registered.token };
+    assert.equal(registered.home.groups.length, 5);
+    await call("/admin/v1/mobile-trial", 401, undefined, bearer);
+    await call(path + "home", 401, undefined, { Cookie: staff.Cookie });
+    const interact = async (
+      kind: string,
+      id = pet.id,
+      code = 200,
+      request?: string,
+    ) =>
+      (
+        await call(
+          path + "interact",
+          code,
+          { kind, group: id, request },
+          bearer,
+        )
+      ).json;
+    for (const [kind, key] of [
+      ["follow", "following"],
+      ["save", "saved"],
+      ["heart", "loved"],
+    ]) {
+      assert.equal((await interact(kind)).groups[0][key], true);
+      assert.equal((await interact(kind)).groups[0][key], true);
+      assert.equal((await interact("un" + kind)).groups[0][key], false);
+    }
+    assert.equal((await call(path + "feed", 200)).json.messages.length, 0);
+    now += 601000;
+    const newAccount = async (username: string) =>
+      (
+        await call(path + "register", 200, {
+          username,
+          password: "local-pwd123",
+          invite: await invitation(1),
+        })
+      ).json;
+    const owner = await newAccount("owner@example.test"),
+      stranger = await newAccount("neutral@example.test");
+    const priv = (s: any) => ({ Authorization: "Bearer " + s.token });
+    const peer = owner.home.me.id;
+    const decision = (await call(adminBase, 200, undefined, staff)).json
+      .items[0];
+    await call(
+      adminBase + "/" + pet.id,
+      200,
+      {
+        ...edit,
+        content: pet.content,
+        published: true,
+        revision: decision.revision,
+        adopter: peer,
+        adoptable: true,
+      },
+      staff,
     );
-    await call(path + "interact", 404, act, session);
-    now += 6 * 86400000;
-    await call(path + "home", 401, undefined, session);
+    const group = (await call(path + "home", 200, undefined, bearer)).json
+      .groups[0];
+    assert.equal(group.adoption, "已认养");
+    assert.equal(group.owner.id, peer);
+    assert.doesNotMatch(JSON.stringify(group.owner), /@|password|username/);
+    assert.equal((await call(path + "feed", 200)).json.groups[0].owner, null);
+    const note = {
+      peer,
+      text: "今天的照片收到了",
+      request: crypto.randomUUID(),
+    };
+    await call(path + "send", 401, note);
+    await call(path + "send", 200, note, bearer);
+    assert.equal(
+      (await call(path + "send", 200, note, bearer)).json.items.length,
+      1,
+    );
+    assert.equal(
+      (await call(path + "home", 200, undefined, priv(stranger))).json.threads
+        .length,
+      0,
+    );
+    assert.equal(
+      (await call(path + "chat", 200, { peer }, priv(stranger))).json.items
+        .length,
+      0,
+    );
+    const reply = {
+      peer: registered.home.me.id,
+      text: "谢谢关心",
+      request: crypto.randomUUID(),
+    };
+    await call(path + "send", 200, reply, priv(owner));
+    assert.equal(
+      (await call(path + "chat", 200, { peer }, bearer)).json.items[1].body,
+      reply.text,
+    );
+    const state = (
+      await call(adminBase, 200, undefined, staff)
+    ).json.invites.find((v: any) => v.suffix === account.invite.slice(-6));
+    assert.equal(state.state, "已用");
+    assert.ok(state.used);
+    const req = crypto.randomUUID();
+    now += 1000;
+    const demo = await interact("feed", pet.id, 200, req);
+    assert.match(demo.messages[0].body, /演示回执/);
+    assert.equal(
+      (await interact("feed", pet.id, 200, req)).messages.length,
+      demo.messages.length,
+    );
+    await interact("feed", pet.id, 429, crypto.randomUUID());
+    await interact("light", pet.id, 409, crypto.randomUUID());
+    await interact("feed", "painted-2", 409, crypto.randomUUID());
+    await interact("hello", pet.id, 422);
+    await call(path + "read", 200, { id: demo.messages[0].id }, bearer);
+    assert.equal(
+      (await call(path + "home", 200, undefined, bearer)).json.messages[0].seen,
+      true,
+    );
+    await call(path + "logout", 200, {}, bearer);
+    await call(path + "home", 401, undefined, bearer);
+    now += 601000;
+    const invite = await invitation(2);
+    await call(path + "register", 200, {
+      username: "13800001111",
+      password: account.password,
+      invite,
+    });
+    const phone = { username: "+8613800001111", password: account.password };
+    await call(path + "login", 200, phone);
+    await call(path + "login", 401, { ...phone, password: "wrong-pass1" });
+    await db.tx(async (sql) => {
+      await sql(
+        "insert into users(id,nickname,password_hash,guest,created_ms) values('legacy','trial',$1,false,$2)",
+        [await hash(account.password), now],
+      );
+      await sql("insert into gh_app_accounts values('cloud_1','legacy')");
+    });
+    await call(path + "login", 200, {
+      username: "Cloud_1",
+      password: account.password,
+    });
+    now += 3600000;
+    await call(path + "register", 422, {
+      ...account,
+      invite: expired,
+      username: "late@example.test",
+    });
+    const again = await call(path + "login", 200, phone);
+    now += 7 * 86400000;
+    await call(path + "home", 401, undefined, {
+      Authorization: "Bearer " + again.json.token,
+    });
   } finally {
     await app.close();
     await db.close();
+    await rm(media, { recursive: true, force: true });
   }
 });

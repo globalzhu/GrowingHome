@@ -1,0 +1,225 @@
+import { activeProfiles, peopleHome } from "./trial-people";
+import { uploadTrialMedia, requireTrialAssets } from "./trial-media";
+import { randomBytes } from "node:crypto";
+import type { Op } from "../../packages/contracts/registry";
+import type { TrialContent } from "../../packages/contracts/mobile-trial";
+import { deny, sha, uuid, type Context } from "./base";
+import type { SQL } from "./db";
+
+export const inviteDigest = (code: string) =>
+  sha("mobile-invite:" + code.trim().toUpperCase());
+export async function trialDesk(op: Op, c: Context, media: string) {
+  if (
+    op !== "trialDesk" &&
+    op !== "trialEdit" &&
+    op !== "trialInvite" &&
+    op !== "trialDisable" &&
+    op !== "trialMembers" &&
+    op !== "trialMedia"
+  )
+    return;
+  if (c.staff?.actor !== "admin") deny(403, "FORBIDDEN");
+  if (op === "trialMembers") {
+    const q = String(c.query.q ?? "")
+      .trim()
+      .slice(0, 80);
+    return {
+      items: await c.sql(
+        `select id,nickname from (${activeProfiles}) p where strpos(id,$1)>0 or strpos(nickname,$1)>0 order by nickname,id limit 60`,
+        [q],
+      ),
+    };
+  }
+  if (op === "trialDisable") {
+    const result = await c.sql(
+      "update gh_trial_invites set disabled_ms=$1,remaining=0 where code_id=$2 and used_ms is null and disabled_ms is null returning digest",
+      [c.now, c.params.id],
+    );
+    if (!result.length) deny(409, "TRIAL_STALE");
+    return { ok: true };
+  }
+  if (op === "trialMedia")
+    return uploadTrialMedia(media, c.body.format, c.body.data);
+  if (op === "trialDesk")
+    return {
+      invites: await c.sql(
+        `select code_id as id,suffix,expires_ms::float8 as expires,used_ms::float8 as used,
+        case when used_ms is not null then '已用' when disabled_ms is not null then '已停用' when expires_ms<=$1 then '过期' else '未用' end as state
+        from gh_trial_invites order by created_ms desc nulls last,code_id desc`,
+        [c.now],
+      ),
+      items: await c.sql(
+        "select id,species,revision,published,content,adoptable,adopter from gh_trial_pets order by sort_order",
+      ),
+    };
+  if (op === "trialInvite") {
+    const codes: string[] = [];
+    const expires = c.now + c.body.hours * 3600000;
+    for (let i = 0; i < c.body.count; i++) {
+      const code = randomBytes(8).toString("hex").toUpperCase();
+      await c.sql(
+        "insert into gh_trial_invites(digest,expires_ms,remaining,code_id,suffix,created_ms) values($1,$2,1,$3,$4,$5)",
+        [inviteDigest(code), expires, uuid(), code.slice(-6), c.now],
+      );
+      codes.push(code);
+    }
+    return { codes, expires };
+  }
+  const { content, revision, published } = c.body;
+  await requireTrialAssets(media, [
+    content.clip,
+    ...content.pages.map((p: TrialContent["pages"][number]) => p.image),
+  ]);
+  if (
+    c.body.adopter &&
+    !(
+      await c.sql(`select 1 from (${activeProfiles}) p where id=$1`, [
+        c.body.adopter,
+      ])
+    ).length
+  )
+    deny(422, "MEMBER_UNAVAILABLE");
+  const rows = await c.sql(
+    "update gh_trial_pets set content=$1,published=$2,adoptable=coalesce($5,adoptable),adopter=case when $6 then $7 else adopter end,revision=revision+1 where id=$3 and revision=$4 returning id",
+    [
+      JSON.stringify(content),
+      published,
+      c.params.id,
+      revision,
+      c.body.adoptable ?? null,
+      "adopter" in c.body,
+      c.body.adopter ?? null,
+    ],
+  );
+  if (!rows.length) deny(409, "TRIAL_STALE");
+  return { ok: true };
+}
+
+function capability(species: string, binding: TrialContent["binding"]) {
+  if (
+    binding === "feeder" &&
+    ["剃刀龟", "东部锦龟", "孔雀鱼"].includes(species)
+  )
+    return "feed";
+  if (binding === "lamp" && ["剃刀龟", "东部锦龟"].includes(species))
+    return "light";
+  return null;
+}
+export async function trialHome(
+  sql: SQL,
+  uid: string,
+  username: string,
+  today: string,
+) {
+  const pets = await sql(
+    `select p.id,p.species,p.content,p.adoptable,a.id as owner,a.nickname,
+    (select count(*)::int from gh_trial_marks where pet_id=p.id and kind='heart') hearts,
+    array(select kind from gh_trial_marks where pet_id=p.id and user_id=$1) marks
+    from gh_trial_pets p left join (${activeProfiles}) a on a.id=p.adopter where published order by sort_order`,
+    [uid],
+  );
+  const messages = uid
+    ? await sql(
+        `select id,body,created_ms::float8 as time,seen from gh_trial_messages
+    where user_id=$1 order by created_ms desc,id limit 80`,
+        [uid],
+      )
+    : [];
+  return {
+    username,
+    today,
+    ...(await peopleHome(sql, uid)),
+    messages,
+    groups: pets.map(
+      ({ id, species, content, hearts, marks, adoptable, owner, nickname }) => {
+        const { binding, ...fields } = content as TrialContent;
+        return {
+          id,
+          species,
+          ...fields,
+          adoption: owner ? "已认养" : adoptable ? "可认养" : "暂不开放",
+          owner: uid && owner ? { id: owner, nickname } : null,
+          capability: capability(species, binding),
+          hearts,
+          following: marks.includes("follow"),
+          loved: marks.includes("heart"),
+          saved: marks.includes("save"),
+          age: "内测素材",
+          count: 1,
+          days: 0,
+          greeted: false,
+        };
+      },
+    ),
+  };
+}
+export async function trialAction(
+  sql: SQL,
+  uid: string,
+  group: string,
+  kind: string,
+  request: string | undefined,
+  today: string,
+  now: number,
+) {
+  const [pet] = await sql(
+    "select species,content from gh_trial_pets where id=$1 and published for update",
+    [group],
+  );
+  if (!pet) deny(404, "GROUP_CLOSED");
+  const { name, binding } = pet.content as TrialContent;
+  if (kind === "feed" || kind === "light") {
+    if (!request || capability(pet.species, binding) !== kind)
+      deny(409, "DISABLED");
+    const [already] = await sql(
+      "select pet_id,action from gh_trial_messages where user_id=$1 and request_id=$2",
+      [uid, request],
+    );
+    if (already) {
+      if (already.pet_id !== group || already.action !== kind)
+        deny(409, "REQUEST_CONFLICT");
+      return;
+    }
+    const [used] = await sql(
+      "select count(*)::int n from gh_trial_messages where user_id=$1 and pet_id=$2 and action=$3 and day=$4",
+      [uid, group, kind, today],
+    );
+    if (used.n >= 1) deny(429, "QUOTA");
+    // Trial bindings only produce inbox receipts. There is no gateway/worker dispatch here.
+    await sql(
+      "insert into gh_trial_messages(id,user_id,pet_id,body,created_ms,request_id,action,day) values($1,$2,$3,$4,$5,$6,$7,$8)",
+      [
+        uuid(),
+        uid,
+        group,
+        name +
+          " · " +
+          (kind === "feed" ? "喂食" : "灯光互动") +
+          "演示回执（未执行硬件命令）",
+        now,
+        request,
+        kind,
+        today,
+      ],
+    );
+    return;
+  }
+  const remove = kind.startsWith("un");
+  const mark = remove ? kind.slice(2) : kind;
+  if (remove)
+    await sql(
+      "delete from gh_trial_marks where user_id=$1 and pet_id=$2 and kind=$3",
+      [uid, group, mark],
+    );
+  else {
+    const inserted = await sql(
+      "insert into gh_trial_marks values($1,$2,$3) on conflict do nothing returning kind",
+      [uid, group, mark],
+    );
+    if (mark === "follow" && inserted.length)
+      await sql(
+        "insert into gh_trial_messages(id,user_id,pet_id,body,created_ms) values($1,$2,$3,$4,$5)",
+        [uuid(), uid, group, "已关注" + name + "，可以在朋友页找到它。", now],
+      );
+  }
+}

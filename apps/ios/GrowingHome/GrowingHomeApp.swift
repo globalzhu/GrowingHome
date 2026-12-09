@@ -122,18 +122,20 @@ import ImageIO
     func action(_ f:@escaping @MainActor () async throws -> Void)async {do{try await f()}catch{banner=error.localizedDescription}}
 }
 @main struct GrowingHomeApp:App {
-    @State private var park=Park()
-    @Environment(\.scenePhase) private var phase
     var body:some Scene {WindowGroup {
         if HomeTrialState.localMode {
             HomeTrialView()
         } else if Bundle.main.object(forInfoDictionaryKey: "GHAPIOrigin") as? String == PetService.origin {
             PetFeed()
         } else {
-            connectedHome
+            ConnectedParkHome()
         }
     }}
-    private var connectedHome: some View {
+}
+private struct ConnectedParkHome: View {
+    @State private var park=Park()
+    @Environment(\.scenePhase) private var phase
+    var body: some View {
         GrowingHomeRoot().environment(park).onOpenURL{url in park.open(url)}.onContinueUserActivity(NSUserActivityTypeBrowsingWeb){activity in if let url=activity.webpageURL{park.open(url)}}.task{await park.load()}.task{await park.watchNetwork()}.task(id:phase){if phase == .active {await park.resetAtMidnight()}}.task(id:(park.profile?.id ?? "")+String(phase == .active)){
         guard phase == .active,park.profile != nil else{return}
         while !Task.isCancelled {

@@ -1,0 +1,397 @@
+import React, { useState } from "react";
+import { useRead, type Desk } from "./SupportCommon";
+import type {
+  TrialContent,
+  TrialPet,
+} from "../../../packages/contracts/mobile-trial";
+
+function Editor({ pet, desk }: { pet: TrialPet; desk: Desk }) {
+  const [content, set] = useState(pet.content),
+    [published, publish] = useState(pet.published);
+  const [adoptable, open] = useState(pet.adoptable),
+    [adopter, assign] = useState(pet.adopter ?? ""),
+    [query, search] = useState("");
+  const members = useRead(desk, "trialMembers", { q: query }).data?.items ?? [];
+  function field<K extends keyof TrialContent>(k: K, v: TrialContent[K]) {
+    set({ ...content, [k]: v });
+  }
+  async function upload(
+    file: File | undefined,
+    format: "jpg" | "mp4",
+    apply: (name: string) => void,
+  ) {
+    if (!file) return;
+    await desk.run(async () => {
+      if (file.size > 7 * 1024 * 1024) throw Error("素材上限为 7 MiB");
+      const data = await new Promise<string>((resolve, reject) => {
+        const r = new FileReader();
+        r.onerror = () => reject(Error("无法读取文件"));
+        r.onload = () => resolve(String(r.result).split(",")[1]);
+        r.readAsDataURL(file);
+      });
+      const result = await desk.api("trialMedia", { format, data });
+      apply(result.name);
+    });
+  }
+  return (
+    <form
+      className="trial-editor"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void desk.run(async () => {
+          await desk.api(
+            "trialEdit",
+            {
+              revision: pet.revision,
+              published,
+              content,
+              adoptable,
+              adopter: adopter || null,
+            },
+            pet.id,
+          );
+          await desk.refresh();
+        });
+      }}
+    >
+      <h2>
+        {pet.species} · {pet.content.name}
+      </h2>
+      <fieldset>
+        <legend>认养设置</legend>
+        <label>
+          <input
+            type="checkbox"
+            checked={adoptable}
+            onChange={(e) => open(e.target.checked)}
+          />
+          开放认养
+        </label>
+        <label>
+          查找注册用户（昵称或公开 ID）
+          <input value={query} onChange={(e) => search(e.target.value)} />
+        </label>
+        <label>
+          认养人
+          <select value={adopter} onChange={(e) => assign(e.target.value)}>
+            <option value="">尚未分配</option>
+            {adopter &&
+              !members.some((m: { id: string }) => m.id === adopter) && (
+                <option value={adopter}>{adopter}</option>
+              )}
+            {members.map((m: { id: string; nickname: string }) => (
+              <option key={m.id} value={m.id}>
+                {m.nickname} · {m.id}
+              </option>
+            ))}
+          </select>
+        </label>
+      </fieldset>
+      <label>
+        名称
+        <input
+          required
+          maxLength={30}
+          value={content.name}
+          onChange={(e) => field("name", e.target.value)}
+        />
+      </label>
+      <label>
+        标题
+        <input
+          required
+          maxLength={80}
+          value={content.title}
+          onChange={(e) => field("title", e.target.value)}
+        />
+      </label>
+      <label>
+        首页介绍
+        <textarea
+          required
+          maxLength={240}
+          value={content.intro}
+          onChange={(e) => field("intro", e.target.value)}
+        />
+      </label>
+      <label>
+        内容形式
+        <select
+          value={content.format}
+          onChange={(e) =>
+            field("format", e.target.value as TrialContent["format"])
+          }
+        >
+          <option value="video">短视频</option>
+          <option value="album">图文</option>
+          <option value="live">直播预告</option>
+        </select>
+      </label>
+      {content.format === "video" && (
+        <label>
+          已发布 MP4 文件名（留空使用原创动态插画）
+          <input
+            value={content.clip}
+            onChange={(e) => field("clip", e.target.value)}
+          />
+        </label>
+      )}
+      {content.format === "video" && (
+        <label>
+          上传短视频（MP4，最多 7 MiB）
+          <input
+            disabled={desk.busy}
+            type="file"
+            accept="video/mp4"
+            onChange={(e) =>
+              void upload(e.target.files?.[0], "mp4", (v) => field("clip", v))
+            }
+          />
+        </label>
+      )}
+      {content.format === "album" && (
+        <fieldset>
+          <legend>图文分页</legend>
+          {content.pages.map((p, i) => (
+            <div key={i}>
+              <label>
+                第 {i + 1} 页插画
+                <select
+                  value={p.image}
+                  onChange={(e) =>
+                    field(
+                      "pages",
+                      content.pages.map((v, j) =>
+                        i === j
+                          ? { ...v, image: e.target.value as typeof p.image }
+                          : v,
+                      ),
+                    )
+                  }
+                >
+                  {p.image.startsWith("asset-") && (
+                    <option value={p.image}>已上传图片</option>
+                  )}
+                  <option value="dawn">晨光</option>
+                  <option value="dusk">暮色</option>
+                </select>
+              </label>
+              <label>
+                上传第 {i + 1} 页图片（JPEG，最多 7 MiB）
+                <input
+                  disabled={desk.busy}
+                  type="file"
+                  accept="image/jpeg"
+                  onChange={(e) =>
+                    void upload(e.target.files?.[0], "jpg", (name) =>
+                      field(
+                        "pages",
+                        content.pages.map((v, j) =>
+                          j === i ? { ...v, image: name } : v,
+                        ),
+                      ),
+                    )
+                  }
+                />
+              </label>
+              <label>
+                图说
+                <input
+                  required
+                  maxLength={100}
+                  value={p.text}
+                  onChange={(e) =>
+                    field(
+                      "pages",
+                      content.pages.map((v, j) =>
+                        i === j ? { ...v, text: e.target.value } : v,
+                      ),
+                    )
+                  }
+                />
+              </label>
+              <button
+                type="button"
+                disabled={content.pages.length === 1}
+                onClick={() =>
+                  field(
+                    "pages",
+                    content.pages.filter((_, j) => j !== i),
+                  )
+                }
+              >
+                移除此页
+              </button>
+            </div>
+          ))}
+          <button
+            type="button"
+            disabled={content.pages.length >= 9}
+            onClick={() =>
+              field("pages", [
+                ...content.pages,
+                { image: "dawn", text: "晨光" },
+              ])
+            }
+          >
+            添加一页
+          </button>
+        </fieldset>
+      )}
+      {content.format === "live" && (
+        <label>
+          直播预告
+          <input
+            required
+            maxLength={160}
+            value={content.liveNote}
+            onChange={(e) => field("liveNote", e.target.value)}
+          />
+        </label>
+      )}
+      <label>
+        演示设备绑定
+        <select
+          value={content.binding}
+          onChange={(e) =>
+            field("binding", e.target.value as TrialContent["binding"])
+          }
+        >
+          <option value="none">未绑定</option>
+          <option value="feeder">虚拟喂食器</option>
+          {pet.species !== "孔雀鱼" && <option value="lamp">虚拟互动灯</option>}
+        </select>
+      </label>
+      <label>
+        <input
+          type="checkbox"
+          checked={published}
+          onChange={(e) => publish(e.target.checked)}
+        />{" "}
+        发布至移动端
+      </label>
+      <button disabled={desk.busy}>保存发布状态与内容</button>
+    </form>
+  );
+}
+export function TrialDesk(desk: Desk) {
+  const data = useRead(desk, "trialDesk"),
+    pets: TrialPet[] = data.data?.items ?? [];
+  const [id, select] = useState(""),
+    [code, issued] = useState(""),
+    [hours, duration] = useState(24),
+    [count, limit] = useState(1);
+  const pet = pets.find((x) => x.id === id) ?? pets[0];
+  return (
+    <section className="trial-desk">
+      <header>
+        <h1>爱宠家内测</h1>
+        <p>内测素材 · 五只独立展示宠物，互动仅生成演示回执。</p>
+      </header>
+      {data.failure && <p role="alert">{data.failure}</p>}
+      <div className="trial-columns">
+        <aside>
+          {pets.map((p) => (
+            <button
+              key={p.id}
+              aria-pressed={pet?.id === p.id}
+              onClick={() => select(p.id)}
+            >
+              {p.content.name} · {p.species} ·{" "}
+              {p.published ? "已发布" : "已下架"}
+            </button>
+          ))}
+        </aside>
+        {pet && (
+          <Editor key={pet.id + ":" + pet.revision} pet={pet} desk={desk} />
+        )}
+      </div>
+      <form
+        className="trial-editor"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void desk.run(async () => {
+            const r = await desk.api("trialInvite", { hours, count });
+            issued(r.codes.join("\n"));
+            await desk.refresh();
+          });
+        }}
+      >
+        <h2>签发内测邀请码</h2>
+        <label>
+          有效小时
+          <input
+            type="number"
+            min="1"
+            max="720"
+            required
+            value={hours}
+            onChange={(e) => duration(+e.target.value)}
+          />
+        </label>
+        <label>
+          生成单次码数量
+          <input
+            type="number"
+            min="1"
+            max="50"
+            required
+            value={count}
+            onChange={(e) => limit(+e.target.value)}
+          />
+        </label>
+        <button disabled={desk.busy}>签发邀请码</button>
+        {code && (
+          <output>
+            本次邀请码 <pre>{code}</pre>
+          </output>
+        )}
+      </form>
+      <h2>邀请码使用记录</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>末六位</th>
+            <th>状态</th>
+            <th>到期时间</th>
+            <th>使用时间</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          {(data.data?.invites ?? []).map(
+            (v: {
+              id: string;
+              suffix: string | null;
+              state: string;
+              used: number | null;
+              expires: number;
+            }) => (
+              <tr key={v.id}>
+                <td>{v.suffix ?? "旧版码"}</td>
+                <td>{v.state}</td>
+                <td>{new Date(v.expires).toLocaleString()}</td>
+                <td>{v.used ? new Date(v.used).toLocaleString() : "—"}</td>
+                <td>
+                  {v.state === "未用" && (
+                    <button
+                      disabled={desk.busy}
+                      onClick={() =>
+                        void desk.run(async () => {
+                          await desk.api("trialDisable", {}, v.id);
+                          await desk.refresh();
+                        })
+                      }
+                    >
+                      停用
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ),
+          )}
+        </tbody>
+      </table>
+    </section>
+  );
+}

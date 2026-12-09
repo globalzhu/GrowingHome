@@ -105,6 +105,7 @@ const groups: [string, string, string[]][] = [
     "陪伴与内容",
     "people",
     [
+      "爱宠家内测",
       "陪伴指标",
       "认养管理",
       "真正领养",
@@ -145,6 +146,7 @@ const labels: Record<string, string> = {
   小屋与设备: "小屋与设备",
 };
 const routes: Record<string, string> = {
+  "mobile-trial":"爱宠家内测",
   overview: "工作概览",
   equipment: "设备台账",
   fleet: "小屋与设备",
@@ -191,7 +193,7 @@ export function WorkspaceNav({
   const [query, set] = useState("");
   const modal = useRef<HTMLDialogElement>(null);
   const quick = singleRoom
-    ? ["我的房间", "饲养单元", "设备台账"]
+    ? ["我的房间", "饲养单元", "设备台账", ...tabs.filter(t=>t==="爱宠家内测")]
     : Object.keys(favorites).filter((t) => tabs.includes(t));
   const title = singleRoom
     ? tab === "工作概览" || tab === "小屋与设备"

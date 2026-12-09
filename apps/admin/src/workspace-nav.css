@@ -434,3 +434,11 @@
 .gh-app > main > nav.gh-nav button {
   position: relative;
 }
+
+.trial-desk {max-width: 1050px;margin: 24px auto;color:#183d30}
+.trial-columns {display:grid;grid-template-columns:240px 1fr;gap:24px;align-items:start}
+.trial-columns aside,.trial-editor {display:grid;gap:12px;padding:20px;border:1px solid #d6e4db;border-radius:14px;background:white}
+.trial-columns aside button[aria-pressed=true] {background:#165640;color:white}
+.trial-editor label {display:grid;gap:5px}
+.trial-editor label:has(input[type=checkbox]) {display:flex}
+.trial-editor {margin-bottom:18px}

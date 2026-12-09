@@ -1,4 +1,6 @@
 import { mountMobile } from "./mobile";
+import {mountTrialMedia} from "./trial-media";
+import {trialDesk} from "./mobile-trial";
 import {unitKits} from "./unit-kits";
 import { equipment } from "./equipment";
 import { aquatic } from "./aquatic";
@@ -126,7 +128,7 @@ export async function server(
     app.use("/api/v1/pets/:id/voice", express.json({ limit: "430kb" }));
   }
   app.use(
-    ["/admin/v1/tasks/:id/complete", "/admin/v1/wishlist/:id/advance"],
+    ["/admin/v1/trial-media", "/admin/v1/tasks/:id/complete", "/admin/v1/wishlist/:id/advance"],
     express.json({ limit: "11mb" }),
   );
   app.use(
@@ -147,7 +149,10 @@ export async function server(
       },
     }),
   );
-  if (options?.mobile) mountMobile(app, db, env);
+  if (options?.mobile) {
+    mountTrialMedia(app,db,mediaDir);
+    mountMobile(app, db, env);
+  }
   const closePlayMedia = staffOnly ? undefined : mountPlayMedia(app, db, env);
   app.use("/staff", express.static(resolve("apps/admin/dist")));
   if (!staffOnly) mountPublicMedia(app, db, env, mediaDir);
@@ -248,6 +253,7 @@ export async function server(
                   deny(403, "COMMUNITY_MUTED", { until_ms: mute.until_ms });
               }
               const data =
+                (await trialDesk(op, c, mediaDir)) ??
                 (await unitKits(op, c)) ??
                 (await equipment(op, c)) ??
                 (await aquatic(op, c)) ??
@@ -356,7 +362,7 @@ export async function server(
                     (op === "saveFleet" || op === "removeFleet"
                       ? c.body.id
                       : op),
-                  [
+                  op === "trialMedia" ? {name:(valid as {name:string}).name} : [
                     "createFarmBatch",
                     "saveFarmRule",
                     "createBrood",

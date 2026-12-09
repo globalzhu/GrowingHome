@@ -1,99 +1,140 @@
-import SwiftUI
 import AVFoundation
+import SwiftUI
+import os
 
-private final class MovieSurface: UIView {
-    override class var layerClass: AnyClass { AVPlayerLayer.self }
-    var screen: AVPlayerLayer { layer as! AVPlayerLayer }
-    let player = AVQueuePlayer()
-    var loop: AVPlayerLooper?
-    var status: NSKeyValueObservation?
-    var ready: NSKeyValueObservation?
-    var currentURL: URL?
-    var active = false
+private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .pointsOfInterest)
 
-    func show(_ url: URL?, playing: Bool, onReady: @escaping (Bool) -> Void) {
-        active = playing
-        if let url, currentURL != url {
-            currentURL = url
-            status = nil
-            ready = nil
-            loop?.disableLooping()
-            player.removeAllItems()
-            player.isMuted = true
-            screen.videoGravity = .resizeAspectFill
-            screen.player = player
-            let item = AVPlayerItem(url: url)
-            loop = AVPlayerLooper(player: player, templateItem: item)
-            ready = screen.observe(\.isReadyForDisplay, options: [.initial,.new]) { [weak self] _,_ in
-                DispatchQueue.main.async {
-                    guard let self, self.currentURL == url, self.screen.isReadyForDisplay else { return }
-                    onReady(true)
-                }
-            }
-            status = loop?.observe(\.status, options: [.initial,.new]) { [weak self] loop,_ in
-                if loop.status == .failed {
-                    DispatchQueue.main.async { if self?.currentURL == url { onReady(false) } }
-                }
-            }
+/// One visible decoder and one cancellable prepared item. Only promote the item for its exact URL.
+@MainActor final class TrialPlayback: ObservableObject {
+  static let bloom = Bundle.main.url(forResource: "Bloom", withExtension: "mp4")!
+  let player = AVPlayer()
+  private var prepared: (URL, AVPlayerItem)?
+  private var preload: Task<Void, Never>?
+  private var candidate: URL?
+  private var end: NSObjectProtocol?
+  private var status: NSKeyValueObservation?
+  private var timeout: Task<Void, Never>?
+  private var sign: OSSignpostID?
+  private(set) var source: URL?
+  @Published private(set) var ready = false
+  @Published private(set) var fallback = false
+
+  init() { player.isMuted = true }
+  func warm(_ url: URL?) {
+    guard candidate != url else { return }
+    clearPreload()
+    guard let url, url != source else { return }
+    candidate = url
+    preload = Task {
+      let asset = AVURLAsset(url: url)
+      guard (try? await asset.load(.isPlayable)) == true, !Task.isCancelled else { return }
+      let item = AVPlayerItem(asset: asset)
+      item.preferredForwardBufferDuration = 1
+      self.prepared = (url, item)
+    }
+  }
+  func clearPreload() {
+    preload?.cancel()
+    preload = nil
+    prepared = nil
+    candidate = nil
+  }
+  func display(_ url: URL?, play: Bool) {
+    guard let url else {
+      release()
+      return
+    }
+    if source != url {
+      let item = (prepared?.0 == url ? prepared?.1 : nil) ?? AVPlayerItem(url: url)
+      release()
+      if candidate == url { clearPreload() }
+      source = url
+      ready = false
+      item.preferredForwardBufferDuration = 2
+      let id = OSSignpostID(log: movieLog)
+      sign = id
+      os_signpost(.begin, log: movieLog, name: "VideoFirstFrame", signpostID: id)
+      install(item)
+      if !url.isFileURL {
+        timeout = Task {
+          do { try await Task.sleep(for: .seconds(4)) } catch { return }
+          if !self.ready && self.source == url { self.useBloom() }
         }
-        if active { player.play() } else { player.pause() }
+      }
     }
-    func stop() {
-        currentURL = nil
-        ready = nil
-        status = nil
-        player.pause()
-        loop?.disableLooping()
-        player.removeAllItems()
-        screen.player = nil
+    if play { player.play() } else { player.pause() }
+  }
+  private func install(_ item: AVPlayerItem) {
+    if let end { NotificationCenter.default.removeObserver(end) }
+    status = nil
+    player.replaceCurrentItem(with: item)
+    end = NotificationCenter.default.addObserver(
+      forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
+    ) { [weak self] _ in
+      self?.player.seek(to: .zero)
     }
+    player.actionAtItemEnd = .none
+    status = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+      guard item.status == .failed else { return }
+      Task { @MainActor in if self?.player.currentItem === item { self?.useBloom() } }
+    }
+  }
+  private func useBloom() {
+    guard !fallback, source != Self.bloom else { return }
+    fallback = true
+    let playing = player.rate != 0 || player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+    install(AVPlayerItem(url: Self.bloom))
+    if playing { player.play() }
+  }
+  func displayed() {
+    guard source != nil, !ready else { return }
+    ready = true
+    timeout?.cancel()
+    if let sign {
+      os_signpost(.end, log: movieLog, name: "VideoFirstFrame", signpostID: sign)
+      self.sign = nil
+    }
+  }
+  func release() {
+    if let sign {
+      os_signpost(.end, log: movieLog, name: "VideoFirstFrame", signpostID: sign, "cancelled")
+      self.sign = nil
+    }
+    timeout?.cancel()
+    timeout = nil
+    if let end {
+      NotificationCenter.default.removeObserver(end)
+      self.end = nil
+    }
+    status = nil
+    player.pause()
+    player.replaceCurrentItem(with: nil)
+    source = nil
+    ready = false
+    fallback = false
+  }
 }
-
-private struct MovieLayer: UIViewRepresentable {
-    let url: URL?
-    let playing: Bool
-    let onReady: (Bool) -> Void
-    func makeUIView(context: Context) -> MovieSurface { MovieSurface() }
-    func updateUIView(_ view: MovieSurface, context: Context) {
-        view.show(url, playing: playing, onReady: onReady)
-    }
-    static func dismantleUIView(_ view: MovieSurface, coordinator: ()) { view.stop() }
+private final class TrialSurface: UIView {
+  override class var layerClass: AnyClass { AVPlayerLayer.self }
+  var screen: AVPlayerLayer { layer as! AVPlayerLayer }
+  var observer: NSKeyValueObservation?
 }
-
-struct PetMovie: View {
-    let clip: URL?
-    let playing: Bool
-    @State private var ready = false
-    @State private var failed = false
-    @State private var localReady = false
-    static let fallback = Bundle.main.url(forResource: "Bloom", withExtension: "mp4")
-    var body: some View {
-        ZStack {
-            GeometryReader { geo in
-                Image("BloomPoster.jpg").resizable().scaledToFill()
-                    .frame(width: geo.size.width, height: geo.size.height).clipped()
-            }
-            if !ready || failed {
-                MovieLayer(url: Self.fallback, playing: playing) { localReady = $0 }
-                    .opacity(localReady ? 1 : 0)
-            }
-            if let clip, !failed {
-                MovieLayer(url: clip, playing: playing) { ok in
-                    ready = ok
-                    failed = !ok
-                }.opacity(ready ? 1 : 0)
-            }
-        }
-        .overlay {
-            LinearGradient(colors: [.black.opacity(0.32), .clear, .clear, .black.opacity(0.72)],
-                           startPoint: .top, endPoint: .bottom)
-        }
-        .overlay(alignment: .bottomLeading) {
-            Label(ready && !failed ? "爱宠影像" : "动态插画", systemImage: ready && !failed ? "play.fill" : "sparkles")
-                .font(.caption.weight(.medium)).padding(.horizontal, 10).padding(.vertical, 6)
-                .background(.black.opacity(0.27), in: Capsule()).foregroundStyle(.white)
-                .padding(.leading, 22).padding(.bottom, 168)
-        }
-        .allowsHitTesting(false)
+struct PetMovie: UIViewRepresentable {
+  let playback: TrialPlayback
+  func makeUIView(context: Context) -> UIView {
+    let view = TrialSurface()
+    view.screen.videoGravity = .resizeAspectFill
+    view.screen.player = playback.player
+    view.observer = view.screen.observe(\.isReadyForDisplay, options: [.initial, .new]) {
+      [weak view, weak playback] _, _ in
+      Task { @MainActor in if view?.screen.isReadyForDisplay == true { playback?.displayed() } }
     }
+    return view
+  }
+  func updateUIView(_ uiView: UIView, context: Context) {}
+  static func dismantleUIView(_ uiView: UIView, coordinator: ()) {
+    guard let view = uiView as? TrialSurface else { return }
+    view.observer = nil
+    view.screen.player = nil
+  }
 }

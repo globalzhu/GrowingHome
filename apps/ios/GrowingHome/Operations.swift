@@ -271,6 +271,12 @@ enum Operation {
     case kitCatalog
     case kitList
     case kitChange
+    case trialDesk
+    case trialEdit
+    case trialMedia
+    case trialMembers
+    case trialDisable
+    case trialInvite
     case equipmentDesk
     case equipmentChange
     case aquaticDesk
@@ -642,6 +648,12 @@ enum Operation {
         case .kitCatalog: return ("POST", "/admin/v1/kits/catalog")
         case .kitList: return ("GET", "/admin/v1/kits")
         case .kitChange: return ("POST", "/admin/v1/kits/events")
+        case .trialDesk: return ("GET", "/admin/v1/mobile-trial")
+        case .trialEdit: return ("POST", "/admin/v1/mobile-trial/{id}")
+        case .trialMedia: return ("POST", "/admin/v1/trial-media")
+        case .trialMembers: return ("GET", "/admin/v1/trial-members")
+        case .trialDisable: return ("POST", "/admin/v1/trial-invites/{id}/disable")
+        case .trialInvite: return ("POST", "/admin/v1/trial-invites")
         case .equipmentDesk: return ("GET", "/admin/v1/equipment")
         case .equipmentChange: return ("POST", "/admin/v1/equipment/events")
         case .aquaticDesk: return ("GET", "/admin/v1/aquatic")

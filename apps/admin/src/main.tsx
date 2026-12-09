@@ -1,3 +1,4 @@
+import { TrialDesk } from "./TrialDesk";
 import { RoomHome } from "./RoomHome";
 import { AchievementDesk } from "./AchievementDesk";
 import { CompanionMetrics } from "./CompanionMetrics";
@@ -95,7 +96,7 @@ type Item = Record<string, any>;
 function tabsFor(active: Role | null) {
   const allowed = (...roles: Role[]) => !!active && roles.includes(active);
   return [
-    ...(active === "admin" ? ["工作概览"] : []),
+    ...(active === "admin" ? ["工作概览","爱宠家内测"] : []),
     ...(allowed("admin", "finance", "keeper", "vet") ? ["养殖经营"] : []),
     ...(allowed("admin", "finance") ? ["水族经营"] : []),
     ...(allowed("admin", "keeper", "vet", "operations") ? ["水族照护"] : []),
@@ -268,6 +269,7 @@ function Desk() {
   const feedingTab = ["饲料管理", "养护餐表"].includes(tab);
   const selfLoaded =
     (singleRoom && tab === "小屋与设备" && !selectedId) ||
+    tab === "爱宠家内测" ||
     tab === "工作概览" ||
     tab === "设备台账" ||
     feedingTab ||
@@ -329,6 +331,7 @@ function Desk() {
         FLEET_RETIRED: "该编号已停用，请换一个编号。",
         FLEET_UNAVAILABLE: "网关未响应，请稍后刷新。",
         FLEET_CONFLICT: "编号或所属小屋已被占用。",
+        TRIAL_STALE:"其他人已更新这只宠物，请刷新后再编辑。",
         INVALID_INPUT: "请检查必填项、编号和数值范围。",
       };
       if (careMessages[code]) throw Error(careMessages[code]);
@@ -621,7 +624,7 @@ function Desk() {
             {error && <p role="alert">{error}</p>}
             <DeskBoundary key={key}>
               <React.Suspense fallback={<p role="status">正在加载{tab}…</p>}>
-                {singleRoom &&
+                {tab === "爱宠家内测" ? <TrialDesk {...{tab,role:active,rows,reload,api,busy,run:submit,refresh}}/> : singleRoom &&
                 (tab === "工作概览" ||
                   (tab === "小屋与设备" && !selectedId)) ? (
                   <RoomHome

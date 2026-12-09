@@ -1,0 +1,102 @@
+import { z } from "zod";
+const short = (n: number) => z.string().trim().min(1).max(n);
+export const trialContent = z.strictObject({
+  name: short(30),
+  title: short(80),
+  intro: short(240),
+  format: z.enum(["video", "album", "live"]),
+  clip: z.string().regex(/^(?:[A-Za-z0-9_-]{1,80}\.mp4)?$/),
+  pages: z
+    .array(
+      z.strictObject({
+        image: z.string().regex(/^(?:dawn|dusk|asset-[a-f0-9]{64}\.jpg)$/),
+        text: short(100),
+      }),
+    )
+    .min(1)
+    .max(9),
+  liveNote: short(160),
+  binding: z.enum(["none", "feeder", "lamp"]),
+});
+export type TrialContent = z.infer<typeof trialContent>;
+const pet = z.object({
+  id: z.string(),
+  species: z.string(),
+  revision: z.number().int(),
+  published: z.boolean(),
+  adoptable: z.boolean(),
+  adopter: z.string().nullable(),
+  content: trialContent,
+});
+export type TrialPet = z.infer<typeof pet>;
+export function trialRoutes(route: typeof import("./registry").route) {
+  return {
+    trialDesk: route(
+      "get",
+      "/admin/v1/mobile-trial",
+      "staff",
+      z.strictObject({}),
+      z.object({
+        items: z.array(pet),
+        invites: z.array(
+          z.object({
+            id: z.string(),
+            suffix: z.string().nullable(),
+            state: z.enum(["已用", "未用", "已停用", "过期"]),
+            used: z.number().nullable(),
+            expires: z.number(),
+          }),
+        ),
+      }),
+    ),
+    trialEdit: route(
+      "post",
+      "/admin/v1/mobile-trial/{id}",
+      "staff",
+      z.strictObject({
+        adoptable: z.boolean().optional(),
+        adopter: z.uuid().nullable().optional(),
+        revision: z.number().int(),
+        published: z.boolean(),
+        content: trialContent,
+      }),
+      z.object({ ok: z.boolean() }),
+    ),
+    trialMedia: route(
+      "post",
+      "/admin/v1/trial-media",
+      "staff",
+      z.strictObject({
+        format: z.enum(["jpg", "mp4"]),
+        data: z.string().min(4).max(9786712),
+      }),
+      z.object({ name: z.string() }),
+    ),
+    trialMembers: route(
+      "get",
+      "/admin/v1/trial-members",
+      "staff",
+      z.strictObject({}),
+      z.object({
+        items: z.array(z.object({ id: z.uuid(), nickname: z.string() })),
+      }),
+    ),
+    trialDisable: route(
+      "post",
+      "/admin/v1/trial-invites/{id}/disable",
+      "staff",
+      z.strictObject({}),
+      z.object({ ok: z.boolean() }),
+    ),
+    trialInvite: route(
+      "post",
+      "/admin/v1/trial-invites",
+      "staff",
+      z.strictObject({
+        hours: z.number().int().min(1).max(720),
+        count: z.number().int().min(1).max(50),
+      }),
+      z.object({ codes: z.array(z.string()), expires: z.number() }),
+    ),
+  };
+}
