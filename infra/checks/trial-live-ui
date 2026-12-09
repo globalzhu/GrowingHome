@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Run supplemental live-room, invitation and remote-video checks with the shared iOS test runner.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+[[ $# -eq 2 || $# -eq 3 ]]
+method="${3:-testLiveDemoReceiptAndQuota}"
+if [[ "$method" == testPublishedAnimalVideo ]]; then
+  unset GH_UI_FIXTURE_FILE
+else
+  : "${GH_UI_FIXTURE_FILE:?Set GH_UI_FIXTURE_FILE to a private mobile UI fixture file}"
+  export GH_UI_FIXTURE_FILE="$(cd "$(dirname "$GH_UI_FIXTURE_FILE")" && pwd)/$(basename "$GH_UI_FIXTURE_FILE")"
+fi
+out="$PWD/.tools/trial-live-ui/infra/ios-ui"
+mkdir -p "$out/Tests"
+cp -R infra/ios-ui/Acceptance.xcodeproj "$out/"
+cp infra/ios-ui/{run,fixture-run.py,Runner-Info.plist} "$out/"
+cat infra/ios-ui/Tests/Acceptance.swift infra/checks/native/{TrialLiveUI,PublishedTrialVideoUI,TrialReferenceUI}.swift >"$out/Tests/Acceptance.swift"
+"$out/run" "$1" "$2" "$method"

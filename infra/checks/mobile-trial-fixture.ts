@@ -12,7 +12,11 @@ const origin = "https://petgrowing.com",
   fixture = process.env.GH_UI_FIXTURE_ID ?? randomUUID(),
   password = nonce();
 assert.match(fixture, /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
-const out = ".tools/mobile-ui-fixture";
+const checkOnly = process.argv.includes("--check");
+const port = Number(process.env.GH_UI_FIXTURE_PORT ?? 4186);
+assert.ok(Number.isInteger(port) && port >= 1024 && port <= 65535);
+const root = ".tools/mobile-ui-fixture" + (port === 4186 ? "" : "-" + port);
+const out = checkOnly ? root + "/check-" + fixture : root;
 await mkdir(out, { recursive: true, mode: 0o700 });
 const db = await database();
 const app = await server(
@@ -60,7 +64,9 @@ const bridge = createServer((req, res) => {
     setTimeout(forward, 10500);
   else forward();
 });
-await new Promise<void>((resolve) => bridge.listen(4186, "127.0.0.1", resolve));
+await new Promise<void>((resolve) =>
+  bridge.listen(checkOnly ? 0 : port, "127.0.0.1", resolve),
+);
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 try {
   const page = await browser.newPage({
@@ -119,17 +125,26 @@ try {
     });
     assert.equal(result.status(), 200);
     const data = await result.json();
+    const nickname = role === "owner" ? "内测演示认养人" : "内测演示访客";
+    await db.tx((sql) =>
+      sql("update gh_trial_profiles set nickname=$1 where public_id=$2", [
+        nickname,
+        data.home.me.id,
+      ]),
+    );
     return {
       email: username,
       password: pass,
       id: data.home.me.id,
-      nickname: data.home.me.nickname,
+      nickname,
     };
   }
   const owner = await register(codes.shift()!, "owner"),
     neutral = await register(codes.shift()!, "neutral");
   await editor.getByLabel("查找注册用户（昵称或公开 ID）").fill(owner.id);
-  await editor.getByRole("combobox", { name: /^认养人/ }).selectOption(owner.id);
+  await editor
+    .getByRole("combobox", { name: /^认养人/ })
+    .selectOption(owner.id);
   async function save() {
     await Promise.all([
       page.waitForResponse(
@@ -141,7 +156,10 @@ try {
     ]);
   }
   await save();
-  await page.screenshot({ path: out + "/pc-adoption.png" });
+  await page.screenshot({
+    path: out + "/pc-adoption.png",
+    mask: [page.locator(".trial-editor output")],
+  });
   await page.getByRole("button", { name: /小锦 · 东部锦龟/ }).click();
   await editor.getByLabel("开放认养").check();
   await save();
@@ -152,13 +170,17 @@ try {
       { mode: 0o600 },
     );
   }
+  assert.ok(await editor.getByLabel("开放认养").isChecked());
+  await page.unrouteAll({ behavior: "wait" });
   console.log("READY · isolated PC published title and issued invite");
 } catch (error) {
   console.error(error);
   process.exitCode = 1;
-  await app.close();
-  bridge.close();
-  await db.close();
 } finally {
   await browser.close();
+  if (checkOnly || process.exitCode) {
+    await app.close();
+    bridge.close();
+    await db.close();
+  }
 }
