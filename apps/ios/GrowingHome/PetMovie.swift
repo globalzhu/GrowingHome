@@ -17,7 +17,14 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
   private var sign: OSSignpostID?
   private(set) var source: URL?
   @Published private(set) var ready = false
-  @Published private(set) var fallback = false
+  enum LoadingHint { case none, slow, stalled, failed }
+  @Published private(set) var hint: LoadingHint = .none
+  var fallback: Bool { source == Self.bloom }
+
+  #if DEBUG
+    private var selectionUptime = 0.0
+    private(set) var layerLatency: TimeInterval?
+  #endif
 
   init() { player.isMuted = true }
   func warm(_ url: URL?) {
@@ -27,7 +34,7 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
     candidate = url
     preload = Task {
       let asset = AVURLAsset(url: url)
-      guard (try? await asset.load(.isPlayable)) == true, !Task.isCancelled else { return }
+      guard (try? await asset.load(.isPlayable)) == true, !Task.isCancelled, candidate == url else { return }
       let item = AVPlayerItem(asset: asset)
       item.preferredForwardBufferDuration = 1
       self.prepared = (url, item)
@@ -49,6 +56,10 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
       release()
       if candidate == url { clearPreload() }
       source = url
+      #if DEBUG
+        selectionUptime = ProcessInfo.processInfo.systemUptime
+        layerLatency = nil
+      #endif
       item.preferredForwardBufferDuration = 2
       let id = OSSignpostID(log: movieLog)
       sign = id
@@ -56,8 +67,11 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
       install(item)
       if !url.isFileURL {
         timeout = Task {
-          do { try await Task.sleep(for: .seconds(4)) } catch { return }
-          if !self.ready && self.source == url { self.useBloom() }
+          do { try await Task.sleep(for: .milliseconds(1200)) } catch { return }
+          guard !self.ready, self.player.currentItem === item, self.hint == .none else { return }
+          self.hint = .slow
+          do { try await Task.sleep(for: .seconds(7)) } catch { return }
+          if !self.ready && self.player.currentItem === item && self.hint == .slow { self.hint = .stalled }
         }
       }
     }
@@ -73,25 +87,36 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
     player.replaceCurrentItem(with: item)
     end = NotificationCenter.default.addObserver(
       forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
-    ) { [weak self] _ in
-      self?.player.seek(to: .zero)
+    ) { [weak self, weak item] _ in
+      Task { @MainActor in
+        guard let self, let item, self.player.currentItem === item else { return }
+        self.player.seek(to: .zero)
+      }
     }
     player.actionAtItemEnd = .none
-    status = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+    status = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
       guard item.status == .failed else { return }
-      Task { @MainActor in if self?.player.currentItem === item { self?.useBloom() } }
+      Task { @MainActor in
+        guard let self, self.player.currentItem === item else { return }
+        self.timeout?.cancel()
+        self.ready = false
+        self.hint = .failed
+      }
     }
   }
-  private func useBloom() {
-    guard !fallback, source != Self.bloom else { return }
-    fallback = true
-    let playing = player.rate != 0 || player.timeControlStatus == .waitingToPlayAtSpecifiedRate
-    install(AVPlayerItem(url: Self.bloom))
-    if playing { player.play() }
+  func retry(_ url: URL, play: Bool) {
+    guard source == url, hint == .failed || hint == .stalled else { return }
+    release()
+    display(url, play: play)
   }
-  func displayed() {
-    guard source != nil, !ready else { return }
+  func displayed(for url: URL) {
+    guard source == url, !ready, hint != .failed, let item = player.currentItem,
+      item.status == .readyToPlay, (item.asset as? AVURLAsset)?.url == url else { return }
+    if hint != .none { hint = .none }
     ready = true
+    #if DEBUG
+      if !fallback { layerLatency = ProcessInfo.processInfo.systemUptime - selectionUptime }
+    #endif
     timeout?.cancel()
     if let sign {
       os_signpost(.end, log: movieLog, name: "VideoFirstFrame", signpostID: sign)
@@ -115,9 +140,10 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
     player.replaceCurrentItem(with: nil)
     source = nil
     if ready { ready = false }
-    if fallback { fallback = false }
+    if hint != .none { hint = .none }
   }
 }
+#if canImport(UIKit)
 private final class TrialSurface: UIView {
   override class var layerClass: AnyClass { AVPlayerLayer.self }
   var screen: AVPlayerLayer { layer as! AVPlayerLayer }
@@ -125,13 +151,18 @@ private final class TrialSurface: UIView {
 }
 struct PetMovie: UIViewRepresentable {
   let playback: TrialPlayback
+  let url: URL
   func makeUIView(context: Context) -> UIView {
     let view = TrialSurface()
     view.screen.videoGravity = .resizeAspectFill
     view.screen.player = playback.player
     view.observer = view.screen.observe(\.isReadyForDisplay, options: [.initial, .new]) {
       [weak view, weak playback] _, _ in
-      Task { @MainActor in if view?.screen.isReadyForDisplay == true { playback?.displayed() } }
+      Task { @MainActor in
+        guard let view, let playback, view.screen.player === playback.player,
+          view.screen.isReadyForDisplay else { return }
+        playback.displayed(for: url)
+      }
     }
     return view
   }
@@ -142,3 +173,4 @@ struct PetMovie: UIViewRepresentable {
     view.screen.player = nil
   }
 }
+#endif

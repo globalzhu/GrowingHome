@@ -6,15 +6,15 @@ struct PetFeed: View {
     case friends = "朋友"
     case messages = "消息"
     case profile = "我"
-    var icon: String {
-      switch self {
-      case .home: "house"
-      case .friends: "person.2"
-      case .messages: "bubble.left"
-      case .profile: "person.crop.circle"
-      }
-    }
   }
+  private enum Panel: String, Identifiable {
+    case search, library
+    var id: String { rawValue }
+  }
+  @State private var panel: Panel?
+  @State private var query = ""
+  @State private var expandedID: String?
+  @State private var poster: (URL, UIImage)?
   @Environment(\.scenePhase) private var scene
   @StateObject private var playback = TrialPlayback()
   @State private var timeline: PetTimeline?
@@ -50,91 +50,50 @@ struct PetFeed: View {
   private var channels: [PetChannel] { mine ? timeline?.favorites ?? [] : timeline?.groups ?? [] }
   private var current: PetChannel? { channels.first { $0.id == selected } ?? channels.first }
   private var video: URL? {
-    guard tab == .home, scene == .active, live == nil, adoptionPet == nil else { return nil }
+    guard tab == .home, scene == .active, live == nil, adoptionPet == nil, peer == nil, panel == nil
+    else { return nil }
     if timeline == nil { return TrialPlayback.bloom }
     guard let c = current, (c.format ?? "video") == "video" else { return nil }
-    return (online ? c.movie : nil) ?? TrialPlayback.bloom
+    if let movie = c.movie { return online || movie.isFileURL ? movie : nil }
+    return TrialPlayback.bloom
   }
 
   var body: some View {
-    VStack(spacing: 0) {
-      if tab == .home {
-        ZStack(alignment: .top) {
-          pager
-          HStack(spacing: 18) {
-            if returnTab != nil {
+    GeometryReader { safe in
+      GeometryReader { canvas in
+        let bottom = max(canvas.size.height * 0.104, safe.safeAreaInsets.bottom + 48)
+        VStack(spacing: 0) {
+          if tab == .home {
+            ZStack(alignment: .top) {
+              pager
+              header.padding(.top, max(30, safe.safeAreaInsets.top - 2))
+            }.frame(height: canvas.size.height - bottom)
+          } else {
+            secondary.padding(.top, safe.safeAreaInsets.top)
+          }
+          footer.padding(.bottom, safe.safeAreaInsets.bottom)
+            .frame(height: bottom).background(Color(white: 0.065))
+        }
+        .overlay(alignment: .bottom) {
+          if let feedback = errorText ?? notice, !sheet && live == nil {
+            HStack {
+              Text(feedback).font(.footnote)
+              Spacer()
+              if errorText != nil { Button("重试") { Task { await load() } } }
               Button {
-                if let back = returnTab { tab = back }
-                returnTab = nil
+                errorText = nil
+                notice = nil
               } label: {
-                Image(systemName: "chevron.left")
-              }.accessibilityLabel("返回")
-            }
-            ForEach([false, true], id: \.self) { value in
-              Button {
-                if value && !signedIn {
-                  account()
-                  return
-                }
-                if mine == value { Task { await load() } }
-                mine = value
-                selected = channels.first?.id
-              } label: {
-                VStack(spacing: 4) {
-                  Text(value ? "我的爱宠" : "遇见").font(.headline)
-                  Capsule().frame(width: 20, height: 3).opacity(value == mine ? 1 : 0)
-                }
+                Image(systemName: "xmark")
               }
-              .accessibilityLabel(value ? "我的爱宠" : "遇见")
-            }
-            Spacer()
-            Button(signedIn ? "我的主页" : "登录 / 注册") {
-              if signedIn { tab = .profile } else { account() }
-            }
-            .font(.subheadline.bold()).padding(8).background(.black.opacity(0.28), in: Capsule())
-          }.shadow(radius: 3).padding(.horizontal, 16).padding(.top, 8)
+              .accessibilityLabel("收起提示")
+            }.padding(10).background(.black.opacity(0.88)).padding(.bottom, bottom)
+          }
         }
-      } else {
-        secondary
-      }
-      if let feedback = errorText ?? notice, !sheet {
-        HStack {
-          Text(feedback).font(.footnote)
-          Spacer()
-          if errorText != nil { Button("重试") { Task { await load() } } }
-          Button {
-            errorText = nil
-            notice = nil
-          } label: {
-            Image(systemName: "xmark")
-          }.accessibilityLabel("收起提示")
-        }.padding(10).background(.white.opacity(0.1))
-      }
-      HStack(spacing: 0) {
-        ForEach(Tab.allCases, id: \.self) { item in
-          Button {
-            if item != .home && !signedIn {
-              account()
-              return
-            }
-            tab = item
-            if item != .home { Task { await load() } }
-            returnTab = nil
-            notice = nil
-          } label: {
-            VStack(spacing: 3) {
-              Image(systemName: item.icon + (tab == item ? ".fill" : ""))
-              Text(item.rawValue).font(.caption.bold())
-            }
-            .frame(maxWidth: .infinity).padding(.vertical, 7)
-          }.accessibilityLabel(item.rawValue).accessibilityIdentifier(
-            "nav." + String(describing: item)
-          )
-          .foregroundStyle(tab == item ? .white : Color(white: 0.7))
-        }
-      }.background(Color(white: 0.065))
+      }.ignoresSafeArea(.container)
     }.ignoresSafeArea(.keyboard, edges: .bottom).background(Color(white: 0.065).ignoresSafeArea())
-      .foregroundStyle(.white).tint(.white)
+      .foregroundStyle(.white).tint(.white).preferredColorScheme(.dark)
+      .sheet(item: $panel) { value in directory(value) }
       .sheet(
         isPresented: $sheet,
         onDismiss: {
@@ -187,11 +146,31 @@ struct PetFeed: View {
           Button("返回") { live = nil }.buttonStyle(.bordered)
         }.padding()
       }
+      .task(id: current?.pages?.first?.url) {
+        poster = nil
+        guard let page = current?.pages?.first, let url = page.url,
+          let data = try? await api.poster(page), !Task.isCancelled
+        else { return }
+        let image = await Task.detached(priority: .utility) { TrialPoster.decode(data) }.value
+        if !Task.isCancelled, let image { poster = (url, image) }
+      }
+      #if DEBUG
+        .task(id: timeline?.groups.map(\.id)) {
+          await PetPlaybackProbe.run(groups: timeline?.groups ?? [], playback: playback) { id in
+            selected = id
+            restoreScroll += 1
+          }
+        }
+      #endif
       .task(id: scene) {
         if scene == .active {
           if !restored {
             PetSession.removeOldCookie()
-            token = PetSession.load()
+            #if DEBUG
+              token = PetPlaybackProbe.enabled ? nil : PetSession.load()
+            #else
+              token = PetSession.load()
+            #endif
             restored = true
           }
           updatePlayback()
@@ -248,7 +227,7 @@ struct PetFeed: View {
               ZStack {
                 art("dawn", geo.size)
                 if timeline == nil {
-                  PetMovie(playback: playback).opacity(playback.ready ? 1 : 0).allowsHitTesting(
+                  PetMovie(playback: playback, url: TrialPlayback.bloom).opacity(playback.ready ? 1 : 0).allowsHitTesting(
                     false)
                 }
                 VStack(spacing: 14) {
@@ -266,10 +245,18 @@ struct PetFeed: View {
                 if c.format == "album" {
                   TrialAlbum(channel: c)
                 } else {
-                  art("dawn", geo.size)
-                  if current?.id == c.id, video != nil {
-                    PetMovie(playback: playback).allowsHitTesting(false).opacity(
-                      playback.ready ? 1 : 0)
+                  if c.pages?.first?.url != nil {
+                    Color(white: 0.08)
+                    if let poster, poster.0 == c.pages?.first?.url {
+                      Image(uiImage: poster.1).resizable().scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height).clipped()
+                    }
+                  } else {
+                    art("dawn", geo.size)
+                  }
+                  if current?.id == c.id, let url = video {
+                    PetMovie(playback: playback, url: url).id(url).allowsHitTesting(false).opacity(
+                      playback.source == url && playback.ready ? 1 : 0)
                   }
                   Color.clear.contentShape(Rectangle()).onTapGesture(count: 2) { act("heart", c) }
                     .onTapGesture {
@@ -285,27 +272,9 @@ struct PetFeed: View {
                   colors: [.black.opacity(0.25), .clear, .clear, .black.opacity(0.77)],
                   startPoint: .top, endPoint: .bottom
                 ).allowsHitTesting(false)
-                HStack(alignment: .bottom, spacing: 12) {
-                  VStack(alignment: .leading, spacing: 7) {
-                    Text("内测素材 · " + c.species).font(.caption.bold())
-                    Text(c.displayName).font(.largeTitle.bold())
-                    Text(c.title ?? c.species).font(.headline)
-                    if let intro = c.intro { Text(intro).font(.subheadline).lineLimit(3) }
-                    Button(c.format == "live" ? "进入直播间 · 未开播" : "直播间") { openLive(c) }.buttonStyle(
-                      .bordered)
-                    if c.format == "video" {
-                      Label(
-                        c.movie == nil || playback.fallback ? "原创动态插画" : "爱宠影像", systemImage: "film"
-                      ).font(.caption)
-                        .accessibilityIdentifier("media.status." + c.id)
-                        .accessibilityValue(
-                          current?.id == c.id && playback.ready
-                            ? (playback.fallback ? "已切换原创插画" : "画面就绪") : "等待画面")
-                    }
-                  }.shadow(radius: 4)
-                  Spacer()
-                  Color.clear.frame(width: 52, height: 1).allowsHitTesting(false)
-                }.padding(16)
+                caption(c).padding(.leading, 12).padding(.bottom, 12)
+                  .frame(width: geo.size.width * 0.80, alignment: .leading)
+
               }.frame(width: geo.size.width, height: geo.size.height).clipped().id(c.id)
             }
           }.scrollTargetLayout()
@@ -315,61 +284,318 @@ struct PetFeed: View {
           .onChange(of: restoreScroll) {
             if let selected { proxy.scrollTo(selected, anchor: .top) }
           }
-          .overlay(alignment: .bottomTrailing) { if let current { controls(current).padding(16) } }
+          .overlay { if let current { controls(current, size: geo.size) } }
       }
     }
   }
-  private func controls(_ c: PetChannel) -> some View {
-    VStack(spacing: 14) {
+  private var header: some View {
+    HStack(spacing: 0) {
+      if returnTab != nil {
+        Button {
+          if let back = returnTab { tab = back }
+          returnTab = nil
+        } label: {
+          Image(systemName: "chevron.left").frame(width: 38, height: 44)
+        }.accessibilityLabel("返回")
+      } else {
+        Menu {
+          Button("全部爱宠") { showDirectory(.search) }
+          Button("我的关注") { if signedIn { selectMine(true) } else { account() } }
+          Button("查看消息") { navigate(.messages) }
+        } label: {
+          Image(systemName: "line.3.horizontal").frame(width: 38, height: 44)
+        }
+        .accessibilityLabel("菜单")
+      }
+      Button(signedIn ? "主页" : "登录") {
+        if signedIn { navigate(.profile) } else { account() }
+      }.accessibilityLabel(signedIn ? "我的主页" : "登录 / 注册")
+      Spacer(minLength: 2)
+      Button("直播") { jump(to: "live") }
+      Spacer(minLength: 2)
+      Button("图文") { jump(to: "album") }
+      Spacer(minLength: 2)
+      ForEach([true, false], id: \.self) { value in
+        Button {
+          selectMine(value)
+        } label: {
+          Text(value ? "我的爱宠" : "遇见").fontWeight(mine == value ? .bold : .medium)
+            .padding(.vertical, 10).overlay(alignment: .bottom) {
+              if mine == value { Capsule().fill(.white).frame(width: 24, height: 2.5) }
+            }
+        }.accessibilityLabel(value ? "我的爱宠" : "遇见")
+        Spacer(minLength: 2)
+      }
+      Button {
+        showDirectory(.search)
+      } label: {
+        Image(systemName: "magnifyingglass").font(.title3.weight(.regular)).frame(
+          width: 40, height: 44)
+      }
+      .accessibilityLabel("搜索爱宠")
+    }.font(.system(size: 16, weight: .medium)).foregroundStyle(.white).buttonStyle(.plain)
+      .shadow(color: .black.opacity(0.62), radius: 3, y: 1)
+      .padding(.horizontal, 6)
+  }
+  private func selectMine(_ value: Bool) {
+    if value && !signedIn {
+      account()
+      return
+    }
+    if mine == value { Task { await load() } }
+    mine = value
+    selected = channels.first?.id
+    restoreScroll += 1
+  }
+  private func showDirectory(_ value: Panel) {
+    if value == .library && !signedIn {
+      account()
+      return
+    }
+    query = ""
+    panel = value
+  }
+  private func jump(to format: String) {
+    if let pet = timeline?.groups.first(where: { $0.format == format }) {
+      reveal(pet)
+    } else {
+      showDirectory(.search)
+    }
+  }
+  private func reveal(_ c: PetChannel) {
+    mine = false
+    tab = .home
+    selected = c.id
+    restoreScroll += 1
+  }
+  private func navigate(_ item: Tab) {
+    if item != .home && !signedIn {
+      account()
+      return
+    }
+    tab = item
+    if item != .home { Task { await load() } }
+    returnTab = nil
+    notice = nil
+  }
+  private var footer: some View {
+    HStack(spacing: 0) {
+      tabButton(.home)
+      tabButton(.friends)
+      Button {
+        showDirectory(.library)
+      } label: {
+        Image(systemName: "plus").font(.system(size: 18, weight: .bold))
+          .frame(width: 32, height: 23).overlay(
+            RoundedRectangle(cornerRadius: 6).stroke(.white, lineWidth: 2)
+          )
+          .frame(maxWidth: .infinity, minHeight: 46)
+      }.accessibilityLabel("添加关注的爱宠").accessibilityIdentifier("nav.add")
+      tabButton(.messages)
+      tabButton(.profile)
+    }.buttonStyle(.plain)
+  }
+  private func tabButton(_ item: Tab) -> some View {
+    let unread =
+      (timeline?.messages?.filter { !$0.seen }.count ?? 0)
+      + (timeline?.threads?.filter { !$0.seen }.count ?? 0)
+    return Button {
+      navigate(item)
+    } label: {
+      Text(item.rawValue).font(.system(size: 16, weight: item == tab ? .bold : .medium))
+        .foregroundStyle(item == tab ? .white : Color(white: 0.66))
+        .overlay(alignment: .topTrailing) {
+          if item == .messages && unread > 0 {
+            Text(unread > 99 ? "99+" : String(unread)).font(.system(size: 10, weight: .bold))
+              .foregroundStyle(.white).padding(.horizontal, 4).background(.pink, in: Capsule())
+              .offset(x: 13, y: -6)
+          }
+        }.frame(maxWidth: .infinity, minHeight: 46)
+    }.accessibilityLabel(item.rawValue).accessibilityIdentifier("nav." + String(describing: item))
+  }
+  private func directory(_ mode: Panel) -> some View {
+    let pets = (timeline?.groups ?? []).filter { c in
+      query.isEmpty
+        || [c.displayName, c.species, c.title ?? ""].contains {
+          $0.localizedCaseInsensitiveContains(query)
+        }
+    }
+    return NavigationStack {
+      List {
+        TextField("名称、物种或作品标题", text: $query)
+          .accessibilityIdentifier("pet.search.input").submitLabel(.search)
+          .autocorrectionDisabled().textInputAutocapitalization(.never)
+        if pets.isEmpty { Text("没有找到匹配的爱宠") }
+        ForEach(pets) { c in
+          HStack {
+            Button {
+              reveal(c)
+              panel = nil
+            } label: {
+              VStack(alignment: .leading, spacing: 3) {
+                Text(c.displayName).bold()
+                Text(c.species + " · " + (c.adoption ?? "暂不开放")).font(.caption).foregroundStyle(
+                  .secondary)
+              }.frame(maxWidth: .infinity, alignment: .leading)
+            }.buttonStyle(.plain)
+            if mode == .library {
+              Button(c.following ? "已关注" : "关注") { act(c.following ? "unfollow" : "follow", c) }
+                .buttonStyle(.bordered).disabled(
+                  awaitingMark(c.following ? "unfollow" : "follow", c))
+            }
+          }
+        }
+      }
+      .navigationTitle(mode == .search ? "搜索爱宠" : "关注爱宠")
+      .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("关闭") { panel = nil } } }
+    }
+  }
+  private func caption(_ c: PetChannel) -> some View {
+    VStack(alignment: .leading, spacing: 5) {
+      HStack(spacing: 6) {
+        Text("@" + c.displayName).font(.system(size: 17, weight: .bold)).accessibilityLabel(
+          c.displayName)
+        Text("内测素材").font(.system(size: 10, weight: .medium)).foregroundStyle(.white.opacity(0.85))
+        if c.format == "video" {
+          let active = current?.id == c.id
+          Text(c.movie == nil ? "原创动态插画" : "爱宠影像").font(.system(size: 10))
+            .foregroundStyle(.white.opacity(0.8)).accessibilityIdentifier("media.status." + c.id)
+            .accessibilityValue(active && playback.ready && playback.source == (c.movie ?? TrialPlayback.bloom)
+              ? "画面就绪" : "等待画面")
+          if active, let url = c.movie, !url.isFileURL {
+            if !online {
+              Text("等待网络").font(.caption2)
+            } else if playback.source == url && (playback.hint == .failed || playback.hint == .stalled) {
+              Button("重试播放") { paused = false; playback.retry(url, play: !sheet) }
+                .font(.footnote.bold()).frame(minHeight: 44)
+                .accessibilityIdentifier("media.retry." + c.id)
+            } else if playback.source == url && playback.hint == .slow {
+              Text("视频加载中…").font(.caption2)
+            }
+          }
+        }
+      }
+      Text(c.title ?? c.species).lineLimit(expandedID == c.id ? nil : 1)
+      HStack(alignment: .lastTextBaseline, spacing: 4) {
+        Text(c.intro ?? c.species).lineLimit(expandedID == c.id ? nil : 1)
+        Button(expandedID == c.id ? "收起" : "展开") { expandedID = expandedID == c.id ? nil : c.id }
+          .fontWeight(.bold).fixedSize().accessibilityLabel(expandedID == c.id ? "收起文案" : "展开文案")
+      }
+      if expandedID == c.id { Text(c.species + " · " + (c.adoption ?? "暂不开放")).font(.caption) }
+    }.font(.system(size: 14)).shadow(color: .black.opacity(0.85), radius: 2, y: 1)
+  }
+  private func controls(_ c: PetChannel, size: CGSize) -> some View {
+    let x = size.width * 0.92
+    let h = size.height / 0.896
+    let following = visibleMark("follow", c, confirmed: c.following)
+    let loved = visibleMark("heart", c, confirmed: c.loved)
+    let saved = visibleMark("save", c, confirmed: c.saved == true)
+    let hearts = max(0, c.hearts + (loved ? 1 : 0) - (c.loved ? 1 : 0))
+    let saves = c.saves.map { max(0, $0 + (saved ? 1 : 0) - (c.saved == true ? 1 : 0)) }
+    return ZStack(alignment: .topLeading) {
+      Button {
+        if signedIn { adoptionPet = c } else { account() }
+      } label: {
+        ZStack(alignment: .top) {
+          Group {
+            if let poster, poster.0 == c.pages?.first?.url {
+              Image(uiImage: poster.1).resizable().scaledToFill()
+            } else {
+              ZStack {
+                Color(red: 0.21, green: 0.41, blue: 0.42)
+                Image(systemName: c.species == "孔雀鱼" ? "fish.fill" : "tortoise.fill")
+                  .font(.system(size: 24))
+              }
+            }
+          }.frame(width: 46, height: 46).clipShape(Circle())
+            .overlay(Circle().stroke(.white, lineWidth: 1.5))
+          Text(c.adoption ?? "暂不开放").font(.system(size: 9, weight: .bold)).padding(.horizontal, 4)
+            .padding(.vertical, 1).background(.black.opacity(0.76), in: Capsule()).offset(
+              x: 0, y: -5)
+        }.frame(width: 54, height: 50).contentShape(Rectangle())
+      }.accessibilityLabel(c.adoption ?? "暂不开放").accessibilityIdentifier("pet.adoption." + c.id)
+        .position(x: x, y: h * 0.425)
+      Button {
+        act(c.following ? "unfollow" : "follow", c)
+      } label: {
+        Image(systemName: following ? "checkmark" : "plus").font(.system(size: 11, weight: .bold))
+          .frame(width: 18, height: 18).background(
+            following ? Color(white: 0.25) : .pink, in: Circle()
+          )
+          .frame(width: 28, height: 28).contentShape(Rectangle())
+      }.accessibilityLabel(following ? "已关注" : "关注").disabled(
+        awaitingMark(c.following ? "unfollow" : "follow", c)
+      )
+      .position(x: x, y: h * 0.425 + 23)
+      Button {
+        act(c.loved ? "unheart" : "heart", c)
+      } label: {
+        railLabel("heart.fill", String(hearts), color: loved ? .pink : .white)
+      }.accessibilityLabel(loved ? "已点赞" : "点赞").disabled(
+        awaitingMark(c.loved ? "unheart" : "heart", c)
+      )
+      .position(x: x, y: h * 0.518)
       Button {
         guard signedIn else {
           account()
           return
         }
-        adoptionPet = c
-      } label: {
-        VStack(spacing: -5) {
-          Image("WelcomeMark").resizable().frame(width: 43, height: 43).clipShape(
-            Circle()
-          ).overlay(Circle().stroke(.white, lineWidth: 1))
-          Text(c.adoption ?? "暂不开放").font(.caption2.bold()).padding(.horizontal, 6)
-            .padding(.vertical, 2).background(.black.opacity(0.8), in: Capsule())
+        if let owner = c.owner, owner.id != timeline?.me?.id {
+          peer = owner
+        } else {
+          adoptionPet = c
         }
-      }.buttonStyle(.plain).contentShape(Rectangle()).accessibilityLabel(c.adoption ?? "暂不开放")
-        .accessibilityIdentifier(
-          "pet.adoption." + c.id)
-      action(
-        c.following
-          ? "person.crop.circle.badge.checkmark" : "person.crop.circle.badge.plus",
-        c.following ? "已关注" : "关注", c.following
-      ) { act(c.following ? "unfollow" : "follow", c) }
-      .disabled(awaitingMark(c.following ? "unfollow" : "follow", c))
-      action(c.loved ? "heart.fill" : "heart", c.loved ? "已点赞" : "点赞", c.loved) {
-        act(c.loved ? "unheart" : "heart", c)
-      }.disabled(awaitingMark(c.loved ? "unheart" : "heart", c))
-      action(
-        c.saved == true ? "bookmark.fill" : "bookmark", c.saved == true ? "已收藏" : "收藏",
-        c.saved == true
-      ) { act(c.saved == true ? "unsave" : "save", c) }
-      .disabled(awaitingMark(c.saved == true ? "unsave" : "save", c))
-    }
+      } label: {
+        railLabel("ellipsis.bubble.fill", "沟通")
+      }.accessibilityLabel("沟通")
+        .position(x: x, y: h * 0.603)
+      Button {
+        act(c.saved == true ? "unsave" : "save", c)
+      } label: {
+        railLabel(
+          "star.fill", saves.map(String.init) ?? (saved ? "已收藏" : "收藏"),
+          color: saved ? .yellow : .white)
+      }.accessibilityLabel(saved ? "已收藏" : "收藏").disabled(
+        awaitingMark(c.saved == true ? "unsave" : "save", c)
+      )
+      .position(x: x, y: h * 0.687)
+      Group {
+        if signedIn {
+          ShareLink(
+            item: [c.displayName, c.title, c.intro, c.movie?.absoluteString].compactMap { $0 }
+              .joined(separator: "\n")
+          ) { railLabel("arrowshape.turn.up.right.fill", "分享") }
+        } else {
+          Button {
+            account()
+          } label: {
+            railLabel("arrowshape.turn.up.right.fill", "分享")
+          }
+        }
+      }.accessibilityLabel("分享").position(x: x, y: h * 0.772)
+      Button {
+        openLive(c)
+      } label: {
+        VStack(spacing: 2) {
+          Image(systemName: "dot.radiowaves.left.and.right").font(.system(size: 18, weight: .bold))
+            .frame(width: 30, height: 30).background(.black.opacity(0.65), in: Circle())
+          Text("直播间").font(.system(size: 10, weight: .semibold))
+        }.frame(width: 50, height: 44)
+      }.accessibilityLabel(c.format == "live" ? "进入直播间 · 未开播" : "直播间")
+        .position(x: x, y: h * 0.857)
+    }.buttonStyle(.plain).foregroundStyle(.white).shadow(
+      color: .black.opacity(0.42), radius: 2, y: 1)
+  }
+  private func railLabel(_ icon: String, _ caption: String, color: Color = .white) -> some View {
+    VStack(spacing: 2) {
+      Image(systemName: icon).font(.system(size: 30, weight: .bold)).foregroundStyle(color)
+      Text(caption).font(.system(size: 11, weight: .semibold)).monospacedDigit()
+    }.frame(width: 50, height: 48).contentShape(Rectangle())
   }
   private func art(_ image: String, _ size: CGSize) -> some View {
     Image(image == "dusk" ? "BloomDusk.jpg" : "BloomPoster.jpg").resizable().scaledToFill().frame(
       width: size.width, height: size.height
     ).clipped().accessibilityHidden(true)
-  }
-  private func action(
-    _ symbol: String, _ label: String, _ selected: Bool, _ perform: @escaping () -> Void
-  ) -> some View {
-    Button(action: perform) {
-      VStack(spacing: 3) {
-        Image(systemName: symbol).font(.title2.bold())
-        Text(label).font(.caption2.bold())
-      }.frame(minWidth: 48, minHeight: 48)
-    }
-    .foregroundStyle(selected ? Color(red: 1, green: 0.63, blue: 0.56) : .white).shadow(radius: 3)
-    .accessibilityLabel(label)
   }
   private var secondary: some View {
     ScrollView {
@@ -543,6 +769,11 @@ struct PetFeed: View {
       busy = false
       handle(error)
     }
+  }
+  // Pending changes are local to this pet and disappear on acknowledgement or failure.
+  private func visibleMark(_ kind: String, _ c: PetChannel, confirmed: Bool) -> Bool {
+    if awaitingMark("un" + kind, c) { return false }
+    return awaitingMark(kind, c) || confirmed
   }
   private func awaitingMark(_ kind: String, _ c: PetChannel) -> Bool {
     let intent = MarkIntent(kind: kind, group: c.id)

@@ -36,6 +36,7 @@ struct PetChannel: Codable, Identifiable {
   let clip: String?
   let name, title, intro, format, liveNote, capability: String?
   let pages: [TrialPage]?
+  let saves: Int?
   let saved: Bool?
   let adoption: String?
   let owner: TrialPerson?
@@ -126,6 +127,10 @@ final class PetService: NSObject, URLSessionTaskDelegate {
       throw Issue.api((try? JSONDecoder().decode(Problem.self, from: data))?.code ?? "UNAVAILABLE")
     }
     return data
+  }
+  func poster(_ page: TrialPage) async throws -> Data {
+    guard page.url != nil else { throw Issue.api("INPUT") }
+    return try await send("assets/" + page.image)
   }
   func timeline(token: String?) async throws -> PetTimeline {
     try await JSONDecoder().decode(
