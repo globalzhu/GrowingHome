@@ -21,5 +21,12 @@ targets = ([t for c in p["TestConfigurations"] for t in c["TestTargets"]]
 if len(targets) != 1:
     raise SystemExit("Expected one UI test bundle")
 targets[0].setdefault("EnvironmentVariables", {}).update(GH_TRIAL_FIXTURE=value, GH_TRIAL_INVITE=invite)
+for role in ("owner", "neutral"):
+    if role in data:
+        person = data[role]
+        if not person["email"].endswith("@example.invalid"):
+            raise SystemExit("Expected a disposable fixture account")
+        for field in ("id", "email", "password"):
+            targets[0]["EnvironmentVariables"][f"GH_TRIAL_{role.upper()}_{field.upper()}"] = person[field]
 with open(os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as file:
     plistlib.dump(p, file)

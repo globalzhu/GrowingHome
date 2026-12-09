@@ -115,7 +115,11 @@ import XCTest
 
     func testTabsAndFormats() {
         XCTAssertTrue(app.buttons["遇见"].waitForExistence(timeout: 8))
-        for label in ["朋友","消息","我","首页"] { nav(label) }
+        let guest = app.buttons["登录 / 注册"].firstMatch.waitForExistence(timeout: 3)
+        for label in ["朋友","消息","我","首页"] {
+            nav(label)
+            if guest && label != "首页" { closeAccountSheet() }
+        }
         let feed = app.scrollViews.firstMatch
         XCTAssertTrue(app.staticTexts["栗子"].waitForExistence(timeout: 12))
         capture("03-video")
@@ -127,9 +131,88 @@ import XCTest
         capture("04-album-page-2")
         feed.swipeUp()
         press("进入直播间 · 未开播")
+        if guest {
+            XCTAssertTrue(app.buttons["account.submit"].waitForExistence(timeout: 5))
+            closeAccountSheet()
+            return
+        }
         XCTAssertTrue(app.staticTexts["尚未开播"].waitForExistence(timeout: 5))
         capture("05-live-offline")
         press("返回")
+    }
+
+    private func fixtureHome() throws {
+        let fixture = try XCTUnwrap(ProcessInfo.processInfo.environment["GH_TRIAL_FIXTURE"])
+        _ = try XCTUnwrap(UUID(uuidString: fixture))
+        let marker = "验收夹具-" + fixture.lowercased().prefix(8)
+        XCTAssertTrue(app.staticTexts[marker].waitForExistence(timeout: 15), "Missing isolated PC fixture marker")
+        if app.buttons["我的主页"].exists {
+            nav("我"); press("退出登录")
+        }
+        XCTAssertTrue(app.buttons["登录 / 注册"].waitForExistence(timeout: 8))
+    }
+    private func fixtureLogin(_ role: String) throws {
+        let env = ProcessInfo.processInfo.environment
+        let email = try XCTUnwrap(env["GH_TRIAL_" + role + "_EMAIL"])
+        XCTAssertTrue(email.hasSuffix("@example.invalid"))
+        press("登录 / 注册")
+        enter(app.textFields["account.identifier"],email)
+        enter(app.secureTextFields["account.password"],try XCTUnwrap(env["GH_TRIAL_" + role + "_PASSWORD"]))
+        app.buttons["account.submit"].tap()
+        XCTAssertTrue(app.buttons["我的主页"].waitForExistence(timeout: 10))
+    }
+    func testGuestCanOnlyBrowseDiscover() throws {
+        try fixtureHome()
+        for label in ["我的爱宠","朋友","消息","我","关注","点赞","收藏","已认养","直播间"] {
+            press(label)
+            XCTAssertTrue(app.buttons["account.submit"].waitForExistence(timeout: 4), "Guest gate: " + label)
+            closeAccountSheet()
+            XCTAssertTrue(app.buttons["遇见"].waitForExistence(timeout: 4))
+        }
+        app.scrollViews.firstMatch.swipeUp()
+        XCTAssertTrue(app.staticTexts["1 / 2 · 图文"].waitForExistence(timeout: 6))
+    }
+    func testAdopterPrivateConversation() throws {
+        try fixtureHome()
+        try fixtureLogin("NEUTRAL")
+        press("已认养")
+        let owner = app.buttons["adoption.owner"].firstMatch
+        XCTAssertTrue(owner.waitForExistence(timeout: 7))
+        owner.tap()
+        let start = app.buttons["profile.message"].firstMatch
+        XCTAssertTrue(start.waitForExistence(timeout: 6))
+        start.tap()
+        let suffix = String(UUID().uuidString.prefix(8))
+        let message = "你好！我来看看栗子 " + suffix
+        let reply = "欢迎来看它 " + suffix
+        func send(_ content: String) {
+            let composer = app.textFields["dm.text"].exists ? app.textFields["dm.text"] : app.textViews["dm.text"]
+            enter(composer,content)
+            app.buttons["dm.send"].tap()
+            XCTAssertTrue(app.staticTexts[content].waitForExistence(timeout: 7))
+        }
+        func reopen() { app.terminate(); app.launch() }
+        func openMailbox(_ sender: String) throws {
+            let id = try XCTUnwrap(ProcessInfo.processInfo.environment["GH_TRIAL_" + sender + "_ID"])
+            nav("消息")
+            let row = app.buttons["dm.thread." + id]
+            XCTAssertTrue(row.waitForExistence(timeout: 8))
+            row.tap()
+        }
+        send(message)
+        reopen()
+        try fixtureHome()
+        try fixtureLogin("OWNER")
+        try openMailbox("NEUTRAL")
+        XCTAssertTrue(app.staticTexts[message].waitForExistence(timeout: 7))
+        send(reply)
+        reopen()
+        try fixtureHome()
+        try fixtureLogin("NEUTRAL")
+        try openMailbox("OWNER")
+        XCTAssertTrue(app.staticTexts[reply].waitForExistence(timeout: 7))
+        reopen()
+        try fixtureHome()
     }
 
     // Requires a disposable ECS database and an invitation issued by it.

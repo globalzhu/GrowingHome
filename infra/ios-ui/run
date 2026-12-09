@@ -14,16 +14,16 @@ else
   dest="platform=iOS,id=$1"; app="${GH_UI_BUNDLE:-org.growinghome.trial.$2}"
   opt+=("DEVELOPMENT_TEAM=$2" -allowProvisioningUpdates -allowProvisioningDeviceRegistration)
 fi
+if [[ $1 == sim ]]; then sdk=iphonesimulator; else sdk=iphoneos; fi
 out="$PWD/.tools/ios-ui"; mkdir -p "$out"
 run=$(mktemp -d "$out/run.XXXXXX")
 echo "XCTest evidence: $run/Acceptance.xcresult"
 common=(-project infra/ios-ui/Acceptance.xcodeproj -scheme Acceptance -configuration Debug
-  -destination "$dest" -parallel-testing-enabled NO -derivedDataPath "$out/build"
+  -destination "$dest" -parallel-testing-enabled NO -derivedDataPath "$out/build-$sdk"
   "GH_APP_BUNDLE=$app" "${opt[@]}")
 if [[ -n "${GH_UI_FIXTURE_FILE:-}" ]]; then
   xcodebuild build-for-testing "${common[@]}"
-  product="$out/build/Build/Products"
-  if [[ $1 == sim ]]; then sdk=iphonesimulator; else sdk=iphoneos; fi
+  product="$out/build-$sdk/Build/Products"
   set -- "$product"/Acceptance_"$sdk"*.xctestrun
   [[ $# == 1 && -f "$1" ]] || { echo 'Cannot identify the test manifest'; exit 1; }
   # __TESTROOT__ in this manifest is relative to its own directory.
@@ -33,6 +33,6 @@ if [[ -n "${GH_UI_FIXTURE_FILE:-}" ]]; then
   xcodebuild test-without-building -xctestrun "$manifest" -destination "$dest" \
     -parallel-testing-enabled NO -only-testing:"$scope" -resultBundlePath "$run/Acceptance.xcresult"
 else
-  skip=(); if [[ -z "${GH_UI_FIXTURE_FILE:-}" ]]; then skip+=(-skip-testing:Acceptance/Acceptance/testInvitedMemberJourney -skip-testing:Acceptance/Acceptance/testRecoverAfterNetworkTimeout); fi
+  skip=(); if [[ -z "${GH_UI_FIXTURE_FILE:-}" ]]; then skip+=(-skip-testing:Acceptance/Acceptance/testAdopterPrivateConversation -skip-testing:Acceptance/Acceptance/testGuestCanOnlyBrowseDiscover -skip-testing:Acceptance/Acceptance/testInvitedMemberJourney -skip-testing:Acceptance/Acceptance/testRecoverAfterNetworkTimeout); fi
   xcodebuild test "${common[@]}" "${skip[@]}" -only-testing:"$scope" -resultBundlePath "$run/Acceptance.xcresult"
 fi
