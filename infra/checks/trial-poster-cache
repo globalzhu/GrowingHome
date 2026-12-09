@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+out=$(mktemp -d)
+trap 'rm -f "$out/check"; rmdir "$out"' EXIT
+xcrun swiftc -parse-as-library apps/ios/GrowingHome/TrialPosterShelf.swift \
+  infra/checks/native/TrialPosterShelfCheck.swift -o "$out/check"
+"$out/check"

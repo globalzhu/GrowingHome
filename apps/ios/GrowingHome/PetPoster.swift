@@ -15,3 +15,20 @@ enum TrialPoster {
     return UIImage(cgImage: image)
   }
 }
+
+import SwiftUI
+
+/// Observing the cache here avoids rebuilding the feed and action buttons when a cover arrives.
+struct TrialPosterPhoto<Placeholder: View>: View {
+  @ObservedObject var shelf: TrialPosterShelf<UIImage>
+  let url: URL?
+  @ViewBuilder let placeholder: () -> Placeholder
+
+  var body: some View {
+    if let bitmap = shelf.image(url) {
+      Image(uiImage: bitmap).resizable().scaledToFill()
+    } else {
+      placeholder()
+    }
+  }
+}

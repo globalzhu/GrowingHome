@@ -27,7 +27,15 @@ extension Acceptance {
     landmark("save", app.buttons["收藏"], 0.92, 0.687)
     landmark("share", app.buttons["分享"], 0.92, 0.772)
     landmark("live", app.buttons["直播间"].firstMatch, 0.92, 0.857)
-    landmark("add", app.buttons["nav.add"], 0.50, 0.928)
+    // The consumer app has four equal tabs and does not offer a creation or placeholder button.
+    let tabIDs = ["home", "friends", "messages", "profile"]
+    XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "nav.")).count, 4)
+    XCTAssertFalse(app.buttons["nav.add"].exists)
+    for (index, id) in tabIDs.enumerated() {
+      let button = app.buttons["nav." + id]
+      landmark(id, button, (CGFloat(index) + 0.5) / 4, 0.928)
+      XCTAssertEqual(button.frame.width / viewport.width, 0.25, accuracy: 0.012)
+    }
     capture("reference-feed")
     let data = try JSONSerialization.data(
       withJSONObject: coordinates, options: [.prettyPrinted, .sortedKeys])
@@ -44,11 +52,15 @@ extension Acceptance {
     search.typeText("guppy-does-not-match")
     XCTAssertTrue(app.staticTexts["没有找到匹配的爱宠"].waitForExistence(timeout: 5))
     press("关闭")
-    for action in ["沟通", "分享", "添加关注的爱宠"] {
+    for action in ["沟通", "分享"] {
       press(action)
       XCTAssertTrue(app.buttons["account.submit"].waitForExistence(timeout: 5))
       closeAccountSheet()
     }
+    press("菜单")
+    press("关注爱宠")
+    XCTAssertTrue(app.buttons["account.submit"].waitForExistence(timeout: 5))
+    closeAccountSheet()
     press("菜单")
     press("全部爱宠")
     XCTAssertTrue(app.textFields["pet.search.input"].firstMatch.waitForExistence(timeout: 6))
@@ -57,7 +69,8 @@ extension Acceptance {
   func testMemberDirectoryAndShare() throws {
     try fixtureHome()
     try fixtureLogin("NEUTRAL")
-    press("添加关注的爱宠")
+    press("菜单")
+    press("关注爱宠")
     XCTAssertTrue(app.navigationBars["关注爱宠"].waitForExistence(timeout: 5))
     let visibleFollow = app.buttons.matching(NSPredicate(format: "label == %@", "关注"))
       .allElementsBoundByIndex.first(where: { $0.isHittable })
