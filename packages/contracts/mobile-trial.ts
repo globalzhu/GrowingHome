@@ -29,6 +29,17 @@ const pet = z.object({
   content: trialContent,
 });
 export type TrialPet = z.infer<typeof pet>;
+const videoFields = z.strictObject({
+  petId: short(40),
+  title: short(80),
+  intro: short(600),
+  clip: z.string().regex(/^asset-[a-f0-9]{64}\.mp4$/),
+  poster: z.string().regex(/^(?:dawn|dusk|asset-[a-f0-9]{64}\.jpg)$/),
+  published: z.boolean(),
+  revision: z.int().min(0),
+});
+const video = videoFields.extend({ id: z.uuid() });
+export type TrialVideo = z.infer<typeof video>;
 export function trialRoutes(route: typeof import("./registry").route) {
   return {
     trialDesk: route(
@@ -38,6 +49,7 @@ export function trialRoutes(route: typeof import("./registry").route) {
       z.strictObject({}),
       z.object({
         items: z.array(pet),
+        videos: z.array(video),
         invites: z.array(
           z.object({
             id: z.string(),
@@ -60,6 +72,13 @@ export function trialRoutes(route: typeof import("./registry").route) {
         published: z.boolean(),
         content: trialContent,
       }),
+      z.object({ ok: z.boolean() }),
+    ),
+    trialVideoSave: route(
+      "post",
+      "/admin/v1/trial-videos/{id}",
+      "staff",
+      videoFields,
       z.object({ ok: z.boolean() }),
     ),
     trialMedia: route(

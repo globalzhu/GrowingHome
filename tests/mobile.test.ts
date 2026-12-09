@@ -179,6 +179,75 @@ test("Mobile trial invitations, publishing, account isolation, reversible marks 
         },
         staff,
       );
+      if (format === "mp4") {
+        const videoId = "19f56b3a-cda6-485c-a5b7-b4e438ca8377";
+        const endpoint = "/admin/v1/trial-videos/" + videoId;
+        const work = {
+          petId: pet.id,
+          title: "关联短片",
+          intro: "物种观察",
+          poster: cover,
+          clip: name,
+          revision: 0,
+          published: false,
+        };
+        await call(endpoint, 200, work, staff);
+        assert.equal((await asset()).code, 404);
+        await call(endpoint, 409, work, staff);
+        await call(
+          endpoint,
+          200,
+          { ...work, revision: 1, published: true },
+          staff,
+        );
+        const group = (await call(path + "feed", 200)).json.groups.find(
+          (g: any) => g.id === videoId,
+        );
+        assert.equal(group.petId, pet.id);
+        assert.equal(group.title, work.title);
+        assert.equal((await asset()).code, 206);
+        const other = editor.items[1];
+        await call(
+          endpoint,
+          200,
+          { ...work, revision: 2, petId: other.id, published: true },
+          staff,
+        );
+        assert.equal(
+          (await call(path + "feed", 200)).json.groups.find(
+            (g: any) => g.id === videoId,
+          ).petId,
+          other.id,
+        );
+        await call(
+          adminBase + "/" + other.id,
+          200,
+          {
+            revision: other.revision,
+            published: false,
+            content: other.content,
+          },
+          staff,
+        );
+        assert.equal((await asset()).code, 404);
+        await call(
+          endpoint,
+          200,
+          { ...work, revision: 3, published: false },
+          staff,
+        );
+        await call(
+          adminBase + "/" + other.id,
+          200,
+          {
+            revision: other.revision + 1,
+            published: true,
+            content: other.content,
+          },
+          staff,
+        );
+        assert.equal((await asset()).code, 404);
+      }
     }
     await call(
       "/admin/v1/trial-media",

@@ -33,6 +33,7 @@ struct PetChannel: Codable, Identifiable {
   let id, species, age: String
   let count, hearts, days: Int
   let following, loved, greeted: Bool
+  let petId: String?
   let clip: String?
   let name, title, intro, format, liveNote, capability: String?
   let pages: [TrialPage]?

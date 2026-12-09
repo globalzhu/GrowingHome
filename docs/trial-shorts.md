@@ -1,12 +1,26 @@
 # 爱宠家 · 水族短片片单
 
-「遇见」的三个内测作品使用经授权的自然观察素材。片中的个体不代表本站实际饲养的宠物。这些作品不写入饲养履历、认养记录或真实设备日志。
+「遇见」的首批三个内测作品使用经授权的自然观察素材。片中的个体不代表本站实际饲养的宠物。这些作品不写入饲养履历、认养记录或真实设备日志。
 
 | 发布账号 | 作品 | 画面内容 |
 | --- | --- | --- |
 | 栗子 | [水族放映室｜龟甲、鱼尾和一束光](https://petgrowing.com/app/v1/assets/asset-c7770cc804d31b18f96a1b3843b75bda32c31428381e17f387444c273c1fbd77.mp4) | 约 12 秒的科普混剪。锦龟和孔雀鱼两段均为真实连续摄影，结尾的剃刀龟镜头为明确标注的图鉴照片。 |
 | 豆沙 | [水边的锦龟，轻轻抬了一下头](https://petgrowing.com/app/v1/assets/asset-c0b38f32823743cd77d38bf62a1c3f7c6c133523f47634b6814c2f2ab40b09a9.mp4) | 11 秒锦龟实拍。原始文件鉴定为锦龟，本片不作东部亚种鉴定。 |
 | 星点 | [看这条橘色鱼尾游过水草](https://petgrowing.com/app/v1/assets/asset-4dee9c14d33cf5a1a449180091170e9f50f5d952df90890dfaea2170d6d3b8e5.mp4) | 12 秒水族箱孔雀鱼实拍。 |
+
+## 按爱宠管理的视频库
+
+PC 管理后台的「爱宠家内测」允许选择爱宠、添加视频、编辑标题与介绍、上传封面、调整所属爱宠并单独上下架。原有主视频在同页上方编辑。下架爱宠会同时隐藏其附属作品。关注属于爱宠，新增短片的点赞与收藏按作品分别记录。
+
+2026-12-09 新增以下五条。两条红耳龟作品是龟类比较观察；三条孔雀鱼作品是同种观察。视频均来自外部作者，经过节选、静音与竖屏排版，改编沿用下列许可。
+
+| 关联爱宠 | 云端作品 | 原始素材 | 授权 |
+| --- | --- | --- | --- |
+| 小锦 | [东京池塘里的红耳龟](https://petgrowing.com/app/v1/assets/asset-b0413b107d3febbe4f6ef5fa23a0f134964ea79655240caacd45ed3c2455eb18.mp4) | [The Nature Box](https://commons.wikimedia.org/wiki/File:Red-eared_slider_(Trachemys_scripta_elegans)_in_Tokyo.webm) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
+| 星点 | [孔雀鱼围过来吃一粒饲料](https://petgrowing.com/app/v1/assets/asset-a74f7f680ba14d14b31ed3c74cb0aecc5aebf36479fe1f2492b1893ceb9b464e.mp4) | [5snake5](https://commons.wikimedia.org/wiki/File:Feeding_of_Poecilia_reticulata.ogv) | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) |
+| 青团 | [红耳龟穿过锦鲤池](https://petgrowing.com/app/v1/assets/asset-73d6fac68def3c574fd89c55ec419e67672fb9dfd0545730f000ac9f21321913.mp4) | [Grendelkhan](https://commons.wikimedia.org/wiki/File:Trachemys_scripta_elegans_in_koi_pond_at_Hakone_Gardens.webm) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
+| 星点 | [孔雀鱼繁殖观察](https://petgrowing.com/app/v1/assets/asset-f62ea4980fa2880a82be1e52bf7c41bb4fcbb35a28e103c1cf7bef381f712563.mp4) | [mari.sergio](https://commons.wikimedia.org/wiki/File:Guppy_riproduzione.ogv) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| 星点 | [从上方看孔雀鱼跃起的一瞬](https://petgrowing.com/app/v1/assets/asset-015056fbea1bbcccd255847454e18b295eb9b2d88266b695b0a4d77be0e971d7.mp4) | [D. Soares、H. S. Bierman](https://commons.wikimedia.org/wiki/File:Aerial-Jumping-in-the-Trinidadian-Guppy-(Poecilia-reticulata)-pone.0061617.s001.ogv) | [CC BY 2.5](https://creativecommons.org/licenses/by/2.5/) |
 
 ## 原作与授权
 

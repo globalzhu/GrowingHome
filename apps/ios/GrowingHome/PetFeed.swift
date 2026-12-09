@@ -420,7 +420,7 @@ struct PetFeed: View {
     }.accessibilityLabel(item.rawValue).accessibilityIdentifier("nav." + String(describing: item))
   }
   private func directory(_ mode: Panel) -> some View {
-    let pets = (timeline?.groups ?? []).filter { c in
+    let pets = (timeline?.groups ?? []).filter { $0.petId == nil }.filter { c in
       query.isEmpty
         || [c.displayName, c.species, c.title ?? ""].contains {
           $0.localizedCaseInsensitiveContains(query)
@@ -651,7 +651,7 @@ struct PetFeed: View {
           }
           let pets =
             tab == .friends
-            ? timeline?.favorites ?? []
+            ? (timeline?.favorites ?? []).filter { $0.petId == nil }
             : (timeline?.groups ?? []).filter { filter == "收藏" ? $0.saved == true : $0.loved }
           if pets.isEmpty {
             Text(tab == .friends ? "还没有关注的爱宠" : "暂无" + filter).foregroundStyle(.secondary)

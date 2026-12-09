@@ -272,6 +272,7 @@ export const operations = {
   kitChange: {"method":"POST","path":"/admin/v1/kits/events"},
   trialDesk: {"method":"GET","path":"/admin/v1/mobile-trial"},
   trialEdit: {"method":"POST","path":"/admin/v1/mobile-trial/{id}"},
+  trialVideoSave: {"method":"POST","path":"/admin/v1/trial-videos/{id}"},
   trialMedia: {"method":"POST","path":"/admin/v1/trial-media"},
   trialMembers: {"method":"GET","path":"/admin/v1/trial-members"},
   trialDisable: {"method":"POST","path":"/admin/v1/trial-invites/{id}/disable"},

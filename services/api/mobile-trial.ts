@@ -12,6 +12,7 @@ export async function trialDesk(op: Op, c: Context, media: string) {
   if (
     op !== "trialDesk" &&
     op !== "trialEdit" &&
+    op !== "trialVideoSave" &&
     op !== "trialInvite" &&
     op !== "trialDisable" &&
     op !== "trialMembers" &&
@@ -38,10 +39,36 @@ export async function trialDesk(op: Op, c: Context, media: string) {
     if (!result.length) deny(409, "TRIAL_STALE");
     return { ok: true };
   }
+  if (op === "trialVideoSave") {
+    const { petId, title, intro, clip, poster, published, revision } = c.body;
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(c.params.id))
+      deny(422, "INPUT");
+    await requireTrialAssets(media, [clip, poster]);
+    if (
+      !(await c.sql("select 1 from gh_trial_pets where id=$1", [petId])).length
+    )
+      deny(422, "GROUP_CLOSED");
+    const fields = [c.params.id, petId, title, intro, clip, poster, published];
+    const rows =
+      revision === 0
+        ? await c.sql(
+            "insert into gh_trial_videos(id,pet_id,title,intro,clip,poster,published,created_ms) values($1,$2,$3,$4,$5,$6,$7,$8) on conflict do nothing returning id",
+            [...fields, c.now],
+          )
+        : await c.sql(
+            "update gh_trial_videos set pet_id=$2,title=$3,intro=$4,clip=$5,poster=$6,published=$7,revision=revision+1 where id=$1 and revision=$8 returning id",
+            [...fields, revision],
+          );
+    if (!rows.length) deny(409, "TRIAL_STALE");
+    return { ok: true };
+  }
   if (op === "trialMedia")
     return uploadTrialMedia(media, c.body.format, c.body.data);
   if (op === "trialDesk")
     return {
+      videos: await c.sql(
+        'select id,pet_id as "petId",title,intro,clip,poster,published,revision from gh_trial_videos order by created_ms,id',
+      ),
       invites: await c.sql(
         `select code_id as id,suffix,expires_ms::float8 as expires,used_ms::float8 as used,
         case when used_ms is not null then '已用' when disabled_ms is not null then '已停用' when expires_ms<=$1 then '过期' else '未用' end as state
@@ -126,43 +153,66 @@ export async function trialHome(
         [uid],
       )
     : [];
+  const videos = await sql(
+    `select v.*, (select count(*)::int from gh_trial_video_marks where video_id=v.id and kind='heart') hearts,
+      (select count(*)::int from gh_trial_video_marks where video_id=v.id and kind='save') saves,
+      array(select kind from gh_trial_video_marks where video_id=v.id and user_id=$1) marks
+      from gh_trial_videos v join gh_trial_pets p on p.id=v.pet_id where v.published and p.published order by v.created_ms,v.id`,
+    [uid],
+  );
+  const groups = pets.map(
+    ({
+      id,
+      species,
+      content,
+      hearts,
+      saves,
+      marks,
+      adoptable,
+      owner,
+      nickname,
+    }) => {
+      const { binding, ...fields } = content as TrialContent;
+      return {
+        id,
+        species,
+        ...fields,
+        adoption: owner ? "已认养" : adoptable ? "可认养" : "暂不开放",
+        owner: uid && owner ? { id: owner, nickname } : null,
+        capability: capability(species, binding),
+        hearts,
+        saves,
+        following: marks.includes("follow"),
+        loved: marks.includes("heart"),
+        saved: marks.includes("save"),
+        age: "内测素材",
+        count: 1,
+        days: 0,
+        greeted: false,
+      };
+    },
+  );
+  const byId = new Map(groups.map((group) => [group.id, group]));
+  const works = videos.map((v) => ({
+    ...byId.get(v.pet_id),
+    id: v.id,
+    petId: v.pet_id,
+    title: v.title,
+    intro: v.intro,
+    format: "video",
+    clip: v.clip,
+    pages: [{ image: v.poster, text: v.title }],
+    hearts: v.hearts,
+    saves: v.saves,
+    loved: v.marks.includes("heart"),
+    saved: v.marks.includes("save"),
+  }));
   return {
     username,
     today,
     ...(await peopleHome(sql, uid)),
     messages,
-    groups: pets.map(
-      ({
-        id,
-        species,
-        content,
-        hearts,
-        saves,
-        marks,
-        adoptable,
-        owner,
-        nickname,
-      }) => {
-        const { binding, ...fields } = content as TrialContent;
-        return {
-          id,
-          species,
-          ...fields,
-          adoption: owner ? "已认养" : adoptable ? "可认养" : "暂不开放",
-          owner: uid && owner ? { id: owner, nickname } : null,
-          capability: capability(species, binding),
-          hearts,
-          saves,
-          following: marks.includes("follow"),
-          loved: marks.includes("heart"),
-          saved: marks.includes("save"),
-          age: "内测素材",
-          count: 1,
-          days: 0,
-          greeted: false,
-        };
-      },
-    ),
+    groups: [...groups, ...works],
   };
 }
 export async function trialAction(
@@ -174,6 +224,21 @@ export async function trialAction(
   today: string,
   now: number,
 ) {
+  const [work] = await sql(
+    "select v.pet_id from gh_trial_videos v join gh_trial_pets p on p.id=v.pet_id where v.id=$1 and v.published and p.published for share of v",
+    [group],
+  );
+  if (work && ["heart", "unheart", "save", "unsave"].includes(kind)) {
+    const remove = kind.startsWith("un");
+    await sql(
+      remove
+        ? "delete from gh_trial_video_marks where user_id=$1 and video_id=$2 and kind=$3"
+        : "insert into gh_trial_video_marks(user_id,video_id,kind) values($1,$2,$3) on conflict do nothing",
+      [uid, group, remove ? kind.slice(2) : kind],
+    );
+    return;
+  }
+  if (work) group = work.pet_id;
   const [pet] = await sql(
     "select species,content from gh_trial_pets where id=$1 and published for update",
     [group],

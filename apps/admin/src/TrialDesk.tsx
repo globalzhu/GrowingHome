@@ -3,7 +3,28 @@ import { useRead, type Desk } from "./SupportCommon";
 import type {
   TrialContent,
   TrialPet,
+  TrialVideo,
 } from "../../../packages/contracts/mobile-trial";
+
+async function upload(
+  desk: Desk,
+  file: File | undefined,
+  format: "jpg" | "mp4",
+  apply: (name: string) => void,
+) {
+  if (!file) return;
+  await desk.run(async () => {
+    if (file.size > 7 * 1024 * 1024) throw Error("素材上限为 7 MiB");
+    const data = await new Promise<string>((resolve, reject) => {
+      const r = new FileReader();
+      r.onerror = () => reject(Error("无法读取文件"));
+      r.onload = () => resolve(String(r.result).split(",")[1]);
+      r.readAsDataURL(file);
+    });
+    const result = await desk.api("trialMedia", { format, data });
+    apply(result.name);
+  });
+}
 
 function Editor({ pet, desk }: { pet: TrialPet; desk: Desk }) {
   const [content, set] = useState(pet.content),
@@ -14,24 +35,6 @@ function Editor({ pet, desk }: { pet: TrialPet; desk: Desk }) {
   const members = useRead(desk, "trialMembers", { q: query }).data?.items ?? [];
   function field<K extends keyof TrialContent>(k: K, v: TrialContent[K]) {
     set({ ...content, [k]: v });
-  }
-  async function upload(
-    file: File | undefined,
-    format: "jpg" | "mp4",
-    apply: (name: string) => void,
-  ) {
-    if (!file) return;
-    await desk.run(async () => {
-      if (file.size > 7 * 1024 * 1024) throw Error("素材上限为 7 MiB");
-      const data = await new Promise<string>((resolve, reject) => {
-        const r = new FileReader();
-        r.onerror = () => reject(Error("无法读取文件"));
-        r.onload = () => resolve(String(r.result).split(",")[1]);
-        r.readAsDataURL(file);
-      });
-      const result = await desk.api("trialMedia", { format, data });
-      apply(result.name);
-    });
   }
   return (
     <form
@@ -144,7 +147,9 @@ function Editor({ pet, desk }: { pet: TrialPet; desk: Desk }) {
             type="file"
             accept="video/mp4"
             onChange={(e) =>
-              void upload(e.target.files?.[0], "mp4", (v) => field("clip", v))
+              void upload(desk, e.target.files?.[0], "mp4", (v) =>
+                field("clip", v),
+              )
             }
           />
         </label>
@@ -183,7 +188,7 @@ function Editor({ pet, desk }: { pet: TrialPet; desk: Desk }) {
                   type="file"
                   accept="image/jpeg"
                   onChange={(e) =>
-                    void upload(e.target.files?.[0], "jpg", (name) =>
+                    void upload(desk, e.target.files?.[0], "jpg", (name) =>
                       field(
                         "pages",
                         content.pages.map((v, j) =>
@@ -274,9 +279,164 @@ function Editor({ pet, desk }: { pet: TrialPet; desk: Desk }) {
     </form>
   );
 }
+function VideoForm({
+  initial,
+  pets,
+  desk,
+}: {
+  initial: TrialVideo;
+  pets: TrialPet[];
+  desk: Desk;
+}) {
+  const [video, set] = useState(initial);
+  const field = <K extends keyof TrialVideo>(key: K, value: TrialVideo[K]) =>
+    set((old) => ({ ...old, [key]: value }));
+  return (
+    <details className="trial-editor">
+      <summary>
+        {initial.revision
+          ? initial.title + (initial.published ? " · 已发布" : " · 草稿")
+          : "添加短视频"}
+      </summary>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void desk.run(async () => {
+            const { id, ...body } = video;
+            await desk.api("trialVideoSave", body, id);
+            await desk.refresh();
+          });
+        }}
+      >
+        <label>
+          关联爱宠
+          <select
+            value={video.petId}
+            onChange={(e) => field("petId", e.target.value)}
+          >
+            {pets.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.content.name} · {p.species}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          视频标题
+          <input
+            required
+            maxLength={80}
+            value={video.title}
+            onChange={(e) => field("title", e.target.value)}
+          />
+        </label>
+        <label>
+          视频介绍及素材署名
+          <textarea
+            required
+            maxLength={600}
+            value={video.intro}
+            onChange={(e) => field("intro", e.target.value)}
+          />
+        </label>
+        <label>
+          视频文件（MP4，最多 7 MiB）
+          <input
+            disabled={desk.busy}
+            type="file"
+            accept="video/mp4"
+            onChange={(e) =>
+              void upload(desk, e.target.files?.[0], "mp4", (v) =>
+                field("clip", v),
+              )
+            }
+          />
+        </label>
+        {video.clip && <span>已选视频</span>}
+        <label>
+          封面（JPEG）
+          <input
+            disabled={desk.busy}
+            type="file"
+            accept="image/jpeg"
+            onChange={(e) =>
+              void upload(desk, e.target.files?.[0], "jpg", (v) =>
+                field("poster", v),
+              )
+            }
+          />
+        </label>
+        {initial.published &&
+          pets.some((p) => p.id === initial.petId && p.published) && (
+            <video
+              controls
+              preload="none"
+              style={{ maxWidth: "100%", maxHeight: 320 }}
+              src={"/app/v1/assets/" + initial.clip}
+            />
+          )}
+        <label>
+          <input
+            type="checkbox"
+            checked={video.published}
+            onChange={(e) => field("published", e.target.checked)}
+          />
+          在手机展示
+        </label>
+        <button disabled={desk.busy || !video.clip}>保存视频</button>
+      </form>
+    </details>
+  );
+}
+
+function PetVideos({
+  pet,
+  pets,
+  videos,
+  desk,
+}: {
+  pet: TrialPet;
+  pets: TrialPet[];
+  videos: TrialVideo[];
+  desk: Desk;
+}) {
+  const [newID] = useState(() => crypto.randomUUID());
+  return (
+    <section>
+      <h2>{pet.content.name}的视频库</h2>
+      {pet.content.format === "video" && (
+        <p>首页主视频「{pet.content.title}」可在上方编辑。</p>
+      )}
+      {videos.map((v) => (
+        <VideoForm
+          key={v.id + ":" + v.revision}
+          initial={v}
+          pets={pets}
+          desk={desk}
+        />
+      ))}
+      <VideoForm
+        initial={{
+          id: newID,
+          petId: pet.id,
+          title: "",
+          intro: "",
+          clip: "",
+          poster: "dawn",
+          published: false,
+          revision: 0,
+        }}
+        pets={pets}
+        desk={desk}
+      />
+    </section>
+  );
+}
+
 export function TrialDesk(desk: Desk) {
   const data = useRead(desk, "trialDesk"),
     pets: TrialPet[] = data.data?.items ?? [];
+  const videos: TrialVideo[] = data.data?.videos ?? [];
   const [id, select] = useState(""),
     [code, issued] = useState(""),
     [hours, duration] = useState(24),
@@ -306,6 +466,15 @@ export function TrialDesk(desk: Desk) {
           <Editor key={pet.id + ":" + pet.revision} pet={pet} desk={desk} />
         )}
       </div>
+      {pet && (
+        <PetVideos
+          key={pet.id + ":" + videos.map((v) => v.id + v.revision).join(",")}
+          pet={pet}
+          pets={pets}
+          videos={videos.filter((v) => v.petId === pet.id)}
+          desk={desk}
+        />
+      )}
       <form
         className="trial-editor"
         onSubmit={(e) => {
