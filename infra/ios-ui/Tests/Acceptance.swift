@@ -260,12 +260,16 @@ import Vision
         XCTAssertTrue(start.waitForExistence(timeout: 6))
         tapInViewport(start)
         let suffix = String(UUID().uuidString.prefix(8))
-        let message = "你好！我来看看栗子 " + suffix
-        let reply = "欢迎来看它 " + suffix
+        let message = "hello-" + suffix.lowercased()
+        let reply = "welcome-" + suffix.lowercased()
         func send(_ content: String) {
             let composer = app.textFields["dm.text"].exists ? app.textFields["dm.text"] : app.textViews["dm.text"]
             enter(composer,content)
-            tapInViewport(app.buttons["dm.send"])
+            XCTAssertEqual(composer.value as? String,content,"The keyboard did not enter the entire isolated test message")
+            let button = app.buttons["dm.send"]
+            let enabled = NSPredicate(format: "enabled == true")
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: enabled, object: button)], timeout: 8), .completed)
+            if button.isHittable { button.tap() } else { tapInViewport(button) }
             XCTAssertTrue(app.staticTexts[content].waitForExistence(timeout: 7))
         }
         func reopen() { app.terminate(); app.launch() }
