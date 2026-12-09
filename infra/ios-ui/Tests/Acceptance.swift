@@ -100,9 +100,64 @@ import XCTest
         XCTAssertTrue(button.waitForExistence(timeout: 7), "Missing button: \(label)", file: file, line: line)
         button.tap()
     }
+    // Exercise the same visible badge position as a finger. XCTest can synthesize
+    // {-1,-1} for a button inside the vertically paged SwiftUI scroll container.
+    private func tapInViewport(_ target: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(target.waitForExistence(timeout: 6), file: file, line: line)
+        let screen = app.frame
+        var last = CGRect.null
+        for _ in 0..<12 {
+            let rect = target.frame
+            let point = CGPoint(x: rect.midX, y: rect.midY)
+            if !rect.isEmpty && screen.contains(point) && !last.isNull &&
+                abs(rect.midX-last.midX) < 1 && abs(rect.midY-last.midY) < 1 {
+                app.coordinate(withNormalizedOffset: .zero)
+                    .withOffset(CGVector(dx: point.x-screen.minX, dy: point.y-screen.minY)).tap()
+                return
+            }
+            last = rect
+            Thread.sleep(forTimeInterval: 0.15)
+        }
+        XCTFail("Control has no stable visible position", file: file, line: line)
+    }
+    private func tapBadge(_ label: String) {
+        let candidate = app.buttons.matching(NSPredicate(format: "label == %@",label))
+        let device = app.frame
+        XCTAssertTrue(candidate.firstMatch.waitForExistence(timeout: 6))
+        guard let target = candidate.allElementsBoundByIndex.first(where: {
+            let r = $0.frame
+            return !r.isEmpty && device.contains(CGPoint(x: r.midX, y: r.midY))
+        }) else { XCTFail("Badge is outside the visible viewport"); return }
+        tapInViewport(target)
+    }
+    // Decline credential storage only within the disposable test journey.
+    private func dismissPasswordSaveOffer() {
+        guard ProcessInfo.processInfo.environment["GH_TRIAL_FIXTURE"] != nil else { return }
+        let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        for host in [system, app!] {
+            let offer = host.descendants(matching: .any).matching(NSPredicate(
+                format: "label CONTAINS[c] %@ OR label CONTAINS[c] %@ OR label CONTAINS[c] %@",
+                "存储密码","保存密码","Save This Password")).firstMatch
+            if offer.exists {
+                let later = host.buttons.matching(NSPredicate(format: "label IN %@", ["以后","稍后","暂不","现在不要","Not Now"])).firstMatch
+                if later.exists && later.isHittable { later.tap(); return }
+            }
+        }
+    }
     private func enter(_ element: XCUIElement, _ text: String) {
         XCTAssertTrue(element.waitForExistence(timeout: 7))
         element.tap()
+        if element.elementType == .secureTextField && ProcessInfo.processInfo.environment["GH_TRIAL_FIXTURE"] != nil {
+            for host in [app!, XCUIApplication(bundleIdentifier: "com.apple.springboard")] {
+                let strong = host.buttons.matching(NSPredicate(format: "label IN %@", ["填充强密码","Use Strong Password","Fill Strong Password"])).firstMatch
+                if strong.exists && strong.isHittable {
+                    let options = host.buttons.matching(NSPredicate(format: "label IN %@", ["其他选项","其他选项…","其他选项⋯","Other Options","Other Options…"])).firstMatch
+                    if options.exists && options.isHittable { options.tap() }
+                    let own = host.buttons.matching(NSPredicate(format: "label IN %@", ["选取我自己的密码","选取自己的密码","使用我自己的密码","自行设置密码","Choose My Own Password"])).firstMatch
+                    if own.exists && own.isHittable { own.tap() }
+                }
+            }
+        }
         element.typeText(text)
         let done = app.toolbars.buttons["完成"].firstMatch
         if done.exists && done.isHittable { done.tap() }
@@ -160,6 +215,7 @@ import XCTest
         enter(app.secureTextFields["account.password"],try XCTUnwrap(env["GH_TRIAL_" + role + "_PASSWORD"]))
         app.buttons["account.submit"].tap()
         XCTAssertTrue(app.buttons["我的主页"].waitForExistence(timeout: 10))
+        dismissPasswordSaveOffer()
     }
     func testGuestCanOnlyBrowseDiscover() throws {
         try fixtureHome()
@@ -175,20 +231,20 @@ import XCTest
     func testAdopterPrivateConversation() throws {
         try fixtureHome()
         try fixtureLogin("NEUTRAL")
-        press("已认养")
+        tapBadge("已认养")
         let owner = app.buttons["adoption.owner"].firstMatch
         XCTAssertTrue(owner.waitForExistence(timeout: 7))
-        owner.tap()
+        tapInViewport(owner)
         let start = app.buttons["profile.message"].firstMatch
         XCTAssertTrue(start.waitForExistence(timeout: 6))
-        start.tap()
+        tapInViewport(start)
         let suffix = String(UUID().uuidString.prefix(8))
         let message = "你好！我来看看栗子 " + suffix
         let reply = "欢迎来看它 " + suffix
         func send(_ content: String) {
             let composer = app.textFields["dm.text"].exists ? app.textFields["dm.text"] : app.textViews["dm.text"]
             enter(composer,content)
-            app.buttons["dm.send"].tap()
+            tapInViewport(app.buttons["dm.send"])
             XCTAssertTrue(app.staticTexts[content].waitForExistence(timeout: 7))
         }
         func reopen() { app.terminate(); app.launch() }
@@ -197,7 +253,7 @@ import XCTest
             nav("消息")
             let row = app.buttons["dm.thread." + id]
             XCTAssertTrue(row.waitForExistence(timeout: 8))
-            row.tap()
+            tapInViewport(row)
         }
         send(message)
         reopen()
@@ -230,8 +286,14 @@ import XCTest
         press("注册")
         XCTAssertFalse(app.buttons["account.submit"].isEnabled)
         enter(app.textFields["account.identifier"],email)
-        enter(app.secureTextFields["account.password"],password)
-        enter(app.secureTextFields["account.confirm"],password)
+        let show = app.buttons["显示密码"].firstMatch
+        if show.exists { show.tap() }
+        func passwordEntry(_ id: String) -> XCUIElement {
+            let visible = app.textFields[id].firstMatch
+            return visible.exists ? visible : app.secureTextFields[id].firstMatch
+        }
+        enter(passwordEntry("account.password"),password)
+        if passwordEntry("account.confirm").exists { enter(passwordEntry("account.confirm"),password) }
         enter(app.textFields["account.invite"],invite)
         let submit = app.buttons["account.submit"]
         XCTAssertTrue(submit.isEnabled)
