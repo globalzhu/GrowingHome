@@ -1,4 +1,5 @@
 import XCTest
+import Vision
 
 @MainActor final class Acceptance: XCTestCase {
     private var app: XCUIApplication!
@@ -133,16 +134,36 @@ import XCTest
     // Decline credential storage only within the disposable test journey.
     private func dismissPasswordSaveOffer() {
         guard ProcessInfo.processInfo.environment["GH_TRIAL_FIXTURE"] != nil else { return }
+        // The password manager is sometimes composited over our app without
+        // exposing its window through either accessibility hierarchy.
         let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        for host in [system, app!] {
-            let offer = host.descendants(matching: .any).matching(NSPredicate(
-                format: "label CONTAINS[c] %@ OR label CONTAINS[c] %@ OR label CONTAINS[c] %@",
-                "存储密码","保存密码","Save This Password")).firstMatch
-            if offer.exists {
-                let later = host.buttons.matching(NSPredicate(format: "label IN %@", ["以后","稍后","暂不","现在不要","Not Now"])).firstMatch
-                if later.exists && later.isHittable { later.tap(); return }
+        let deadline = Date().addingTimeInterval(5)
+        repeat {
+            for host in [app!, system] {
+                let offer = host.sheets.matching(NSPredicate(format:
+                    "label CONTAINS[c] %@ OR label CONTAINS[c] %@ OR label CONTAINS[c] %@",
+                    "保存密码","存储密码","save")).firstMatch
+                let later = offer.buttons.matching(NSPredicate(format: "label IN %@", ["以后","稍后","暂不","现在不要","Not Now"])).firstMatch
+                if offer.exists && later.exists && later.isHittable { later.tap(); return }
             }
-        }
+            if let image = XCUIScreen.main.screenshot().image.cgImage {
+                let request = VNRecognizeTextRequest()
+                request.recognitionLanguages = ["zh-Hans","en-US"]
+                request.usesLanguageCorrection = false
+                try? VNImageRequestHandler(cgImage: image).perform([request])
+                let words = (request.results ?? []).compactMap { item -> (String, CGRect)? in
+                    guard let text = item.topCandidates(1).first?.string else { return nil }
+                    return (text.replacingOccurrences(of: " ", with: "").lowercased(),item.boundingBox)
+                }
+                if words.contains(where: { $0.0.contains("保存密码") || $0.0.contains("存储密码") || $0.0.contains("savepassword") }),
+                   let later = words.first(where: { ["以后","稍后","暂不","现在不要","notnow"].contains($0.0) }) {
+                    let rect = later.1
+                    app.coordinate(withNormalizedOffset: CGVector(dx: rect.midX,dy: 1-rect.midY)).tap()
+                    return
+                }
+            }
+            Thread.sleep(forTimeInterval: 0.25)
+        } while Date() < deadline
     }
     private func enter(_ element: XCUIElement, _ text: String) {
         XCTAssertTrue(element.waitForExistence(timeout: 7))
@@ -278,8 +299,7 @@ import XCTest
         let fixture = try XCTUnwrap(env["GH_TRIAL_FIXTURE"])
         let invite = try XCTUnwrap(env["GH_TRIAL_INVITE"])
         _ = try XCTUnwrap(UUID(uuidString: fixture))
-        let marker = "验收夹具-" + fixture.lowercased().prefix(8)
-        XCTAssertTrue(app.staticTexts[marker].waitForExistence(timeout: 12), "Cannot confirm the isolated backend")
+        try fixtureHome()
         let email = "qa+" + UUID().uuidString.prefix(10).lowercased() + "@example.invalid"
         let password = "Test-" + UUID().uuidString.prefix(9) + "3"
         press("登录 / 注册")
@@ -299,6 +319,7 @@ import XCTest
         XCTAssertTrue(submit.isEnabled)
         submit.tap()
         XCTAssertTrue(app.buttons["我的主页"].waitForExistence(timeout: 10))
+        dismissPasswordSaveOffer()
         press("关注"); press("点赞"); press("收藏")
         nav("朋友")
         let friend = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "栗子")).firstMatch
