@@ -271,6 +271,7 @@ export const operations = {
   kitList: {"method":"GET","path":"/admin/v1/kits"},
   kitChange: {"method":"POST","path":"/admin/v1/kits/events"},
   unitAdviceRead: {"method":"GET","path":"/admin/v1/unit-advice/{id}"},
+  unitAdviceModel: {"method":"POST","path":"/admin/v1/unit-advice/{id}/model"},
   unitAdviceRun: {"method":"POST","path":"/admin/v1/unit-advice/{id}/run"},
   unitAdviceDecide: {"method":"POST","path":"/admin/v1/unit-advice/{id}/decide"},
   unitLiveRead: {"method":"GET","path":"/admin/v1/unit-live/{id}"},

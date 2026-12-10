@@ -8,7 +8,9 @@
 
 ## 服务端模型配置
 
-由 ECS 管理员执行 `sudoedit /etc/ghstaff/bailian.env`，在 `DASHSCOPE_API_KEY=` 后填写百炼模型 API Key。文件由 root 管理并设为 600，保存后执行 `sudo systemctl restart ghstaff`。当前部署在杭州 ECS，调用华北 2（北京）的百炼业务空间及 qwen3-vl-plus。API Key 也需在北京地域创建。其他地域设置同地域业务空间的 `GH_CARE_BASE_URL` 和有权限调用的 `GH_CARE_MODEL`。其他兼容视觉平台可设 `GH_CARE_PROVIDER=openai_compat`、`GH_CARE_BASE_URL`、`GH_CARE_MODEL` 和 `OPENAI_COMPAT_API_KEY`。URL 填到 API 版本目录，省略 chat/completions。密钥只保存在服务端。
+由 ECS 管理员执行 `sudoedit /etc/ghstaff/bailian.env`，在 `DASHSCOPE_API_KEY=` 后填写百炼模型 API Key。文件由 root 管理并设为 600，保存后执行 `sudo systemctl restart ghstaff`。杭州 ECS 已配置北京推理接入点，默认模型为 `qwen3.7-flash`。凭据须能访问该接入点及所选模型。其他地域设置同地域业务空间的 `GH_CARE_BASE_URL` 和有权限调用的 `GH_CARE_MODEL`。其他兼容视觉平台可设 `GH_CARE_PROVIDER=openai_compat`、`GH_CARE_BASE_URL`、`GH_CARE_MODEL` 和 `OPENAI_COMPAT_API_KEY`。URL 填到 API 版本目录，省略 chat/completions。密钥只保存在服务端。
+
+PC 后台「饲养单元 → 智能养殖 → 所有饲养单元的分析模型」支持切换模型。点击「验证并使用」会用一条固定的测试消息验证调用权限和 JSON 输出。验证成功后，新分析使用新设置，正在运行的分析和历史记录保留提交时的型号。若平台尚未开放某个型号，或密钥缺少权限，当前选择继续生效。
 
 在所选饲养单元打开「智能养殖」，填写饲养安排、上次进食等已知事实并提交。只取选用设备、同网关近十分钟可信实测值和近期摄像头抽帧，审核记录保存采集时间和资产编号。模型不可用或无新证据时提示原因。管理员可复核投喂、健康观察、晒背灯三项建议，把待办纳入本单元计划。采纳只登记人工照护任务。未获取水温、晒台温度或个体行为时，管理员应补测或现场检查。
 

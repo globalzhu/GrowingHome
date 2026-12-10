@@ -22,6 +22,8 @@ type Data = {
   configured: boolean;
   provider: string;
   model: string;
+  models: string[];
+  revision: number;
   reviews: Review[];
 };
 const states: Record<string, string> = {
@@ -32,6 +34,9 @@ const states: Record<string, string> = {
   failed: "分析失败",
 };
 const errors: Record<string, string> = {
+  MODEL_NOT_FOUND: "百炼当前未提供这个模型，已保留现有设置。",
+  MODEL_ACCESS_DENIED: "当前百炼密钥没有这个模型的调用权限，已保留现有设置。",
+  MODEL_CHANGED: "其他管理员已更新模型，请按最新设置重新选择。",
   MODEL_KEY_REQUIRED: "请在 ECS 配置模型 API Key。",
   NO_FRESH_EVIDENCE: "暂无本单元的近期实测数据。请检查摄像头或传感器连接。",
   MODEL_UNAVAILABLE: "模型服务未返回有效分析，请检查服务配置后重试。",
@@ -41,6 +46,7 @@ const errors: Record<string, string> = {
 export function UnitAdvice({ desk, unit }: { desk: Desk; unit: string }) {
   const [open, show] = useState(false),
     [data, set] = useState<Data>(),
+    [candidate, select] = useState(""),
     [plan, edit] = useState(""),
     [busy, wait] = useState(false),
     [notice, tell] = useState("");
@@ -54,6 +60,7 @@ export function UnitAdvice({ desk, unit }: { desk: Desk; unit: string }) {
         .then((r: Data) => {
           if (active) {
             set(r);
+            select("");
             edit(r.reviews[0]?.baseline ?? "");
           }
         })
@@ -64,6 +71,25 @@ export function UnitAdvice({ desk, unit }: { desk: Desk; unit: string }) {
       active = false;
     };
   }, [open, unit]);
+  async function saveModel() {
+    if (!candidate || !data) return;
+    wait(true);
+    tell("");
+    try {
+      await desk.api(
+        "unitAdviceModel",
+        { model: candidate, revision: data.revision },
+        unit,
+      );
+      select("");
+      tell("模型已验证并保存。");
+    } catch (e) {
+      tell(errors[(e as Error).message] ?? "模型验证失败，请稍后重试。");
+    } finally {
+      await read().catch(() => {});
+      wait(false);
+    }
+  }
   async function submit(review?: string, accept = false) {
     wait(true);
     tell("");
@@ -87,6 +113,35 @@ export function UnitAdvice({ desk, unit }: { desk: Desk; unit: string }) {
             {data.provider === "bailian" ? "阿里云百炼" : data.provider} ·{" "}
             {data.model} · {data.configured ? "已配置" : "待配置 API Key"}
           </p>
+          {data.models.length > 0 && (
+            <div>
+              <label>
+                所有饲养单元的分析模型
+                <select
+                  value={candidate || data.model}
+                  disabled={busy}
+                  onChange={(e) => select(e.target.value)}
+                >
+                  {Array.from(new Set([data.model, ...data.models])).map(
+                    (m) => (
+                      <option key={m}>{m}</option>
+                    ),
+                  )}
+                </select>
+              </label>
+              <button
+                disabled={
+                  busy ||
+                  !data.configured ||
+                  !candidate ||
+                  candidate === data.model
+                }
+                onClick={saveModel}
+              >
+                验证并使用
+              </button>
+            </div>
+          )}
           <label>
             当前饲养计划及最近一次投喂
             <textarea
@@ -118,6 +173,7 @@ export function UnitAdvice({ desk, unit }: { desk: Desk; unit: string }) {
               <h4>
                 {new Date(r.created).toLocaleString()} · {states[r.state]}
               </h4>
+              <small>分析模型 · {r.model}</small>
               <p>原计划 · {r.baseline}</p>
               <p>
                 {r.evidence.frame

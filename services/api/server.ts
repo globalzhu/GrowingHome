@@ -1,4 +1,4 @@
-import { unitAdvice, finishAdvice } from "./unit-advice";
+import { unitAdvice, finishAdvice, verifyCareModel } from "./unit-advice";
 import { mountUnitStream } from "./unit-live";
 import { mountMobile } from "./mobile";
 import {mountTrialMedia} from "./trial-media";
@@ -591,6 +591,7 @@ export async function server(
             }
           });
           if (result instanceof Failure) throw result;
+          if (op === "unitAdviceModel") await verifyCareModel(db, c.body.model, c.body.revision);
           if (adviceJob) await finishAdvice(db,(result as {id:string}).id,adviceJob);
           if (c.cookie) res.setHeader("Set-Cookie", c.cookie);
           res.set(

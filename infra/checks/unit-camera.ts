@@ -155,11 +155,19 @@ const model = createServer(async (req, res) => {
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
   const body = JSON.parse(Buffer.concat(chunks).toString()),
-    content = body.messages[1].content;
+    content = body.messages[1]?.content;
+  if (body.model === "qwen4-flash") return void res.writeHead(404).end();
+  if (!content)
+    return void res
+      .writeHead(200, { "content-type": "application/json" })
+      .end(
+        JSON.stringify({ choices: [{ message: { content: '{"ok":true}' } }] }),
+      );
   checkedModel =
     req.url === "/compatible-mode/v1/chat/completions" &&
     req.headers.authorization === "Bearer fixture-key" &&
-    body.model === "qwen3-vl-plus" &&
+    body.model === "qwen3.7-flash" &&
+    body.enable_thinking === false &&
     Array.isArray(content) &&
     content.some((v) =>
       v.image_url?.url.startsWith("data:image/jpeg;base64,"),
@@ -169,16 +177,14 @@ const model = createServer(async (req, res) => {
   const finding = {
     feeding: { decision: "沿用计划", reason: "请先核对上次投喂记录。" },
     health: { decision: "建议巡查", reason: "需要现场确认个体。" },
-    basking: { decision: "信息不足", reason: "缺少晒台表面温度。" },
+    basking: { decision: "不适用", reason: "测试错误的物种推断。" },
     tasks: ["现场复核晒台温度"],
   };
-  res
-    .writeHead(200, { "content-type": "application/json" })
-    .end(
-      JSON.stringify({
-        choices: [{ message: { content: JSON.stringify(finding) } }],
-      }),
-    );
+  res.writeHead(200, { "content-type": "application/json" }).end(
+    JSON.stringify({
+      choices: [{ message: { content: JSON.stringify(finding) } }],
+    }),
+  );
 });
 await new Promise<void>((r) => model.listen(0, "127.0.0.1", r));
 Object.assign(process.env, {
@@ -309,8 +315,26 @@ try {
   console.log(
     "PASS PC publish → local edge → authenticated HLS → decoded frames; shared unit and guest isolation",
   );
+  const selector = page.getByLabel("所有饲养单元的分析模型");
+  await selector.selectOption("qwen4-flash");
+  await page.getByRole("button", { name: "验证并使用" }).click();
+  await page.getByText(/百炼当前未提供这个模型/).waitFor();
+  await selector.selectOption("qwen3.7-flash");
+  await page.getByRole("button", { name: "验证并使用" }).click();
+  await page.getByText("模型已验证并保存。").waitFor();
+  await page.getByText("智能养殖", { exact: true }).click();
+  await page.getByText("智能养殖", { exact: true }).click();
+  await page.waitForFunction(
+    () => document.querySelector("label select option:checked") !== null,
+  );
+  await page.getByText("阿里云百炼 · qwen3.7-flash · 已配置").waitFor();
+  await page
+    .getByLabel("当前饲养计划及最近一次投喂")
+    .fill("已按计划投喂，检查剩余饵料。");
   await pause(6500);
   await page.getByRole("button", { name: "分析本单元" }).click();
+  await page.getByText("分析模型 · qwen3.7-flash").waitFor();
+  await page.getByText(/水龟单元需结合物种/).waitFor();
   await page.getByText("现场复核晒台温度", { exact: true }).waitFor();
   assert.equal(
     checkedModel,

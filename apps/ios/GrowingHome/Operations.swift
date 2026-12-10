@@ -272,6 +272,7 @@ enum Operation {
     case kitList
     case kitChange
     case unitAdviceRead
+    case unitAdviceModel
     case unitAdviceRun
     case unitAdviceDecide
     case unitLiveRead
@@ -655,6 +656,7 @@ enum Operation {
         case .kitList: return ("GET", "/admin/v1/kits")
         case .kitChange: return ("POST", "/admin/v1/kits/events")
         case .unitAdviceRead: return ("GET", "/admin/v1/unit-advice/{id}")
+        case .unitAdviceModel: return ("POST", "/admin/v1/unit-advice/{id}/model")
         case .unitAdviceRun: return ("POST", "/admin/v1/unit-advice/{id}/run")
         case .unitAdviceDecide: return ("POST", "/admin/v1/unit-advice/{id}/decide")
         case .unitLiveRead: return ("GET", "/admin/v1/unit-live/{id}")

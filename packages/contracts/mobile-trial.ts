@@ -40,6 +40,11 @@ const videoFields = z.strictObject({
 });
 const video = videoFields.extend({ id: z.uuid() });
 export type TrialVideo = z.infer<typeof video>;
+export const careModel = z.enum([
+  "qwen3.7-flash",
+  "qwen4-flash",
+  "qwen3-vl-plus",
+]);
 export function trialRoutes(route: typeof import("./registry").route) {
   return {
     unitAdviceRead: route(
@@ -51,6 +56,8 @@ export function trialRoutes(route: typeof import("./registry").route) {
         configured: z.boolean(),
         provider: z.string(),
         model: z.string(),
+        revision: z.int(),
+        models: z.array(z.string()),
         reviews: z.array(
           z.object({
             id: z.uuid(),
@@ -64,6 +71,13 @@ export function trialRoutes(route: typeof import("./registry").route) {
           }),
         ),
       }),
+    ),
+    unitAdviceModel: route(
+      "post",
+      "/admin/v1/unit-advice/{id}/model",
+      "staff",
+      z.strictObject({ model: careModel, revision: z.int().min(0) }),
+      z.object({ ok: z.boolean() }),
     ),
     unitAdviceRun: route(
       "post",
