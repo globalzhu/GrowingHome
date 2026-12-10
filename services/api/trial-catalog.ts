@@ -25,8 +25,8 @@ export async function trialCatalog(c: Context) {
   if (section === "videos") {
     if (!pet) deny(422, "INVALID_QUERY");
     const videos = await c.sql(
-      `select id,pet_id as "petId",title,intro,clip,poster,published,revision,created_ms::float8 as rank
-       from gh_trial_videos where pet_id=$5 and ($1::bigint is null or (created_ms,id)<($1,$2))
+      `select id,pet_id as "petId",title,intro,clip,poster,coalesce(sound, '{"mode":"original"}'::jsonb) as sound,play_clip as "playClip",published,revision,created_ms::float8 as rank
+       from gh_trial_videos where not retired and pet_id=$5 and ($1::bigint is null or (created_ms,id)<($1,$2))
        and ($3='' or strpos(lower(concat_ws(' ',id,title,intro)),lower($3))>0)
        order by created_ms desc,id desc limit $4`,
       [...after, pet],

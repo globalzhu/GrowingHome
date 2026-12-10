@@ -1,10 +1,12 @@
 import { z } from "zod";
+import { trialSound } from "./trial-sound";
 const short = (n: number) => z.string().trim().min(1).max(n);
 export const trialContent = z.strictObject({
   name: short(30),
   title: short(80),
   intro: short(240),
   format: z.enum(["video", "album", "live"]),
+  sound: trialSound.optional(),
   clip: z.string().regex(/^(?:[A-Za-z0-9_-]{1,80}\.mp4)?$/),
   pages: z
     .array(
@@ -30,9 +32,11 @@ const pet = z.object({
 });
 export type TrialPet = z.infer<typeof pet>;
 const videoFields = z.strictObject({
+  playClip: z.string().nullable().optional(),
   petId: short(40),
   title: short(80),
   intro: short(600),
+  sound: trialSound.optional(),
   clip: z.string().regex(/^asset-[a-f0-9]{64}\.mp4$/),
   poster: z.string().regex(/^(?:dawn|dusk|asset-[a-f0-9]{64}\.jpg)$/),
   published: z.boolean(),
@@ -163,6 +167,13 @@ export function trialRoutes(route: typeof import("./registry").route) {
       }),
       z.object({ ok: z.boolean() }),
     ),
+    trialVideoRemove: route(
+      "post",
+      "/admin/v1/trial-videos/{id}/remove",
+      "staff",
+      z.strictObject({ revision: z.int().positive() }),
+      z.object({ ok: z.boolean() }),
+    ),
     trialVideoSave: route(
       "post",
       "/admin/v1/trial-videos/{id}",
@@ -170,12 +181,19 @@ export function trialRoutes(route: typeof import("./registry").route) {
       videoFields,
       z.object({ ok: z.boolean() }),
     ),
+    trialSoundPreview: route(
+      "get",
+      "/admin/v1/trial-sound/{id}",
+      "staff",
+      z.strictObject({}),
+      z.object({ data: z.string(), type: z.enum(["audio/mp4", "video/mp4"]) }),
+    ),
     trialMedia: route(
       "post",
       "/admin/v1/trial-media",
       "staff",
       z.strictObject({
-        format: z.enum(["jpg", "mp4"]),
+        format: z.enum(["jpg", "mp4", "m4a"]),
         data: z.string().min(4).max(9786712),
       }),
       z.object({ name: z.string() }),

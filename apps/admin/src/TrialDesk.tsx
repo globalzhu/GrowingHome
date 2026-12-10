@@ -1,4 +1,9 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
+import {
+  presetNames,
+  selectedTrack,
+  type TrialSound,
+} from "../../../packages/contracts/trial-sound";
 import { useRead, type Desk } from "./SupportCommon";
 import { CatalogPager, useCatalogPage } from "./CatalogPager";
 import type {
@@ -10,7 +15,7 @@ import type {
 async function upload(
   desk: Desk,
   file: File | undefined,
-  format: "jpg" | "mp4",
+  format: "jpg" | "mp4" | "m4a",
   apply: (name: string) => void,
 ) {
   if (!file) return;
@@ -27,6 +32,140 @@ async function upload(
   });
 }
 
+function SoundEditor({
+  desk,
+  album,
+  clip,
+  value,
+  change,
+}: {
+  desk: Desk;
+  album: boolean;
+  clip: string;
+  value?: TrialSound;
+  change: (v: TrialSound) => void;
+}) {
+  const mode = value?.mode ?? "original";
+  const name =
+    selectedTrack(value) ?? (!album && mode === "original" ? clip : "");
+  const [preview, setPreview] = useState<{ name: string; url: string }>();
+  useEffect(
+    () => () => {
+      if (preview) URL.revokeObjectURL(preview.url);
+    },
+    [preview],
+  );
+  return (
+    <fieldset>
+      <legend>作品声音</legend>
+      <label>
+        声音来源
+        <select
+          value={mode}
+          onChange={(e) => {
+            setPreview(undefined);
+            switch (e.target.value) {
+              case "preset":
+                change({ mode: "preset", preset: "morning" });
+                break;
+              case "custom":
+                change({ mode: "custom", track: "" });
+                break;
+              default:
+                change({ mode: "original" });
+            }
+          }}
+        >
+          <option value="original">
+            {album ? "原声（同期录音）" : "视频原声"}
+          </option>
+          <option value="preset">内置音频</option>
+          <option value="custom">上传自定义音轨</option>
+        </select>
+      </label>
+      {value?.mode === "preset" && (
+        <label>
+          内置曲目
+          <select
+            value={value.preset}
+            onChange={(e) =>
+              change({
+                mode: "preset",
+                preset: e.target.value as keyof typeof presetNames,
+              })
+            }
+          >
+            {Object.entries(presetNames).map(([key, label]) => (
+              <option key={key} value={key}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {(mode === "custom" || (album && mode === "original")) && (
+        <label>
+          {mode === "custom" ? "自定义音轨" : "上传同期录音"}（M4A、MP3 或
+          WAV，最多 7 MiB、3 分钟）
+          <input
+            disabled={desk.busy}
+            required={!name}
+            type="file"
+            accept=".m4a,.mp3,.wav"
+            onChange={(e) =>
+              void upload(desk, e.target.files?.[0], "m4a", (track) =>
+                change({ mode, track }),
+              )
+            }
+          />
+        </label>
+      )}
+      {name &&
+        (value?.mode === "preset" ? (
+          <audio
+            key={name}
+            aria-label="试听内置音频"
+            controls
+            preload="none"
+            src={"/app/v1/assets/" + name}
+          />
+        ) : preview?.name === name ? (
+          <audio
+            controls
+            autoPlay
+            aria-label="试听作品声音"
+            src={preview.url}
+          />
+        ) : (
+          <button
+            type="button"
+            disabled={desk.busy}
+            onClick={() =>
+              void desk.run(async () => {
+                const result = await desk.api(
+                  "trialSoundPreview",
+                  undefined,
+                  name,
+                );
+                const bytes = Uint8Array.from(atob(result.data), (c) =>
+                  c.charCodeAt(0),
+                );
+                setPreview({
+                  name,
+                  url: URL.createObjectURL(
+                    new Blob([bytes], { type: result.type }),
+                  ),
+                });
+              })
+            }
+          >
+            试听
+          </button>
+        ))}
+    </fieldset>
+  );
+}
+
 function Editor({ pet, desk }: { pet: TrialPet; desk: Desk }) {
   const [content, set] = useState(pet.content),
     [published, publish] = useState(pet.published);
@@ -35,7 +174,7 @@ function Editor({ pet, desk }: { pet: TrialPet; desk: Desk }) {
     [query, search] = useState("");
   const members = useRead(desk, "trialMembers", { q: query }).data?.items ?? [];
   function field<K extends keyof TrialContent>(k: K, v: TrialContent[K]) {
-    set({ ...content, [k]: v });
+    set((old) => ({ ...old, [k]: v }));
   }
   return (
     <form
@@ -133,7 +272,7 @@ function Editor({ pet, desk }: { pet: TrialPet; desk: Desk }) {
       </label>
       {content.format === "video" && (
         <label>
-          已发布 MP4 文件名（留空使用原创动态插画）
+          视频源文件名（MP4）
           <input
             value={content.clip}
             onChange={(e) => field("clip", e.target.value)}
@@ -154,6 +293,15 @@ function Editor({ pet, desk }: { pet: TrialPet; desk: Desk }) {
             }
           />
         </label>
+      )}
+      {content.format !== "live" && (
+        <SoundEditor
+          desk={desk}
+          album={content.format === "album"}
+          clip={content.clip}
+          value={content.sound}
+          change={(v) => field("sound", v)}
+        />
       )}
       {content.format === "album" && (
         <fieldset>
@@ -344,7 +492,7 @@ function VideoForm({
           onSubmit={(e) => {
             e.preventDefault();
             void desk.run(async () => {
-              const { id, ...body } = video;
+              const { id, playClip: _publishedFile, ...body } = video;
               await desk.api("trialVideoSave", body, id);
               if (!initial.revision) created?.();
               await desk.refresh();
@@ -399,6 +547,13 @@ function VideoForm({
               }
             />
           </label>
+          <SoundEditor
+            desk={desk}
+            album={false}
+            clip={video.clip}
+            value={video.sound}
+            change={(v) => field("sound", v)}
+          />
           {video.clip && <span>已选视频</span>}
           <label>
             封面（JPEG）
@@ -413,13 +568,37 @@ function VideoForm({
               }
             />
           </label>
+          {initial.revision > 0 && (
+            <button
+              type="button"
+              disabled={desk.busy}
+              onClick={() => {
+                if (
+                  window.confirm(
+                    "从作品墙和片库删除《" + initial.title + "》？",
+                  )
+                ) {
+                  void desk.run(async () => {
+                    await desk.api(
+                      "trialVideoRemove",
+                      { revision: initial.revision },
+                      initial.id,
+                    );
+                    await desk.refresh();
+                  });
+                }
+              }}
+            >
+              删除作品
+            </button>
+          )}
           {initial.published &&
             pets.some((p) => p.id === initial.petId && p.published) && (
               <video
                 controls
                 preload="none"
                 style={{ maxWidth: "100%", maxHeight: 320 }}
-                src={"/app/v1/assets/" + initial.clip}
+                src={"/app/v1/assets/" + (initial.playClip ?? initial.clip)}
               />
             )}
           <label>

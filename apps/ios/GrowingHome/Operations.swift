@@ -280,7 +280,9 @@ enum Operation {
     case unitLiveSave
     case trialDesk
     case trialEdit
+    case trialVideoRemove
     case trialVideoSave
+    case trialSoundPreview
     case trialMedia
     case trialMembers
     case trialDisable
@@ -665,7 +667,9 @@ enum Operation {
         case .unitLiveSave: return ("POST", "/admin/v1/unit-live/{id}")
         case .trialDesk: return ("GET", "/admin/v1/mobile-trial")
         case .trialEdit: return ("POST", "/admin/v1/mobile-trial/{id}")
+        case .trialVideoRemove: return ("POST", "/admin/v1/trial-videos/{id}/remove")
         case .trialVideoSave: return ("POST", "/admin/v1/trial-videos/{id}")
+        case .trialSoundPreview: return ("GET", "/admin/v1/trial-sound/{id}")
         case .trialMedia: return ("POST", "/admin/v1/trial-media")
         case .trialMembers: return ("GET", "/admin/v1/trial-members")
         case .trialDisable: return ("POST", "/admin/v1/trial-invites/{id}/disable")

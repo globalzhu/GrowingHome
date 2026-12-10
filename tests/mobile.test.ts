@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { database } from "../services/api/db";
@@ -59,7 +59,13 @@ test("Mobile trial invitations, publishing, account isolation, reversible marks 
               try {
                 assert.ok(
                   [code].flat().includes(res.statusCode!),
-                  path + " returned " + res.statusCode,
+                  path +
+                    " expected " +
+                    code +
+                    " returned " +
+                    res.statusCode +
+                    " " +
+                    (res.statusCode! >= 400 ? payload.slice(0, 120) : ""),
                 );
                 resolve({
                   json: JSON.parse(payload),
@@ -87,6 +93,18 @@ test("Mobile trial invitations, publishing, account isolation, reversible marks 
     const editor = (await call(adminBase, 200, undefined, staff)).json;
     assert.equal(editor.items.length, 5);
     const pet = editor.items[0];
+    const filmName = (await readdir("apps/ios/GrowingHome")).find((name) =>
+      /^asset-.*\.mp4$/.test(name),
+    )!;
+    const film = await readFile("apps/ios/GrowingHome/" + filmName);
+    pet.content.clip = (
+      await call(
+        "/admin/v1/trial-media",
+        200,
+        { format: "mp4", data: film.toString("base64") },
+        staff,
+      )
+    ).json.name;
     const edit = {
       content: { ...pet.content, title: "本次隔离编辑" },
       revision: pet.revision,
@@ -109,7 +127,7 @@ test("Mobile trial invitations, publishing, account isolation, reversible marks 
     let cover = "";
     for (const [format, file] of [
       ["jpg", "BloomDusk.jpg"],
-      ["mp4", "Bloom.mp4"],
+      ["mp4", filmName],
     ]) {
       const data = (await readFile("apps/ios/GrowingHome/" + file)).toString(
         "base64",
@@ -136,7 +154,7 @@ test("Mobile trial invitations, publishing, account isolation, reversible marks 
         );
         return response;
       };
-      assert.equal((await asset()).code, 404);
+      assert.equal((await asset()).code, format === "mp4" ? 206 : 404);
       const updated = (await call(adminBase, 200, undefined, staff)).json
         .items[0];
       const content =
@@ -144,11 +162,13 @@ test("Mobile trial invitations, publishing, account isolation, reversible marks 
           ? {
               ...updated.content,
               format: "album",
+              sound: { mode: "preset", preset: "morning" },
               pages: [{ image: name, text: "内测照片" }],
             }
           : {
               ...updated.content,
               format: "video",
+              sound: { mode: "original" },
               clip: name,
               pages: [{ image: cover, text: "视频首帧海报" }],
             };
@@ -180,6 +200,22 @@ test("Mobile trial invitations, publishing, account isolation, reversible marks 
         staff,
       );
       if (format === "mp4") {
+        const state = (await call(adminBase, 200, undefined, staff)).json
+          .items[0];
+        await call(
+          adminBase + "/" + pet.id,
+          200,
+          {
+            published: true,
+            revision: state.revision,
+            content: {
+              ...pet.content,
+              format: "album",
+              sound: { mode: "preset", preset: "nest" },
+            },
+          },
+          staff,
+        );
         const videoId = "19f56b3a-cda6-485c-a5b7-b4e438ca8377";
         const endpoint = "/admin/v1/trial-videos/" + videoId;
         const work = {
@@ -244,7 +280,10 @@ test("Mobile trial invitations, publishing, account isolation, reversible marks 
           {
             revision: other.revision + 1,
             published: true,
-            content: other.content,
+            content: {
+              ...other.content,
+              sound: { mode: "preset", preset: "nest" },
+            },
           },
           staff,
         );
@@ -257,6 +296,125 @@ test("Mobile trial invitations, publishing, account isolation, reversible marks 
       { format: "mp4", data: "AAAA" },
       staff,
     );
+    // A genuine AAC track must keep its permission boundary when switching
+    // between an album soundtrack and a muxed video rendition.
+    const preset = "preset-morning.m4a";
+    const audioBytes = await readFile("services/api/media/presets/" + preset);
+    const track = (
+      await call(
+        "/admin/v1/trial-media",
+        200,
+        { format: "m4a", data: audioBytes.toString("base64") },
+        staff,
+      )
+    ).json.name;
+    const bytesAt = async (name: string) => {
+      return new Promise<{ status: number; bytes: Buffer }>(
+        (resolve, reject) => {
+          request(
+            url + path + "assets/" + name,
+            { headers: { host: "petgrowing.com" } },
+            (res) => {
+              const chunks: Buffer[] = [];
+              res.on("data", (b) => chunks.push(b));
+              res.on("end", () =>
+                resolve({
+                  status: res.statusCode!,
+                  bytes: Buffer.concat(chunks),
+                }),
+              );
+            },
+          )
+            .on("error", reject)
+            .end();
+        },
+      );
+    };
+    assert.equal((await bytesAt(track)).status, 404);
+    await call("/admin/v1/trial-sound/" + track, 401);
+    assert.equal(
+      (await call("/admin/v1/trial-sound/" + track, 200, undefined, staff)).json
+        .type,
+      "audio/mp4",
+    );
+    assert.deepEqual((await bytesAt(preset)).bytes, audioBytes);
+    const currentPet = (await call(adminBase, 200, undefined, staff)).json
+      .items[0];
+    const baseContent = {
+      ...currentPet.content,
+      format: "album",
+      sound: { mode: "custom", track },
+    };
+    await call(
+      adminBase + "/" + pet.id,
+      200,
+      { revision: currentPet.revision, published: true, content: baseContent },
+      staff,
+    );
+    assert.equal((await bytesAt(track)).status, 200);
+    const album = (await call(path + "feed", 200)).json.groups.find(
+      (g: any) => g.id === pet.id,
+    );
+    assert.equal(album.audio, track);
+    await call(
+      adminBase + "/" + pet.id,
+      422,
+      {
+        revision: currentPet.revision + 1,
+        published: true,
+        content: { ...baseContent, sound: { mode: "original" } },
+      },
+      staff,
+    );
+    const id = "79eb85f4-98e6-4fa6-9fc4-666475a03005";
+    const endpoint = "/admin/v1/trial-videos/" + id;
+    const silent = (
+      await call(
+        "/admin/v1/trial-media",
+        200,
+        {
+          format: "mp4",
+          data: (
+            await readFile("apps/ios/GrowingHome/OpeningAquarium.mp4")
+          ).toString("base64"),
+        },
+        staff,
+      )
+    ).json.name;
+    const work = {
+      petId: pet.id,
+      title: "配音测试",
+      intro: "隔离素材",
+      clip: silent,
+      poster: "dawn",
+      published: true,
+      revision: 0,
+    };
+    await call(endpoint, 422, work, staff);
+    await call(
+      endpoint,
+      200,
+      { ...work, sound: { mode: "custom", track } },
+      staff,
+    );
+    const cards = async () => (await call(path + "feed", 200)).json.groups;
+    const mixed = (await cards()).find((v: any) => v.id === id);
+    assert.notEqual(mixed.clip, silent);
+    assert.equal((await bytesAt(mixed.clip)).status, 200);
+    assert.equal((await bytesAt(silent)).status, 404);
+    await call(
+      endpoint,
+      200,
+      { ...work, revision: 1, sound: { mode: "preset", preset: "nest" } },
+      staff,
+    );
+    assert.notEqual(
+      (await cards()).find((v: any) => v.id === id).clip,
+      mixed.clip,
+    );
+    await call(endpoint + "/remove", 200, { revision: 2 }, staff);
+    assert.ok(!(await cards()).some((v: any) => v.id === id));
+    await call(endpoint + "/remove", 409, { revision: 2 }, staff);
     const issueBatch = await call(
       "/admin/v1/trial-invites",
       200,

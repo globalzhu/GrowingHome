@@ -331,6 +331,7 @@ function Desk() {
         FLEET_RETIRED: "该编号已停用，请换一个编号。",
         FLEET_UNAVAILABLE: "网关未响应，请稍后刷新。",
         FLEET_CONFLICT: "编号或所属小屋已被占用。",
+        TRIAL_AUDIO:"作品需要可听见的声音。请选择内置音频、上传音轨，或检查原声文件。",
         TRIAL_STALE:"其他人已更新这只宠物，请刷新后再编辑。",
         INVALID_INPUT: "请检查必填项、编号和数值范围。",
       };

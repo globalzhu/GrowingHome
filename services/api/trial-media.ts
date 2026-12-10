@@ -4,9 +4,10 @@ import { join, resolve } from "node:path";
 import type { Express } from "express";
 import type { Store } from "./db";
 import { optimizeTrialUpload } from "./trial-media-optimize";
+import { encodeAudio, presetDir, isPreset } from "./trial-sound";
 import { deny } from "./base";
 
-const asset = /^asset-[0-9a-f]{64}\.(?:jpg|mp4)$/;
+const asset = /^asset-[0-9a-f]{64}\.(?:jpg|mp4|m4a)$/;
 function directory(root: string) {
   return resolve(root, "mobile-trial");
 }
@@ -21,7 +22,7 @@ export async function requireTrialAssets(media: string, names: string[]) {
 }
 export async function uploadTrialMedia(
   media: string,
-  format: "jpg" | "mp4",
+  format: "jpg" | "mp4" | "m4a",
   encoded: string,
 ) {
   let bytes: Buffer<ArrayBufferLike> = Buffer.from(encoded, "base64");
@@ -61,6 +62,8 @@ export async function uploadTrialMedia(
     } catch {
       deny(422, "TRIAL_MEDIA");
     }
+  } else if (format === "m4a") {
+    bytes = await encodeAudio(bytes);
   } else if (
     bytes.length < 24 ||
     bytes.toString("ascii", 4, 8) !== "ftyp" ||
@@ -90,6 +93,10 @@ export function mountTrialMedia(app: Express, db: Store, media: string) {
       "Cache-Control": "private, no-store",
       "X-Content-Type-Options": "nosniff",
     });
+    if (isPreset(name)) {
+      res.sendFile(name, { root: presetDir, maxAge: "1d" });
+      return;
+    }
     if (!asset.test(name)) {
       res.sendStatus(404);
       return;
@@ -97,9 +104,10 @@ export function mountTrialMedia(app: Express, db: Store, media: string) {
     const available = await db.tx((sql) =>
       sql(
         `select 1 from gh_trial_pets where published and
-      ((content->>'format'='video' and content->>'clip'=$1) or
+      ((content->>'format'='video' and coalesce(play_clip,content->>'clip')=$1) or
+       (content->>'format'='album' and content->'sound'->>'track'=$1) or
        (content->'pages'->0->>'image'=$1) or
-       (content->>'format'='album' and exists(select 1 from jsonb_array_elements(content->'pages') p where p->>'image'=$1))) union all select 1 from gh_trial_videos v join gh_trial_pets p on p.id=v.pet_id where v.published and p.published and (v.clip=$1 or v.poster=$1) limit 1`,
+       (content->>'format'='album' and exists(select 1 from jsonb_array_elements(content->'pages') p where p->>'image'=$1))) union all select 1 from gh_trial_videos v join gh_trial_pets p on p.id=v.pet_id where v.published and p.published and (coalesce(v.play_clip,v.clip)=$1 or v.poster=$1) limit 1`,
         [name],
       ),
     );

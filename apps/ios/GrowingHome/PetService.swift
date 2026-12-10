@@ -57,6 +57,12 @@ struct PetChannel: Codable, Identifiable {
   let count, hearts, days: Int
   var following: Bool
   let loved, greeted: Bool
+  var soundMode: String? = nil
+  var audio: String? = nil
+  var albumTrack: URL? {
+    guard format == "album", let audio, audio.wholeMatch(of: #/(?:asset-[a-f0-9]{64}|preset-[a-z]+)\.m4a/#) != nil else { return nil }
+    return URL(string: PetService.apiBase + "/app/v1/assets/" + audio)
+  }
   var portrait: String? = nil
   var petIdentity: String { petId ?? id }
   let petId: String?

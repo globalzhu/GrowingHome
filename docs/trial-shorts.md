@@ -1,4 +1,22 @@
-# 爱宠家 · 水族短片片单
+# 懒阳窝 · 水族短片片单
+
+## 当前有声片库
+
+2026-12-10 更新后，「遇见」共有 11 条有声短片和 2 本三页摄影图集。本次移除了 8 条整片无声的旧作品。下表的 5 条新实拍均使用作者提供的现场音，节选后调整了响度。作品简介标明原片和许可，用于自然观察展映。
+
+| 新作品 | 摄影与原片 | 原作及剪辑许可 |
+| --- | --- | --- |
+| [水草旁，一抹亮粉游进灯光里](https://petgrowing.com/app/v1/assets/asset-24a4aa9841187d8c20b25280da04136e91c78ffe4c9874c3871708221b684a37.mp4) | [Chandroshni](https://commons.wikimedia.org/wiki/File:The_artificial_aquatic_ecosystem.webm) | CC0 1.0 |
+| [俯看小池，金色鱼影在倒影间穿行](https://petgrowing.com/app/v1/assets/asset-4506587e4f0e5d6865ae03088327939ebc988e3584830583b1e7e8c77d5804aa.mp4) | [Mwintirew](https://commons.wikimedia.org/wiki/File:An_acquarium.webm) | CC BY-SA 4.0 |
+| [晒背的龟等来一只小鸭](https://petgrowing.com/app/v1/assets/asset-20b90bde78e678576355a1a86776d3a94227433ba41ec8cd490531371572433a.mp4) | [An Errant Knight](https://commons.wikimedia.org/wiki/File:Sunbathing_turtle_at_Bertrand_F._Harrison_Arboretum,_Apr_18.webm) | CC BY-SA 4.0 |
+| [尤卡坦湖里，一只龟从水面下游过](https://petgrowing.com/app/v1/assets/asset-13c29c8d7188aa7013b059c2775a57da98ba9a413e4d7726602297b2b10c6293.mp4) | [Ian and Wendy Sewell](https://commons.wikimedia.org/wiki/File:Turtles.ogv) | CC BY-SA 2.5 |
+| [落叶间的东部箱龟，镜头停在它面前](https://petgrowing.com/app/v1/assets/asset-5ffd6d4f33b2e6977e04475aab9beee70fa51d4dcb7610d591eddf75cfa2e871.mp4) | [USFWS / NCTC](https://commons.wikimedia.org/wiki/File:Eastern_Box_Turtle_(Terrapene_carolina_carolina)_in_USA.webm) | 公有领域 |
+
+管理者在 PC 后台打开爱宠主作品或关联视频，选择「作品声音」。视频可直接试听原声。图集可以上传同期录音。两种作品都可以选用原创内置配乐「晨光木琴」「水面轻铃」「暖窝晚安」，或者上传 M4A、MP3、WAV。每次发布前服务端检验声音，整片无声的视频可以在分配配乐前保存为草稿。
+
+视频发布时只替换音轨，保留原始视频供重新选音。用户滑到视频时只需读取一个成片。图集整组共用一条音轨，iOS Build 17 支持横向翻页连续播放、切走停播和静音；近期听过的音轨缓存在手机上。小锦的浮木图集使用「晨光木琴」，青团的龟卵图集使用「暖窝晚安」。
+
+## 首批发布记录
 
 「遇见」的首批三个内测作品使用经授权的自然观察素材。片中的个体不代表本站实际饲养的宠物。这些作品不写入饲养履历、认养记录或真实设备日志。
 
@@ -6,11 +24,11 @@
 | --- | --- | --- |
 | 栗子 | [水族放映室｜龟甲、鱼尾和一束光](https://petgrowing.com/app/v1/assets/asset-7a4947d79627684bdb611fe7c89168df86ff2cea740ffdffbb17201ca571f5da.mp4) | 约 12 秒的科普混剪。锦龟和孔雀鱼两段均为真实连续摄影，结尾的剃刀龟镜头为明确标注的图鉴照片。 |
 | 豆沙 | [水边的锦龟，轻轻抬了一下头](https://petgrowing.com/app/v1/assets/asset-3b21162847ca3f1b79554c8389ff94083144f7fd502cbf083a95e8dead993140.mp4) | 11 秒锦龟实拍。原始文件鉴定为锦龟，本片不作东部亚种鉴定。 |
-| 星点 | [看这条橘色鱼尾游过水草](https://petgrowing.com/app/v1/assets/asset-4dee9c14d33cf5a1a449180091170e9f50f5d952df90890dfaea2170d6d3b8e5.mp4) | 12 秒水族箱孔雀鱼实拍。 |
+| 星点 | 看这条橘色鱼尾游过水草（已移除） | 12 秒水族箱孔雀鱼实拍。 |
 
 ## 原声
 
-已核对全部 14 条作品所用的原始文件和剪辑时段。「水族放映室」的锦龟镜头、「水边的锦龟」、「草叶间，两只龟一前一后」、「镜头一拉远，原来有一队小龟」、「海龟迎面游来」以及「斗鱼转身」保留各自原片的环境声。调整环境声的音量后，六条成片的综合响度约为 −22 至 −19 LUFS。混剪的原声出现在前 4.8 秒，后面的孔雀鱼原片和照片段保持安静。其余八条的对应时段没有音轨或解码采样全为零。下表链接指向当前发布文件，作者和许可列在相应作品旁。
+已核对全部 14 条作品所用的原始文件和剪辑时段。「水族放映室」的锦龟镜头、「水边的锦龟」、「草叶间，两只龟一前一后」、「镜头一拉远，原来有一队小龟」、「海龟迎面游来」以及「斗鱼转身」保留各自原片的环境声。调整环境声的音量后，六条成片的综合响度约为 −22 至 −19 LUFS。混剪的原声出现在前 4.8 秒，后面的孔雀鱼原片和照片段保持安静。其余八条的对应时段没有音轨或解码采样全为零。整片无声的八条均已从片库移除。
 
 | 有声作品 | 有环境声的部分 | 发布文件综合响度 |
 | --- | --- | --- |
@@ -29,11 +47,11 @@ PC 管理后台的「爱宠家内测」允许选择爱宠、添加视频、编�
 
 | 关联爱宠 | 云端作品 | 原始素材 | 授权 |
 | --- | --- | --- | --- |
-| 小锦 | [东京池塘里的红耳龟](https://petgrowing.com/app/v1/assets/asset-b0413b107d3febbe4f6ef5fa23a0f134964ea79655240caacd45ed3c2455eb18.mp4) | [The Nature Box](https://commons.wikimedia.org/wiki/File:Red-eared_slider_(Trachemys_scripta_elegans)_in_Tokyo.webm) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
-| 星点 | [孔雀鱼围过来吃一粒饲料](https://petgrowing.com/app/v1/assets/asset-a74f7f680ba14d14b31ed3c74cb0aecc5aebf36479fe1f2492b1893ceb9b464e.mp4) | [5snake5](https://commons.wikimedia.org/wiki/File:Feeding_of_Poecilia_reticulata.ogv) | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) |
-| 青团 | [红耳龟穿过锦鲤池](https://petgrowing.com/app/v1/assets/asset-73d6fac68def3c574fd89c55ec419e67672fb9dfd0545730f000ac9f21321913.mp4) | [Grendelkhan](https://commons.wikimedia.org/wiki/File:Trachemys_scripta_elegans_in_koi_pond_at_Hakone_Gardens.webm) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
-| 星点 | [孔雀鱼繁殖观察](https://petgrowing.com/app/v1/assets/asset-f62ea4980fa2880a82be1e52bf7c41bb4fcbb35a28e103c1cf7bef381f712563.mp4) | [mari.sergio](https://commons.wikimedia.org/wiki/File:Guppy_riproduzione.ogv) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
-| 星点 | [从上方看孔雀鱼跃起的一瞬](https://petgrowing.com/app/v1/assets/asset-015056fbea1bbcccd255847454e18b295eb9b2d88266b695b0a4d77be0e971d7.mp4) | [D. Soares、H. S. Bierman](https://commons.wikimedia.org/wiki/File:Aerial-Jumping-in-the-Trinidadian-Guppy-(Poecilia-reticulata)-pone.0061617.s001.ogv) | [CC BY 2.5](https://creativecommons.org/licenses/by/2.5/) |
+| 小锦 | 东京池塘里的红耳龟（已移除） | [The Nature Box](https://commons.wikimedia.org/wiki/File:Red-eared_slider_(Trachemys_scripta_elegans)_in_Tokyo.webm) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
+| 星点 | 孔雀鱼围过来吃一粒饲料（已移除） | [5snake5](https://commons.wikimedia.org/wiki/File:Feeding_of_Poecilia_reticulata.ogv) | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) |
+| 青团 | 红耳龟穿过锦鲤池（已移除） | [Grendelkhan](https://commons.wikimedia.org/wiki/File:Trachemys_scripta_elegans_in_koi_pond_at_Hakone_Gardens.webm) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
+| 星点 | 孔雀鱼繁殖观察（已移除） | [mari.sergio](https://commons.wikimedia.org/wiki/File:Guppy_riproduzione.ogv) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| 星点 | 从上方看孔雀鱼跃起的一瞬（已移除） | [D. Soares、H. S. Bierman](https://commons.wikimedia.org/wiki/File:Aerial-Jumping-in-the-Trinidadian-Guppy-(Poecilia-reticulata)-pone.0061617.s001.ogv) | [CC BY 2.5](https://creativecommons.org/licenses/by/2.5/) |
 
 iPhone 12 Pro Max 已从「遇见」上滑逐条打开全部八条短片，每条取得两张系统截图。新增五条的十张截图均与对应影片原帧匹配，中央像素亮度相关系数为 0.991–0.997。跃起研究片时长约 2.2 秒，画面变化集中在小鱼周围；两帧分别对齐原片 1.04 秒和循环后的 0.04 秒。此次 XCTest 耗时 146 秒，结束后按普通模式重新打开首页。
 
@@ -44,11 +62,11 @@ iPhone 12 Pro Max 已从「遇见」上滑逐条打开全部八条短片，每�
 | 关联爱宠 | ECS 短片 | 时长 | 卡片 ID | 作者与原片 | 原作及剪辑授权 |
 | --- | --- | --- | --- | --- | --- |
 | 小锦 | [草叶间，两只龟一前一后](https://petgrowing.com/app/v1/assets/asset-26ec83040b6eb0e24917a8ae8ba6f0e7703026962edc33713a7f2d1ae5ab6b92.mp4) | 11.5 秒 | `d8e604b6-e28e-5a26-a20c-8c829f388daf` | [David Osipov](https://commons.wikimedia.org/wiki/File:Turtle_courtship_in_National_Botanic_Garden,_Tbilisi_(Video).webm) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
-| 青团 | [小脑袋划开湖面，身后拖着两道水纹](https://petgrowing.com/app/v1/assets/asset-30611c2c1406b0be2e79cae80ebda70feceda883d3db46ebb97e3fff9aee1325.mp4) | 12 秒 | `6e9d3099-8094-5884-a480-043d996fe977` | [Benoît Prieur](https://commons.wikimedia.org/wiki/File:Turtle_swimming_Lake_Eola_(Orlando)_May_2023.webm) | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) |
+| 青团 | 小脑袋划开湖面，身后拖着两道水纹（已移除） | 12 秒 | `6e9d3099-8094-5884-a480-043d996fe977` | [Benoît Prieur](https://commons.wikimedia.org/wiki/File:Turtle_swimming_Lake_Eola_(Orlando)_May_2023.webm) | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) |
 | 豆沙 | [镜头一拉远，原来有一队小龟](https://petgrowing.com/app/v1/assets/asset-6cf379e17fed0e3ca5cf3c8703d707874603046ad41d836d3f5bf5b69fac138b.mp4) | 13 秒 | `3caf9565-3296-5475-9a25-5822abd3c52c` | [Bennylin](https://commons.wikimedia.org/wiki/File:Baby_turtle.webm) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
 | 栗子 | [海龟迎面游来，又拐了个弯](https://petgrowing.com/app/v1/assets/asset-d9b865bb1e5da8a63da8f8c49692229c918975a2e5f17df1378d23aed8fae493.mp4) | 9.3 秒 | `10a41bff-0f57-589a-afb0-99f2a3074b35` | [Bebekdkuwali](https://commons.wikimedia.org/wiki/File:Penyu.webm) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 | 星点 | [斗鱼转身，蓝色的长尾铺开了](https://petgrowing.com/app/v1/assets/asset-aa0077f7eb8bada0506411d0e667c2ecd616c0aa89449af306338e1fd6c61529.mp4) | 12 秒 | `0d8e26a4-b6ad-5a7e-90a0-02ac8a65f4da` | [FalkinsOG](https://commons.wikimedia.org/wiki/File:Betta_fish_in_aquarium.webm) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
-| 星点 | [红色月光鱼从草尖上游过去](https://petgrowing.com/app/v1/assets/asset-0a3b565dd6f5f612dcfd3635cad68e5c714003705658c958abec6a1287fce83b.mp4) | 10.4 秒 | `aee44ed3-118f-5290-8b3c-fe0cfd23a561` | [The Nature Box](https://commons.wikimedia.org/wiki/File:Southern_platyfish_(Xiphophorus_maculatus).webm) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| 星点 | 红色月光鱼从草尖上游过去（已移除） | 10.4 秒 | `aee44ed3-118f-5290-8b3c-fe0cfd23a561` | [The Nature Box](https://commons.wikimedia.org/wiki/File:Southern_platyfish_(Xiphophorus_maculatus).webm) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 
 公开目录已核对卡片、爱宠、标题、介绍及封面。访客读取六部视频和六张封面的字节范围，ECS 均返回 HTTP 206。
 

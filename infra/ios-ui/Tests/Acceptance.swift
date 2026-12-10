@@ -446,6 +446,29 @@ import Vision
         }
     }
 
+    func testAlbumSoundNavigation() throws {
+        guard ProcessInfo.processInfo.environment["GH_TRIAL_LOCAL_PORT"] != nil else { throw XCTSkip("Requires the album fixture") }
+        let pager = app.collectionViews["pet.feed.pager"]
+        XCTAssertTrue(app.staticTexts["media.status.clip-a"].waitForExistence(timeout:15))
+        pager.swipeUp()
+        let badge = app.staticTexts["media.status.album-b"]
+        XCTAssertTrue(badge.waitForExistence(timeout:10))
+        XCTAssertEqual(badge.label,"自定义音轨")
+        XCTAssertTrue(app.images["album.image.album-b.0"].waitForExistence(timeout:12))
+        point(0.75,0.40).press(forDuration:0.06,thenDragTo:point(0.2,0.4))
+        XCTAssertTrue(app.images["album.image.album-b.1"].waitForExistence(timeout:12))
+        pager.swipeUp()
+        XCTAssertTrue(app.staticTexts["media.status.clip-c"].waitForExistence(timeout:10))
+        pager.swipeUp()
+        let other = app.staticTexts["media.status.album-d"]
+        XCTAssertTrue(other.waitForExistence(timeout:10))
+        XCTAssertEqual(other.label,"内置配乐")
+        XCTAssertTrue(app.images["album.image.album-d.0"].waitForExistence(timeout:12))
+        pager.swipeDown()
+        pager.swipeDown()
+        XCTAssertTrue(app.images["album.image.album-b.1"].waitForExistence(timeout:12))
+    }
+
     func testWeakMixedFeedRevisit() async throws {
         let env = ProcessInfo.processInfo.environment
         guard let port = env["GH_TRIAL_LOCAL_PORT"], let fixture = env["GH_TRIAL_FIXTURE"] else {

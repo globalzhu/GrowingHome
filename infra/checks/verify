@@ -4,6 +4,10 @@ cd "$(dirname "$0")/../.."
 bundled="$HOME/.cache/codex-runtimes/codex-primary-runtime/dependencies"
 if [[ -x "$bundled/node/bin/node" ]]; then export PATH="$bundled/node/bin:$PATH"; fi
 export NEXT_TELEMETRY_DISABLED=1
+if [[ -z "${FFMPEG:-}" ]] && ! command -v ffmpeg >/dev/null; then
+  FFMPEG=$(.tools/py312/bin/python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')
+  export FFMPEG
+fi
 node_modules/.bin/tsx packages/contracts/generate.ts
 node_modules/.bin/tsc --noEmit
 # Each test file may host an independent in-memory PostgreSQL engine.

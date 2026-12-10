@@ -27088,6 +27088,67 @@
                                   "live"
                                 ]
                               },
+                              "sound": {
+                                "oneOf": [
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "mode": {
+                                        "type": "string",
+                                        "const": "original"
+                                      },
+                                      "track": {
+                                        "type": "string",
+                                        "pattern": "^asset-[a-f0-9]{64}\\.m4a$"
+                                      }
+                                    },
+                                    "required": [
+                                      "mode"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "mode": {
+                                        "type": "string",
+                                        "const": "preset"
+                                      },
+                                      "preset": {
+                                        "type": "string",
+                                        "enum": [
+                                          "morning",
+                                          "ripples",
+                                          "nest"
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "mode",
+                                      "preset"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "mode": {
+                                        "type": "string",
+                                        "const": "custom"
+                                      },
+                                      "track": {
+                                        "type": "string",
+                                        "pattern": "^asset-[a-f0-9]{64}\\.m4a$"
+                                      }
+                                    },
+                                    "required": [
+                                      "mode",
+                                      "track"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                ]
+                              },
                               "clip": {
                                 "type": "string",
                                 "pattern": "^(?:[A-Za-z0-9_-]{1,80}\\.mp4)?$"
@@ -27165,6 +27226,12 @@
                       "items": {
                         "type": "object",
                         "properties": {
+                          "playClip": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
                           "petId": {
                             "type": "string",
                             "minLength": 1,
@@ -27179,6 +27246,67 @@
                             "type": "string",
                             "minLength": 1,
                             "maxLength": 600
+                          },
+                          "sound": {
+                            "oneOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "mode": {
+                                    "type": "string",
+                                    "const": "original"
+                                  },
+                                  "track": {
+                                    "type": "string",
+                                    "pattern": "^asset-[a-f0-9]{64}\\.m4a$"
+                                  }
+                                },
+                                "required": [
+                                  "mode"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "mode": {
+                                    "type": "string",
+                                    "const": "preset"
+                                  },
+                                  "preset": {
+                                    "type": "string",
+                                    "enum": [
+                                      "morning",
+                                      "ripples",
+                                      "nest"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "mode",
+                                  "preset"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "mode": {
+                                    "type": "string",
+                                    "const": "custom"
+                                  },
+                                  "track": {
+                                    "type": "string",
+                                    "pattern": "^asset-[a-f0-9]{64}\\.m4a$"
+                                  }
+                                },
+                                "required": [
+                                  "mode",
+                                  "track"
+                                ],
+                                "additionalProperties": false
+                              }
+                            ]
                           },
                           "clip": {
                             "type": "string",
@@ -27355,6 +27483,67 @@
                           "live"
                         ]
                       },
+                      "sound": {
+                        "oneOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "mode": {
+                                "type": "string",
+                                "const": "original"
+                              },
+                              "track": {
+                                "type": "string",
+                                "pattern": "^asset-[a-f0-9]{64}\\.m4a$"
+                              }
+                            },
+                            "required": [
+                              "mode"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "mode": {
+                                "type": "string",
+                                "const": "preset"
+                              },
+                              "preset": {
+                                "type": "string",
+                                "enum": [
+                                  "morning",
+                                  "ripples",
+                                  "nest"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "mode",
+                              "preset"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "mode": {
+                                "type": "string",
+                                "const": "custom"
+                              },
+                              "track": {
+                                "type": "string",
+                                "pattern": "^asset-[a-f0-9]{64}\\.m4a$"
+                              }
+                            },
+                            "required": [
+                              "mode",
+                              "track"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      },
                       "clip": {
                         "type": "string",
                         "pattern": "^(?:[A-Za-z0-9_-]{1,80}\\.mp4)?$"
@@ -27453,6 +27642,79 @@
         }
       }
     },
+    "/admin/v1/trial-videos/{id}/remove": {
+      "post": {
+        "operationId": "trialVideoRemove",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "staffCookie": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                  "revision": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "revision"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Structured API error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/admin/v1/trial-videos/{id}": {
       "post": {
         "operationId": "trialVideoSave",
@@ -27479,6 +27741,12 @@
                 "$schema": "https://json-schema.org/draft/2020-12/schema",
                 "type": "object",
                 "properties": {
+                  "playClip": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
                   "petId": {
                     "type": "string",
                     "minLength": 1,
@@ -27493,6 +27761,67 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 600
+                  },
+                  "sound": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "mode": {
+                            "type": "string",
+                            "const": "original"
+                          },
+                          "track": {
+                            "type": "string",
+                            "pattern": "^asset-[a-f0-9]{64}\\.m4a$"
+                          }
+                        },
+                        "required": [
+                          "mode"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "mode": {
+                            "type": "string",
+                            "const": "preset"
+                          },
+                          "preset": {
+                            "type": "string",
+                            "enum": [
+                              "morning",
+                              "ripples",
+                              "nest"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "mode",
+                          "preset"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "mode": {
+                            "type": "string",
+                            "const": "custom"
+                          },
+                          "track": {
+                            "type": "string",
+                            "pattern": "^asset-[a-f0-9]{64}\\.m4a$"
+                          }
+                        },
+                        "required": [
+                          "mode",
+                          "track"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
                   },
                   "clip": {
                     "type": "string",
@@ -27558,6 +27887,65 @@
         }
       }
     },
+    "/admin/v1/trial-sound/{id}": {
+      "get": {
+        "operationId": "trialSoundPreview",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "staffCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string",
+                      "enum": [
+                        "audio/mp4",
+                        "video/mp4"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "type"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Structured API error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/admin/v1/trial-media": {
       "post": {
         "operationId": "trialMedia",
@@ -27579,7 +27967,8 @@
                     "type": "string",
                     "enum": [
                       "jpg",
-                      "mp4"
+                      "mp4",
+                      "m4a"
                     ]
                   },
                   "data": {

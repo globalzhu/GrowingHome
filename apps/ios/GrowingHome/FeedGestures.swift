@@ -177,8 +177,8 @@ struct FeedPlaybackMenu: View {
         Spacer()
         Button("关闭", action: close)
       }
+      Toggle("静音播放", isOn: $muted).accessibilityIdentifier("feed.mute")
       if video {
-        Toggle("静音播放", isOn: $muted).accessibilityIdentifier("feed.mute")
         Label("播放速度", systemImage: "speedometer")
         HStack(spacing: 0) {
           ForEach([Float(0.75), 1, 1.25, 1.5, 2, 3], id: \.self) { speed in

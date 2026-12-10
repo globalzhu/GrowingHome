@@ -4,6 +4,7 @@ import SwiftUI
 // Keep the player alive without invalidating the pager and its hosted cards on decoder callbacks.
 @MainActor private final class FeedPlaybackSession: ObservableObject {
   let playback = TrialPlayback()
+  let album = TrialAlbumAudio()
 }
 
 struct PetFeed: View {
@@ -313,7 +314,8 @@ struct PetFeed: View {
 
   private var playbackChanges: some View {
     monitoredFeed
-      .onChange(of: muted) { playback.setMuted(muted) }
+      .onChange(of: muted) { updatePlayback() }
+      .onChange(of: activeAlbum) { updatePlayback() }
       .onChange(of: limited) { updatePlayback() }
       .onChange(of: online) { handleConnectivity() }
       .onChange(of: video) { updatePlayback() }
@@ -356,6 +358,7 @@ struct PetFeed: View {
       .onDisappear(perform: releaseFeed)
   }
   private func releaseFeed() {
+    session.album.select(nil)
     cancelPage()
     posters.update([])
     playback.release()
@@ -393,7 +396,13 @@ struct PetFeed: View {
     }
     posters.update(requests, afterVisible: requests.dropFirst(2).first)
   }
+  private var activeAlbum: URL? {
+    guard canPlay, !muted, tab == .home, live == nil, keeperPet == nil, adoptionPet == nil, peer == nil else { return nil }
+    return current?.albumTrack
+  }
   private func updatePlayback() {
+    let track = tab == .home && scene == .active ? current?.albumTrack : nil
+    session.album.select(track, work: track == nil ? nil : current?.id, play: activeAlbum != nil)
     guard scene == .active else {
       if scene == .inactive {
         playback.suspend()
@@ -764,7 +773,7 @@ struct PetFeed: View {
           Label("小比兜", systemImage: "sun.max.fill").font(.caption.weight(.semibold)).padding(.vertical, 5)
         }.accessibilityIdentifier("keeper.open." + c.id)
         Text("内测素材").font(.system(size: 10, weight: .medium)).foregroundStyle(.white.opacity(0.85))
-        if c.format == "video" {
+        if c.format == "video" || c.albumTrack != nil {
           FeedMediaStatus(playback: playback, channel: c, active: current?.id == c.id, online: online) { url in
             paused = false
             playback.retry(url, play: !sheet)
@@ -1493,10 +1502,12 @@ private struct FeedMediaStatus: View {
     return channel.movie
   }
   private var soundLabel: String {
+    let label = channel.soundMode == "preset" ? "内置配乐" : channel.soundMode == "custom" ? "自定义音轨" : "原声"
+    if channel.albumTrack != nil { return muted ? "播放已静音" : label }
     guard channel.movie != nil else { return "原创动态插画" }
     guard let url = inspectedURL, let audio, audio.url == url else { return "爱宠影像" }
     if !audio.present { return "原片无声" }
-    return muted ? "播放已静音" : "原声"
+    return muted ? "播放已静音" : label
   }
   private func mediaStatus(_ channel: PetChannel, active: Bool) -> String {
     guard active, playback.ready, playback.source == (channel.movie ?? TrialPlayback.bloom) else { return "等待画面" }

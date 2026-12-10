@@ -2,8 +2,9 @@
 import assert from "node:assert/strict";
 import { createServer, request } from "node:http";
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { chromium } from "playwright-core";
+import { uploadTrialMedia } from "../../services/api/trial-media";
 import { database } from "../../services/api/db";
 import { nonce } from "../../services/api/base";
 import { server } from "../../services/api/server";
@@ -33,6 +34,13 @@ const out = checkOnly ? root + "/check-" + fixture : root;
 await mkdir(out, { recursive: true, mode: 0o700 });
 let elapsed = 0;
 const db = await database();
+const iosMedia = "apps/ios/GrowingHome/";
+const opening = (await readdir(iosMedia)).find(name => /^asset-.*\.mp4$/.test(name))!;
+const fixtureClip = await uploadTrialMedia(out, "mp4", (await readFile(iosMedia+opening)).toString("base64"));
+await db.tx(async sql => {
+  await sql("update gh_trial_pets set content=jsonb_set(content,'{clip}',to_jsonb($1::text)) where content->>'format'='video'",[fixtureClip.name]);
+  await sql(`update gh_trial_pets set content=jsonb_set(content,'{sound}','{"mode":"preset","preset":"nest"}'::jsonb) where content->>'format'='album'`);
+});
 const app = await server(
   db,
   {
@@ -275,6 +283,10 @@ try {
       .locator("details")
       .filter({ has: page.locator("summary").filter({ hasText: title }) });
     await existing.locator("summary").click();
+    await existing.getByLabel("声音来源").selectOption("preset");
+    await existing.getByLabel("内置曲目").selectOption("ripples");
+    const tune = existing.locator("audio");
+    await tune.evaluate(async (el:HTMLAudioElement) => { await el.play(); el.pause(); });
     await existing.getByLabel("在手机展示").check();
     await save(existing.getByRole("button", { name: "保存视频" }));
     const work = await publishedWork();
@@ -294,6 +306,10 @@ try {
     const albumTitle = "隔离验收饲养图记";
     await editor.getByLabel("内容形式").selectOption("album");
     await editor.getByLabel("标题", { exact: true }).fill(albumTitle);
+    await editor.getByLabel("声音来源").selectOption("custom");
+    await editor.getByLabel(/自定义音轨（/).setInputFiles("services/api/media/presets/preset-morning.m4a");
+    await editor.getByRole("button",{name:"试听",exact:true}).click();
+    await editor.locator("audio").evaluate(async (el:HTMLAudioElement) => {await el.play(); el.pause();});
     await editor
       .getByLabel(/上传第 1 页图片/)
       .setInputFiles("apps/ios/GrowingHome/BloomDusk.jpg");
@@ -311,6 +327,8 @@ try {
     const album = await publishedWork(albumTitle);
     assert.equal(album.id, subject);
     assert.equal(album.format, "album");
+    assert.match(album.audio, /^asset-[a-f0-9]{64}\.m4a$/);
+    assert.equal((await publicRead("assets/"+album.audio)).status(),200);
     assert.deepEqual(album.pages[0], { image: photo, text: "第一张观察记录" });
     assert.equal(album.pages.at(-1).text, "最新观察记录");
     const thumbnail = await publicRead("assets/" + photo, {

@@ -20,7 +20,7 @@ enum TrialMediaAudio {
 /// One visible player, one upcoming work and one recently viewed work.
 @MainActor final class TrialPlayback: ObservableObject {
   static let bloom = Bundle.main.url(forResource: "Bloom", withExtension: "mp4")!
-  static let opening = Bundle.main.url(forResource: "OpeningAquarium", withExtension: "mp4") ?? bloom
+  static let opening = Bundle.main.url(forResource: "asset-7a4947d79627684bdb611fe7c89168df86ff2cea740ffdffbb17201ca571f5da", withExtension: "mp4") ?? bloom
   private(set) var player = AVPlayer()
   fileprivate var prepared: (url: URL, player: AVPlayer, card: String?)?
   private var previous: (url: URL, player: AVPlayer)?
