@@ -10,7 +10,7 @@ import type { SQL } from "./db";
 export const inviteDigest = (code: string) =>
   sha("mobile-invite:" + code.trim().toUpperCase());
 export async function trialDesk(op: Op, c: Context, media: string) {
-  if (op === "unitLiveRead" || op === "unitLiveSave") return unitLiveAdmin(op, c);
+  if (op === "unitLiveRead" || op === "unitLiveSave" || op === "unitKeeperPublish") return unitLiveAdmin(op, c);
   if (
     op !== "trialDesk" &&
     op !== "trialEdit" &&

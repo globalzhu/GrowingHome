@@ -9,6 +9,7 @@ type Publication = {
   choices: Choice[];
   cameras: Choice[];
   online: boolean;
+  reels: { id: string; at: number; visible: boolean }[];
 };
 export function UnitLive({ desk, unit }: { desk: Desk; unit: string }) {
   const [open, setOpen] = useState(false),
@@ -131,6 +132,33 @@ export function UnitLive({ desk, unit }: { desk: Desk; unit: string }) {
               </label>
             ))}
           </fieldset>
+          {data.reels.length > 0 && (
+            <section>
+              <h4>小比兜影像日记</h4>
+              {data.reels.map((film) => (
+                <p key={film.id}>
+                  {new Date(film.at).toLocaleString()} ·{" "}
+                  {film.visible ? "已展示" : "已隐藏"}　
+                  <button
+                    onClick={async () => {
+                      try {
+                        await desk.api(
+                          "unitKeeperPublish",
+                          { reel: film.id, visible: !film.visible },
+                          unit,
+                        );
+                        await read();
+                      } catch {
+                        setMessage("日记设置保存失败，请刷新重试。");
+                      }
+                    }}
+                  >
+                    {film.visible ? "隐藏日记" : "展示日记"}
+                  </button>
+                </p>
+              ))}
+            </section>
+          )}
           <label>
             <input
               type="checkbox"

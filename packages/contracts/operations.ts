@@ -275,6 +275,7 @@ export const operations = {
   unitAdviceRun: {"method":"POST","path":"/admin/v1/unit-advice/{id}/run"},
   unitAdviceDecide: {"method":"POST","path":"/admin/v1/unit-advice/{id}/decide"},
   unitLiveRead: {"method":"GET","path":"/admin/v1/unit-live/{id}"},
+  unitKeeperPublish: {"method":"POST","path":"/admin/v1/unit-live/{id}/reel"},
   unitLiveSave: {"method":"POST","path":"/admin/v1/unit-live/{id}"},
   trialDesk: {"method":"GET","path":"/admin/v1/mobile-trial"},
   trialEdit: {"method":"POST","path":"/admin/v1/mobile-trial/{id}"},

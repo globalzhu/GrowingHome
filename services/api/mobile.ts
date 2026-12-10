@@ -1,3 +1,10 @@
+import {
+  keeperHome,
+  prepareQuestion,
+  recordObservation,
+  answerQuestion,
+  mountKeeperFilms,
+} from "./pet-keeper";
 import { liveRoom } from "./unit-live";
 import type { Express } from "express";
 import { z } from "zod";
@@ -48,6 +55,7 @@ const digest = (token: string) => sha("gh-mobile-v1:" + token);
 
 // Separate from staff cookies and the simulator. Public preview never uses a staff or user session.
 export function mountMobile(app: Express, db: Store, env: Runtime) {
+  mountKeeperFilms(app, db, env);
   app.use("/app/v1", async (req, res) => {
     res.set("Cache-Control", "private, no-store");
     try {
@@ -161,6 +169,9 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
       if (
         ![
           "GET /home",
+          "GET /keeper",
+          "POST /keeper/ask",
+          "POST /keeper/observe",
           "GET /live",
           "POST /chat",
           "POST /send",
@@ -174,6 +185,9 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
         req.headers.authorization ?? "",
       )?.[1];
       if (!token) deny(401, "SIGN_IN");
+      let question:
+        | NonNullable<Awaited<ReturnType<typeof prepareQuestion>>["job"]>
+        | undefined;
       const result = await db.tx(async (sql) => {
         const [u] = await sql(
           `select s.id,s.user_id,a.username from sessions s join gh_app_accounts a on s.user_id=a.user_id
@@ -182,7 +196,29 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
           [digest(token), now],
         );
         if (!u) deny(401, "SIGN_IN");
-        if (route === "GET /live") return liveRoom(sql, env, z.string().max(40).parse(req.query.pet), u.id);
+        if (route === "GET /keeper")
+          return keeperHome(
+            sql,
+            env,
+            req.query.pet,
+            u.user_id,
+            u.id,
+            req.query.before,
+          );
+        if (route === "POST /keeper/observe")
+          return recordObservation(sql, u.user_id, req.body, now);
+        if (route === "POST /keeper/ask") {
+          const pending = await prepareQuestion(sql, u.user_id, req.body, now);
+          question = pending.job;
+          return pending.job ? null : pending;
+        }
+        if (route === "GET /live")
+          return liveRoom(
+            sql,
+            env,
+            z.string().max(40).parse(req.query.pet),
+            u.id,
+          );
         if (route === "POST /logout") {
           await sql("delete from sessions where id=$1", [u.id]);
           return { ok: true };
@@ -208,7 +244,7 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
         }
         return home(sql, u.user_id, u.username, today);
       });
-      res.json(result);
+      res.json(question ? await answerQuestion(db, question) : result);
     } catch (e) {
       if (e instanceof Failure) res.status(e.status).json({ code: e.code });
       else if (e instanceof z.ZodError) res.status(422).json({ code: "INPUT" });

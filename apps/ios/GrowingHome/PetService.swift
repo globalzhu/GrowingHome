@@ -92,6 +92,7 @@ final class PetService: NSObject, URLSessionTaskDelegate {
   enum Issue: Error { case api(String) }
 
   private let transport: URLSession
+  private let modelTransport: URLSession
   init(configuration: URLSessionConfiguration = .ephemeral) {
     configuration.httpCookieStorage = nil
     configuration.httpShouldSetCookies = false
@@ -99,6 +100,10 @@ final class PetService: NSObject, URLSessionTaskDelegate {
     configuration.timeoutIntervalForRequest = 6
     configuration.timeoutIntervalForResource = 9
     transport = URLSession(configuration: configuration)
+    let modelConfiguration = configuration.copy() as! URLSessionConfiguration
+    modelConfiguration.timeoutIntervalForRequest = 55
+    modelConfiguration.timeoutIntervalForResource = 65
+    modelTransport = URLSession(configuration: modelConfiguration)
     super.init()
   }
   func urlSession(
@@ -130,7 +135,7 @@ final class PetService: NSObject, URLSessionTaskDelegate {
       request.setValue("application/json", forHTTPHeaderField: "Content-Type")
       request.httpBody = try JSONEncoder().encode(body)
     }
-    let (data, response) = try await transport.data(for: request, delegate: self)
+    let (data, response) = try await (path == "keeper/ask" ? modelTransport : transport).data(for: request, delegate: self)
     if !Self.fixturePrefix.isEmpty, let expected = Self.fixturePrefix.split(separator: "/").last,
       (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-Trial-Fixture")
         != String(expected)
@@ -150,6 +155,15 @@ final class PetService: NSObject, URLSessionTaskDelegate {
   func poster(_ page: TrialPage) async throws -> Data {
     guard page.url != nil else { throw Issue.api("INPUT") }
     return try await send("assets/" + page.image)
+  }
+  func keeper(pet: String, token: String, before: String? = nil) async throws -> KeeperHome {
+    try await JSONDecoder().decode(KeeperHome.self, from: send("keeper?pet=" + pet + (before.map { "&before=" + $0 } ?? ""), token: token))
+  }
+  func askKeeper(pet: String, question: String, token: String, request: UUID) async throws {
+    _ = try await send("keeper/ask", token: token, body: ["pet":pet, "question":question, "request":request.uuidString])
+  }
+  func recordKeeper(pet: String, kind: String, value: String, request: UUID, token: String) async throws {
+    _ = try await send("keeper/observe", token: token, body: ["pet":pet,"kind":kind,"value":value,"request":request.uuidString])
   }
   func timeline(token: String?) async throws -> PetTimeline {
     try await JSONDecoder().decode(

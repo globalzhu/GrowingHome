@@ -25,7 +25,7 @@ const findings = z.strictObject({
   }),
   tasks: z.array(line).max(5),
 });
-function provider() {
+export function provider() {
   const name = process.env.GH_CARE_PROVIDER ?? "bailian";
   const model = process.env.GH_CARE_MODEL ?? "qwen3-vl-plus";
   const ready =
@@ -189,7 +189,7 @@ const instructions = `你是饲养单元管理员的观察助手。根据所给�
 feeding.decision 只能是 沿用计划/暂缓并复核/需要人工评估；
 health.decision 只能是 未见明显异常/建议巡查/建议咨询兽医/信息不足；
 basking.decision 只能是 沿用计划/建议复核开灯/建议复核关灯/不适用/信息不足。`;
-async function requestModel(
+export async function requestModel(
   model: string,
   messages: object[],
   maxTokens: number,

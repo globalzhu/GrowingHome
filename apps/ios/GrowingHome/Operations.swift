@@ -276,6 +276,7 @@ enum Operation {
     case unitAdviceRun
     case unitAdviceDecide
     case unitLiveRead
+    case unitKeeperPublish
     case unitLiveSave
     case trialDesk
     case trialEdit
@@ -660,6 +661,7 @@ enum Operation {
         case .unitAdviceRun: return ("POST", "/admin/v1/unit-advice/{id}/run")
         case .unitAdviceDecide: return ("POST", "/admin/v1/unit-advice/{id}/decide")
         case .unitLiveRead: return ("GET", "/admin/v1/unit-live/{id}")
+        case .unitKeeperPublish: return ("POST", "/admin/v1/unit-live/{id}/reel")
         case .unitLiveSave: return ("POST", "/admin/v1/unit-live/{id}")
         case .trialDesk: return ("GET", "/admin/v1/mobile-trial")
         case .trialEdit: return ("POST", "/admin/v1/mobile-trial/{id}")

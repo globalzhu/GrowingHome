@@ -7,11 +7,13 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
 /// One visible player, one upcoming work and one recently viewed work.
 @MainActor final class TrialPlayback: ObservableObject {
   static let bloom = Bundle.main.url(forResource: "Bloom", withExtension: "mp4")!
+  static let opening = Bundle.main.url(forResource: "OpeningAquarium", withExtension: "mp4") ?? bloom
   private(set) var player = AVPlayer()
   fileprivate var prepared: (url: URL, player: AVPlayer, card: String?)?
   private var previous: (url: URL, player: AVPlayer)?
   private var clips: [TrialClipStream] = []
   private func item(for url: URL) -> AVPlayerItem {
+    if let file = OpeningClips.localCopy(url) { return AVPlayerItem(url: file) }
     guard TrialClipStream.supports(url) else { return AVPlayerItem(url: url) }
     let stream: TrialClipStream
     if let index = clips.firstIndex(where: { $0.url == url }) {
@@ -66,6 +68,13 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
   #endif
 
   init() { player.isMuted = true }
+  private var playbackRate: Float = 1
+  func setSpeed(_ rate: Float) {
+    guard rate != playbackRate else { return }
+    playbackRate = rate
+    player.defaultRate = rate
+    if wantsPlayback && player.rate > 0 { player.rate = rate }
+  }
   func warm(_ url: URL?, card: String? = nil) {
     deferredPreload = nil
     if prepared?.url == url {
@@ -98,7 +107,8 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
     }
   }
   func hasCompleteClip(_ url: URL) -> Bool {
-    clips.contains { $0.url == url && $0.hasAllBytes }
+    if source == url, (player.currentItem?.asset as? AVURLAsset)?.url.isFileURL == true { return true }
+    return clips.contains { $0.url == url && $0.hasAllBytes }
   }
 
   func clearPreload(keepCompleted: Bool = false) {
@@ -155,6 +165,7 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
       #endif
       release(keepCurrent: retainRecent, refreshingSurfaces: false)
       if let next { player = next }
+      player.defaultRate = playbackRate
       let item = next?.currentItem ?? item(for: url)
       source = url
       #if DEBUG
@@ -181,7 +192,7 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
       if let item = player.currentItem, canStartImmediately(item) {
         acceleratedStart = true
         initialBuffer = nil
-        player.playImmediately(atRate: 1)
+        player.playImmediately(atRate: playbackRate)
       } else {
         player.play()
       }
@@ -232,6 +243,11 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
     ready = true
     startBufferedItemIfNeeded(item)
     #if DEBUG
+      #if canImport(UIKit)
+        if url == Self.opening && PetPlaybackProbe.enabled && PetPlaybackProbe.openingFrame == nil {
+          PetPlaybackProbe.openingFrame = ProcessInfo.processInfo.systemUptime - PetPlaybackProbe.appStart
+        }
+      #endif
       if !fallback { layerLatency = ProcessInfo.processInfo.systemUptime - selectionUptime }
     #endif
     timeout?.cancel()
@@ -263,7 +279,7 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
     guard canStartImmediately(item) else { return }
     acceleratedStart = true
     initialBuffer = nil
-    player.playImmediately(atRate: 1)
+    player.playImmediately(atRate: playbackRate)
   }
 
   private func refreshSurfaces() {

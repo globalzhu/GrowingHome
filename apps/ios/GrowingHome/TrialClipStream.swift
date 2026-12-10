@@ -1,6 +1,44 @@
 import AVFoundation
+import CryptoKit
 import Foundation
 import os
+
+// Keep one complete public opening film across launches. The live catalogue still selects the URL.
+enum OpeningClips {
+  private static let directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+    .appendingPathComponent("PublicOpeningFilm", isDirectory: true)
+  private static let writer = DispatchQueue(label: "org.growinghome.opening-clip", qos: .utility)
+  private static let wanted = OSAllocatedUnfairLock<URL?>(initialState: nil)
+  private static func eligible(_ url: URL) -> Bool {
+    TrialClipStream.supports(url) && url.absoluteString == "https://petgrowing.com/app/v1/assets/" + url.lastPathComponent
+  }
+  static func select(_ url: URL?) {
+    wanted.withLock { $0 = url.flatMap { eligible($0) ? $0 : nil } }
+  }
+  static func localCopy(_ url: URL) -> URL? {
+    guard eligible(url) else { return nil }
+    if let bundled = Bundle.main.url(forResource: url.deletingPathExtension().lastPathComponent, withExtension: "mp4") {
+      return bundled
+    }
+    let file = directory.appendingPathComponent(url.lastPathComponent)
+    return FileManager.default.fileExists(atPath: file.path) ? file : nil
+  }
+  static func retain(_ data: Data, for url: URL) {
+    guard wanted.withLock({ $0 == url }) else { return }
+    writer.async {
+      let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+      guard url.lastPathComponent == "asset-" + digest + ".mp4", wanted.withLock({ $0 == url }) else { return }
+      do {
+        let files = FileManager.default
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        let target = directory.appendingPathComponent(url.lastPathComponent)
+        try data.write(to: target, options: .atomic)
+        for entry in try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        where entry.lastPathComponent != target.lastPathComponent { try? files.removeItem(at: entry) }
+      } catch { /* Purgeable cache; streaming remains available. */ }
+    }
+  }
+}
 
 /// Published short MP4s have a content-addressed name and a 7 MiB upload limit.
 /// A single progressive GET serves AVFoundation's header, seek and sample requests.
@@ -39,6 +77,7 @@ final class TrialClipStream: NSObject, AVAssetResourceLoaderDelegate, URLSession
   static func matches(_ item: AVPlayerItem, _ url: URL) -> Bool {
     guard let asset = item.asset as? AVURLAsset else { return false }
     if asset.url == url { return true }
+    if asset.url.isFileURL && !url.isFileURL { return asset.url.lastPathComponent == url.lastPathComponent && TrialClipStream.supports(url) }
     guard var parts = URLComponents(url: asset.url, resolvingAgainstBaseURL: true),
       let scheme = parts.scheme, scheme.hasPrefix("ghclip-") else { return false }
     parts.scheme = String(scheme.dropFirst("ghclip-".count))
@@ -46,8 +85,9 @@ final class TrialClipStream: NSObject, AVAssetResourceLoaderDelegate, URLSession
   }
 
   #if DEBUG
+    private let received = OSAllocatedUnfairLock(initialState: 0)
     var progress: (bytes: Int, complete: Bool) {
-      queue.sync { (bytes.count, failure == nil && length != nil && bytes.count == length) }
+      (received.withLock { $0 }, hasAllBytes)
     }
   #endif
 
@@ -109,6 +149,9 @@ final class TrialClipStream: NSObject, AVAssetResourceLoaderDelegate, URLSession
       return
     }
     bytes.append(data)
+    #if DEBUG
+      received.withLock { $0 = bytes.count }
+    #endif
     serve()
   }
 
@@ -122,6 +165,7 @@ final class TrialClipStream: NSObject, AVAssetResourceLoaderDelegate, URLSession
     }
     if failure == nil {
       completed.withLock { $0 = true }
+      OpeningClips.retain(bytes, for: url)
       completedTransfer(url)
     }
     session.finishTasksAndInvalidate()

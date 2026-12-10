@@ -1,5 +1,13 @@
 import express, { type Express } from "express";
-import { deny, equal, sign, uuid, type Context, type Runtime } from "./base";
+import {
+  day,
+  deny,
+  equal,
+  sign,
+  uuid,
+  type Context,
+  type Runtime,
+} from "./base";
 import type { SQL, Store } from "./db";
 
 // Resolve ownership on each read and ingest. A moved, faulty or removed camera
@@ -12,7 +20,7 @@ const eligible = `select k.id kit, a.id asset, coalesce(a.data->>'model',p.data-
  and a.data#>>'{inventory,in_stock}'='true' and a.data#>>'{inventory,condition}'='normal'
  and a.data->>'state' not in ('disabled','retired','returned','maintenance')`;
 const active = `select l.* from gh_unit_live l join (${eligible}) e on e.kit=l.kit_id and e.asset=l.asset_id where l.enabled`;
-const published = `select l.* from (${active}) l join gh_unit_live_pages m using(kit_id)
+export const publishedUnitCamera = `select l.* from (${active}) l join gh_unit_live_pages m using(kit_id)
  join gh_trial_pets p on p.id=m.pet_id where p.published and p.id=$1`;
 const ingressKey = (env: Runtime, channel: string) =>
   sign(env.secret, "unit-ingest:" + channel);
@@ -36,7 +44,7 @@ function ring(env: Runtime) {
   return map;
 }
 export async function unitLiveAdmin(
-  op: "unitLiveRead" | "unitLiveSave",
+  op: "unitLiveRead" | "unitLiveSave" | "unitKeeperPublish",
   c: Context,
 ) {
   if (c.staff?.actor !== "admin") deny(403, "FORBIDDEN");
@@ -46,6 +54,14 @@ export async function unitLiveAdmin(
     [kit],
   );
   if (!unit) deny(404, "NOT_FOUND");
+  if (op === "unitKeeperPublish") {
+    const updated = await c.sql(
+      "update gh_keeper_reels set visible=$3 where kit_id=$1 and id=$2 returning id",
+      [kit, c.body.reel, c.body.visible],
+    );
+    if (!updated.length) deny(404, "NOT_FOUND");
+    return { ok: true };
+  }
   const [old] = await c.sql("select * from gh_unit_live where kit_id=$1", [
     kit,
   ]);
@@ -69,6 +85,10 @@ export async function unitLiveAdmin(
       ).map((r) => r.pet_id),
       choices,
       cameras,
+      reels: await c.sql(
+        "select id,at_ms::float8 at,visible from gh_keeper_reels where kit_id=$1 order by at_ms desc limit 30",
+        [kit],
+      ),
       online:
         !!old?.enabled &&
         cameras.some((a) => a.id === old.asset_id) &&
@@ -117,7 +137,7 @@ export async function liveRoom(
   pet: string,
   sid: string,
 ) {
-  const [r] = await sql(published, [pet]);
+  const [r] = await sql(publishedUnitCamera, [pet]);
   if (!r) return { state: "closed" };
   if ((ring(env).get(r.channel)?.length ?? 0) < 2) return { state: "offline" };
   const exp = env.now() + 15 * 60000;
@@ -202,8 +222,13 @@ export function mountUnitStream(app: Express, db: Store, env: Runtime) {
         res.sendStatus(422);
         return;
       }
+      const today = day(env.now() + 8 * 3600000);
       const [r] = await db.tx((sql) =>
-        sql(`select 1 from (${active}) l where channel::text=$1`, [channel]),
+        sql(
+          `select kit_id, not exists(select 1 from gh_keeper_reels r where r.kit_id=l.kit_id and r.day=$2) collect
+        from (${active}) l where channel::text=$1`,
+          [channel, today],
+        ),
       );
       if (!r) {
         res.sendStatus(403);
@@ -224,6 +249,42 @@ export function mountUnitStream(app: Express, db: Store, env: Runtime) {
         at: env.now(),
       });
       map.set(channel, next.slice(-7));
+      if (r.collect && next.length >= 3 && seq % 3 === 0) {
+        const parts = next.slice(-3);
+        await db.tx(async (sql) => {
+          const [clip] = await sql(
+            `insert into gh_keeper_reels(id,kit_id,asset,day,at_ms,pets,durations)
+            select $1,l.kit_id,l.asset_id,$2,$3,array_agg(p.id order by p.id),$4::float8[]
+            from (${active}) l join gh_unit_live_pages m using(kit_id) join gh_trial_pets p on p.id=m.pet_id and p.published
+            where channel::text=$5 group by l.kit_id,l.asset_id on conflict(kit_id,day) do nothing returning id,kit_id,asset,pets`,
+            [uuid(), today, parts[0].at, parts.map((p) => p.seconds), channel],
+          );
+          if (!clip) return;
+          for (const [index, part] of parts.entries())
+            await sql("insert into gh_keeper_segments values($1,$2,$3)", [
+              clip.id,
+              index,
+              part.body,
+            ]);
+          await sql(
+            `insert into gh_keeper_memory select p,$2,'reel',$3,$4,$5,$6::jsonb from unnest($1::text[]) p on conflict do nothing`,
+            [
+              clip.pets,
+              clip.kit_id,
+              clip.asset,
+              today,
+              parts[0].at,
+              JSON.stringify({
+                seconds: parts.reduce((sum, p) => sum + p.seconds, 0),
+              }),
+            ],
+          );
+          await sql(
+            "delete from gh_keeper_reels where id in (select id from gh_keeper_reels where kit_id=$1 order by day desc offset 30)",
+            [clip.kit_id],
+          );
+        });
+      }
       res.sendStatus(204);
     },
   );
@@ -240,7 +301,7 @@ export function mountUnitStream(app: Express, db: Store, env: Runtime) {
     }
     const [r] = await db.tx((sql) =>
       sql(
-        `select l.channel from (${published}) l where exists(
+        `select l.channel from (${publishedUnitCamera}) l where exists(
      select 1 from sessions s join gh_app_accounts a on a.user_id=s.user_id join users u on u.id=s.user_id
      where s.id=$2 and s.access_until>$3 and u.deletion_ms is null and not exists(select 1 from customer_bans where user_id=u.id))`,
         [pet, sid, env.now()],

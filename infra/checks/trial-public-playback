@@ -42,6 +42,7 @@ try:
             raise SystemExit("No completion marker for this run. Check the connected device and public feed.")
         time.sleep(2)
     receive("samples.json")
+    receive("cold-start.json", required=False)
     samples = json.loads((args.output / "samples.json").read_text())
     if args.continuity:
         for film in samples:

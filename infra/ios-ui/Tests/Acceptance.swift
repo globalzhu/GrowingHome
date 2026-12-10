@@ -71,7 +71,8 @@ import Vision
     }
 
     func testSwipeMemoryAndHitches() {
-        XCTAssertTrue(app.buttons["pet.adoption.razor"].waitForExistence(timeout: 12))
+        let visiblePet = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "pet.adoption.")).firstMatch
+        XCTAssertTrue(visiblePet.waitForExistence(timeout: 12))
         let options = XCTMeasureOptions()
         options.iterationCount = 3
         measure(metrics: [XCTMemoryMetric(application: app), XCTOSSignpostMetric.scrollingAndDecelerationMetric], options: options) {
@@ -252,17 +253,88 @@ import Vision
         XCTAssertTrue(memberEntry.waitForExistence(timeout: 10))
         dismissPasswordSaveOffer()
     }
+    private func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+        app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y))
+    }
+
+    func testDiscoverPlaybackGestures() throws {
+        let entry = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "keeper.open.")).firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 18))
+        let original = entry.identifier
+        let center = point(0.46, 0.42)
+        center.press(forDuration: 0.65)
+        let speed = app.buttons["feed.speed.1.5"]
+        XCTAssertTrue(speed.waitForExistence(timeout: 5))
+        speed.tap()
+        center.press(forDuration: 0.65)
+        press("清屏播放")
+        XCTAssertTrue(app.buttons["退出清屏"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["feed.search"].exists)
+        press("退出清屏")
+        point(0.12, 0.40).press(forDuration: 0.65, thenDragTo: point(0.12, 0.57), withVelocity: .slow, thenHoldForDuration: 0.15)
+        XCTAssertTrue(app.buttons["退出 2 倍速"].waitForExistence(timeout: 5))
+        press("退出 2 倍速")
+        XCTAssertEqual(entry.identifier, original)
+        point(0.22, 0.43).press(forDuration: 0.05, thenDragTo: point(0.82, 0.45))
+        if app.buttons["account.submit"].waitForExistence(timeout: 3) { closeAccountSheet() }
+        else { press("返回") }
+        XCTAssertTrue(entry.waitForExistence(timeout: 4))
+        XCTAssertEqual(entry.identifier, original)
+        point(0.46, 0.68).press(forDuration: 0.05, thenDragTo: point(0.51, 0.25))
+        let changed = NSPredicate { _, _ in entry.exists && entry.identifier != original }
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: changed, evaluatedWith: nil)], timeout: 5), .completed)
+    }
+    func testPinchToFocusAndReturn() throws {
+        let pager = app.collectionViews["pet.feed.pager"]
+        let entry = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "keeper.open.")).firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 18))
+        let original = entry.identifier
+        pager.pinch(withScale: 1.65, velocity: 1)
+        XCTAssertTrue(app.buttons["退出清屏"].waitForExistence(timeout: 5))
+        pager.pinch(withScale: 0.65, velocity: -1)
+        XCTAssertTrue(entry.waitForExistence(timeout: 5))
+        XCTAssertEqual(entry.identifier, original)
+    }
+
     func testUnitCameraPlayback() throws {
         guard ProcessInfo.processInfo.environment["GH_TRIAL_LOCAL_PORT"] != nil else {
             throw XCTSkip("Requires the isolated unit camera relay")
         }
         try fixtureHome()
         try fixtureLogin("NEUTRAL")
+        point(0.8, 0.40).press(forDuration: 0.06, thenDragTo: point(0.2, 0.41))
+        XCTAssertTrue(app.navigationBars["公开主页"].waitForExistence(timeout: 6))
+        press("返回")
         press("直播间")
         XCTAssertTrue(app.staticTexts["直播中"].waitForExistence(timeout: 35))
         capture("unit-camera-playing")
         press("返回")
         XCTAssertTrue(app.buttons["遇见"].waitForExistence(timeout: 5))
+        let keeper = app.buttons["keeper.open.razor"]
+        XCTAssertTrue(keeper.waitForExistence(timeout: 5)); keeper.tap()
+        let film = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "keeper.film.")).firstMatch
+        XCTAssertTrue(film.waitForExistence(timeout: 10)); film.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["影像日记播放"].firstMatch.waitForExistence(timeout: 8))
+        let question = app.descendants(matching: .any)["keeper.question"].firstMatch
+        if !question.isHittable { app.swipeUp() }
+        enter(question, "最近一次的温度是多少？")
+        app.buttons["发送问题"].tap()
+        XCTAssertTrue(app.staticTexts["最近一次的温度是多少？"].firstMatch.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "单凭读数")).firstMatch.waitForExistence(timeout:10))
+        capture("keeper-diary-and-owner-answer")
+        press("关闭")
+        let options = XCTMeasureOptions()
+        options.iterationCount = 3
+        measure(metrics: [XCTMemoryMetric(application:app), XCTCPUMetric(application:app)], options:options) {
+            nav("朋友")
+            press("搜索爱宠")
+            let input = app.textFields["pet.search.input"]
+            XCTAssertTrue(input.waitForExistence(timeout:5))
+            input.tap(); input.typeText("锦龟")
+            XCTAssertTrue(app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@", "search.pet.")).firstMatch.waitForExistence(timeout:6))
+            press("关闭"); nav("消息"); nav("我"); nav("首页")
+            XCTAssertTrue(app.buttons["keeper.open.razor"].waitForExistence(timeout:5))
+        }
     }
     func testGuestCanOnlyBrowseDiscover() throws {
         try fixtureHome()

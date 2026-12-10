@@ -157,6 +157,23 @@ const model = createServer(async (req, res) => {
   const body = JSON.parse(Buffer.concat(chunks).toString()),
     content = body.messages[1]?.content;
   if (body.model === "qwen4-flash") return void res.writeHead(404).end();
+  if (body.messages[0].content.includes("小比兜")) {
+    assert.ok(JSON.stringify(body.messages).includes("24.25"));
+    return void res.writeHead(200, { "content-type": "application/json" }).end(
+      JSON.stringify({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                answer:
+                  "同缸探头最近记录了 24.25°C，还不能单凭读数确认个体吃过。",
+              }),
+            },
+          },
+        ],
+      }),
+    );
+  }
   if (!content)
     return void res
       .writeHead(200, { "content-type": "application/json" })
@@ -346,6 +363,99 @@ try {
   console.log(
     "PASS unit telemetry and real camera frame → Bailian-compatible HTTP fixture → administrator accepts care plan",
   );
+  const keeper = (pet: string) => call("keeper?pet=" + pet, token);
+  assert.equal((await call("keeper?pet=razor")).status, 401);
+  const postQuestion = (body: object) =>
+    fetch(base + "/app/v1/keeper/ask", {
+      method: "POST",
+      headers: {
+        origin,
+        "content-type": "application/json",
+        authorization: "Bearer " + token,
+      },
+      body: JSON.stringify(body),
+    });
+  const q = { pet: "razor", question: "今天的读数怎样？", request: uuid() };
+  assert.equal((await postQuestion(q)).status, 403);
+  await db.tx((sql) =>
+    sql("update gh_trial_pets set adopter=$1 where id='razor'", [home.me.id]),
+  );
+  const log = await (await keeper("razor")).json();
+  assert.equal(log.owner, true);
+  assert.ok(
+    log.memory.some(
+      (m: any) => m.kind === "telemetry" && m.detail.temperature_c === 24.25,
+    ),
+  );
+  assert.ok(log.memory.some((m: any) => m.kind === "review"));
+  assert.equal(log.reels.length, 1);
+  assert.equal(
+    (await (await keeper("sibling")).json()).reels[0].id,
+    log.reels[0].id,
+  );
+  assert.equal((await (await keeper("guppy")).json()).reels.length, 0);
+  const observe = (body: object) =>
+    fetch(base + "/app/v1/keeper/observe", {
+      method: "POST",
+      headers: {
+        origin,
+        "content-type": "application/json",
+        authorization: "Bearer " + token,
+      },
+      body: JSON.stringify(body),
+    });
+  const weighing = {
+    pet: "razor",
+    kind: "mass",
+    value: "217.5",
+    request: uuid(),
+  };
+  assert.equal((await observe({ ...weighing, pet: "guppy" })).status, 403);
+  for (let i = 0; i < 2; i++)
+    assert.equal((await observe(weighing)).status, 200);
+  assert.equal((await observe({ ...weighing, value: "300" })).status, 409);
+  assert.equal(
+    (await (await keeper("razor")).json()).memory.filter(
+      (m: any) => m.kind === "individual" && m.detail.grams === 217.5,
+    ).length,
+    1,
+  );
+  assert.equal(
+    (await (await keeper("sibling")).json()).memory.some(
+      (m: any) => m.kind === "individual",
+    ),
+    false,
+  );
+  const latest = (await (await keeper("razor")).json()).memory[0];
+  const older = await (
+    await call("keeper?pet=razor&before=" + latest.at + "-" + latest.id, token)
+  ).json();
+  assert.ok(
+    older.memory.length > 0 &&
+      older.memory.every((m: any) => m.id !== latest.id),
+  );
+  const recorded = base + "/app/v1/" + log.reels[0].path;
+  await exec(
+    ffmpeg,
+    ["-v", "error", "-i", recorded, "-t", "4", "-f", "null", "-"],
+    { timeout: 20000 },
+  );
+  await page.getByRole("button", { name: "刷新状态" }).click();
+  await page.getByRole("button", { name: "隐藏日记" }).click();
+  await page.getByRole("button", { name: "展示日记" }).waitFor();
+  assert.equal((await fetch(recorded)).status, 403);
+  assert.equal((await (await keeper("razor")).json()).reels.length, 0);
+  await page.getByRole("button", { name: "展示日记" }).click();
+  await page.getByRole("button", { name: "隐藏日记" }).waitFor();
+  for (let i = 0; i < 2; i++) {
+    const reply = await postQuestion(q);
+    assert.equal(reply.status, 200);
+    assert.match((await reply.json()).answer, /24.25/);
+  }
+  assert.equal((await (await keeper("razor")).json()).dialogue.length, 1);
+  console.log(
+    "PASS scoped keeper memories, shared daily film decoded, owner-only evidence reply and idempotent history",
+  );
   if (process.argv.includes("--ios")) {
     const file = join(tmp, "ui.json");
     await writeFile(
@@ -389,6 +499,7 @@ try {
   );
   assert.equal((await status("razor")).state, "closed");
   assert.equal((await fetch(url)).status, 403);
+  assert.equal((await fetch(recorded)).status, 403);
   await page.getByLabel("启用单元摄像头采集").uncheck();
   await page.getByRole("button", { name: "保存直播设置" }).click();
   await page.getByText("直播已关闭。").waitFor();

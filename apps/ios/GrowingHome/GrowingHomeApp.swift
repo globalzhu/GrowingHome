@@ -122,6 +122,9 @@ import ImageIO
     func action(_ f:@escaping @MainActor () async throws -> Void)async {do{try await f()}catch{banner=error.localizedDescription}}
 }
 @main struct GrowingHomeApp:App {
+    #if DEBUG
+    init() { PetPlaybackProbe.appStart = ProcessInfo.processInfo.systemUptime }
+    #endif
     var body:some Scene {WindowGroup {
         if HomeTrialState.localMode {
             HomeTrialView()

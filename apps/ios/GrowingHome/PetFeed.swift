@@ -16,6 +16,16 @@ struct PetFeed: View {
     case search, library
     var id: String { rawValue }
   }
+  @State private var contextPet: PetChannel?
+  @State private var clean = false
+  @State private var boosting = false
+  @State private var lockArmed = false
+  @State private var lockedSpeed = false
+  @State private var chosenRate: Float = 1
+  @State private var author = FeedAuthorSlide()
+  @State private var authorOpen = false
+  private var quiet: Bool { clean || boosting }
+  private var canPlay: Bool { !paused && !sheet && panel == nil && !authorOpen && contextPet == nil }
   @State private var panel: Panel?
   @State private var searchAfterLogin = false
   private struct SearchOrigin {
@@ -31,6 +41,7 @@ struct PetFeed: View {
   @StateObject private var session = FeedPlaybackSession()
   private var playback: TrialPlayback { session.playback }
   @State private var timeline: PetTimeline?
+  @State private var catalogueRevision = 0
   @State private var token: String?
   @State private var restored = false
   @State private var mine = false
@@ -46,6 +57,7 @@ struct PetFeed: View {
   @State private var selected: String?
   @State private var returnPet: String?
   @State private var restoreScroll = 0
+  @State private var keeperPet: PetChannel?
   @State private var live: PetChannel?
   @State private var adoptionPet: PetChannel?
   @State private var peer: TrialPerson?
@@ -65,15 +77,15 @@ struct PetFeed: View {
     channels.first { $0.id == selected } ?? channels.first
   }
   private var video: URL? {
-    guard tab == .home, scene == .active, live == nil, adoptionPet == nil, peer == nil
+    guard tab == .home, scene == .active, live == nil, keeperPet == nil, adoptionPet == nil, peer == nil
     else { return nil }
-    if timeline == nil { return TrialPlayback.bloom }
+    if timeline == nil { return TrialPlayback.opening }
     guard let c = current, (c.format ?? "video") == "video" else { return nil }
     if let movie = c.movie { return online || playback.source == movie || movie.isFileURL || playback.hasCompleteClip(movie) ? movie : nil }
     return TrialPlayback.bloom
   }
 
-  private var feedScreen: some View {
+  private var feedContent: some View {
     GeometryReader { safe in
       GeometryReader { _ in
         let bottom = safe.safeAreaInsets.bottom + 48
@@ -83,15 +95,17 @@ struct PetFeed: View {
               pager(footerHeight: bottom)
               LinearGradient(colors: [PetPalette.bar.opacity(0.70), .clear], startPoint: .top, endPoint: .bottom)
                 .frame(height: safe.safeAreaInsets.top + 6).allowsHitTesting(false).accessibilityHidden(true)
-              header.padding(.top, max(30, safe.safeAreaInsets.top - 2))
+              if !quiet { header.padding(.top, max(30, safe.safeAreaInsets.top - 2)) }
             }
             .overlay(alignment: .bottom) {
-              footer.frame(height: 48).padding(.bottom, safe.safeAreaInsets.bottom)
+              if quiet || lockedSpeed { playbackHUD.padding(.bottom, safe.safeAreaInsets.bottom + (quiet ? 8 : 52)) }
+              if !quiet { footer.frame(height: 48).padding(.bottom, safe.safeAreaInsets.bottom)
                 .shadow(color: .black.opacity(0.60), radius: 2, y: 1)
                 .background {
                   LinearGradient(colors: [.clear, .black.opacity(0.25), .black.opacity(0.50)],
                                  startPoint: .top, endPoint: .bottom).allowsHitTesting(false)
                 }
+            }
             }
             .foregroundStyle(.white).tint(.white)
           } else {
@@ -122,6 +136,24 @@ struct PetFeed: View {
       }.ignoresSafeArea(.container)
     }.ignoresSafeArea(.keyboard, edges: .bottom).background(PetPalette.canvas.ignoresSafeArea())
       .foregroundStyle(PetPalette.text).tint(PetPalette.accent)
+  }
+  private var feedScreen: some View {
+    feedContent
+      .overlay {
+        FeedAuthorDrawer(slide: author, timeline: timeline, token: token, back: closeAuthor) { work in
+          closeAuthor()
+          reveal(work)
+        }
+      }
+      .sheet(item: $contextPet) { c in
+        FeedPlaybackMenu(video: (c.format ?? "video") == "video", rate: chosenRate, setRate: { rate in
+          chosenRate = rate
+          lockedSpeed = false
+          playback.setSpeed(rate)
+          contextPet = nil
+        }, focus: { clean = true; contextPet = nil }, close: { contextPet = nil })
+        .presentationDetents([.height(265)]).presentationDragIndicator(.visible)
+      }
       .sheet(item: $panel) { value in directory(value).tint(PetPalette.accent) }
       .sheet(
         isPresented: $sheet,
@@ -147,6 +179,12 @@ struct PetFeed: View {
         if let token, let timeline {
           PetAdoption(pet: c, timeline: timeline, token: token).foregroundStyle(PetPalette.text).tint(PetPalette.accent)
         }
+      }
+  }
+  private var petSheets: some View {
+    feedScreen
+      .sheet(item: $keeperPet) { c in
+        if let token { PetKeeper(pet: c.petId ?? c.id, token: token).tint(PetPalette.accent) }
       }
       .sheet(item: $peer, onDismiss: { Task { await load() } }) { person in
         if let token {
@@ -176,7 +214,7 @@ struct PetFeed: View {
   }
 
   private var monitoredFeed: some View {
-    feedScreen
+    petSheets
       .task(id: coverPages.compactMap(\.url)) {
         posters.update(coverPages.compactMap { page in
           guard let url = page.url else { return nil }
@@ -189,10 +227,14 @@ struct PetFeed: View {
         })
       }
       #if DEBUG
+        .onAppear {
+          if PetPlaybackProbe.enabled && PetPlaybackProbe.appeared == nil {
+            PetPlaybackProbe.appeared = ProcessInfo.processInfo.systemUptime - PetPlaybackProbe.appStart
+          }
+        }
         .task(id: timeline?.groups.map(\.id)) {
           await PetPlaybackProbe.run(groups: timeline?.groups ?? [], playback: playback) { id in
-            selected = id
-            restoreScroll += 1
+            if current?.id != id { selected = id; restoreScroll += 1 }
           }
         }
       #endif
@@ -228,11 +270,11 @@ struct PetFeed: View {
   private func handleConnectivity() {
     updatePlayback()
     guard online, let url = video else { return }
-    let shouldPlay = !paused && !sheet && panel == nil
+    let shouldPlay = canPlay
     playback.retry(url, play: shouldPlay)
   }
 
-  var body: some View {
+  private var playbackChanges: some View {
     monitoredFeed
       .onChange(of: limited) { updatePlayback() }
       .onChange(of: online) { handleConnectivity() }
@@ -242,11 +284,15 @@ struct PetFeed: View {
       }
       .onChange(of: current?.id) {
         paused = false
+        clean = false
+        resetBoost()
         updatePlayback()
       }
-      .onChange(of: sheet) { updatePlayback() }
-      .onChange(of: panel) { updatePlayback() }
-      .onChange(of: paused) { updatePlayback() }
+      .onChange(of: canPlay) { updatePlayback() }
+      .onChange(of: scene) { if scene != .active { resetBoost() } }
+  }
+  var body: some View {
+    playbackChanges
       .onChange(of: busy) { if !busy { sendNextMark() } }
       .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
         lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
@@ -259,24 +305,26 @@ struct PetFeed: View {
         posters.trim(keeping: current?.pages?.first?.url)
         playback.clearPreload()
       }
-      .onDisappear {
-        posters.update([])
-        playback.release()
-        playback.clearPreload()
-      }
+      .onDisappear(perform: releaseFeed)
+  }
+  private func releaseFeed() {
+    posters.update([])
+    playback.release()
+    playback.clearPreload()
   }
   private var coverPages: [TrialPage] {
-    guard tab == .home, scene == .active, online, !sheet, panel == nil, live == nil,
+    guard tab == .home, scene == .active, online, !sheet, panel == nil, live == nil, keeperPet == nil, peer == nil, adoptionPet == nil,
       let i = channels.firstIndex(where: { $0.id == current?.id }) else { return [] }
     let prefetch = !limited && !pressured && !lowPower
     return channels[i...].prefix(prefetch ? 2 : 1).compactMap { $0.pages?.first }
   }
   private func updatePlayback() {
-    let canRetain = tab == .home && scene == .active && !sheet && panel == nil
-      && live == nil && adoptionPet == nil && peer == nil && !pressured && !lowPower
+    let keepBytes = scene == .active && !pressured && !lowPower
+    let canRetain = keepBytes && tab == .home && !sheet && panel == nil
+      && live == nil && keeperPet == nil && adoptionPet == nil && peer == nil
     let allowPreload = canRetain && !limited && online
-    playback.display(video, play: !paused && !sheet && panel == nil, retainRecent: allowPreload, card: current?.id)
-    guard allowPreload else { playback.clearPreload(keepCompleted: canRetain); return }
+    playback.display(video, play: canPlay, retainRecent: allowPreload, card: current?.id)
+    guard allowPreload else { playback.clearPreload(keepCompleted: keepBytes); return }
     guard video == nil || playback.ready,
       let i = channels.firstIndex(where: { $0.id == current?.id }) else { return }
     let upcoming = channels.dropFirst(i + 1).first { ($0.format ?? "video") == "video" }
@@ -297,17 +345,18 @@ struct PetFeed: View {
   }
   private func emptyCard(size: CGSize) -> some View {
     ZStack {
-      art("dawn", size)
       if timeline == nil {
-        PetMovie(playback: playback, url: TrialPlayback.bloom).allowsHitTesting(
-          false)
-      }
-      VStack(spacing: 14) {
-        Text(mine ? "还没有关注的爱宠" : (timeline == nil ? String(localized: "brand.name") : "暂无已发布内容")).font(
-          .title.bold())
-        Button(mine ? "去遇见爱宠" : "刷新") {
-          mine = false
-          Task { await load() }
+        Image("OpeningAquarium.jpg").resizable().scaledToFill()
+          .frame(width: size.width, height: size.height).clipped().accessibilityHidden(true)
+        PetMovie(playback: playback, url: TrialPlayback.opening).allowsHitTesting(false)
+      } else {
+        art("dawn", size)
+        VStack(spacing: 14) {
+          Text(mine ? "还没有关注的爱宠" : "暂无已发布内容").font(.title.bold())
+          Button(mine ? "去遇见爱宠" : "刷新") {
+            mine = false
+            Task { await load() }
+          }
         }
       }
     }.frame(width: size.width, height: size.height)
@@ -328,10 +377,7 @@ struct PetFeed: View {
           let url = c.movie ?? TrialPlayback.bloom
           PetMovie(playback: playback, url: url, card: c.id).id(url).allowsHitTesting(false)
         }
-        Color.clear.contentShape(Rectangle()).onTapGesture(count: 2) { act("heart", c) }
-          .onTapGesture {
-            if c.format == "live" { openLive(c) } else { paused.toggle() }
-          }
+        touchSurface(c)
         if paused && c.id == current?.id && c.format == "video" {
           Image(systemName: "play.fill").font(.largeTitle).frame(
             maxWidth: .infinity, maxHeight: .infinity
@@ -342,14 +388,51 @@ struct PetFeed: View {
         colors: [PetPalette.mediaShade.opacity(0.25), .clear, .clear, PetPalette.mediaShade.opacity(0.77)],
         startPoint: .top, endPoint: .bottom
       ).allowsHitTesting(false)
-      caption(c).padding(.leading, 12).padding(.bottom, footerHeight + 8)
-        .frame(width: size.width * 0.80, alignment: .leading)
+      if !quiet { caption(c).padding(.leading, 12).padding(.bottom, footerHeight + 8)
+        .frame(width: size.width * 0.80, alignment: .leading) }
 
     }.frame(width: size.width, height: size.height)
-      .overlay { controls(c, size: size) }
+      .overlay { if !quiet { controls(c, size: size) } }
       .clipped()
       .accessibilityHidden(current?.id != c.id)
       .id(c.id)
+  }
+  private func touchSurface(_ c: PetChannel) -> some View {
+    FeedTouchSurface(video: (c.format ?? "video") == "video", tap: {
+      if c.format == "live" { openLive(c) } else { paused.toggle() }
+    }, love: { act("heart", c) }, menu: { contextPet = c }, focus: { clean = $0 }, boost: { held, lock in
+      guard current?.id == c.id else { return }
+      boosting = held
+      lockArmed = held && lock
+      if !held && lock { lockedSpeed = true }
+      playback.setSpeed(held || lockedSpeed ? 2 : chosenRate)
+    }, slide: { fraction, finished, commit in
+      if signedIn {
+        if finished {
+          author.settle(open: commit)
+          authorOpen = commit
+        } else { author.drag(c, fraction) }
+      } else if finished && commit { account() }
+    })
+  }
+  private func closeAuthor() {
+    author.settle(open: false)
+    authorOpen = false
+  }
+  private func resetBoost() {
+    boosting = false
+    lockedSpeed = false
+    lockArmed = false
+    playback.setSpeed(chosenRate)
+  }
+  @ViewBuilder private var playbackHUD: some View {
+    if boosting { Text(lockArmed ? "松手锁定 2 倍速" : "下滑松手锁定 2 倍速").allowsHitTesting(false) }
+    else {
+      HStack {
+        if lockedSpeed { Button("退出 2 倍速", action: resetBoost) }
+        if clean { Button("退出清屏") { clean = false } }
+      }
+    }
   }
   private var header: some View {
     HStack(spacing: 20) {
@@ -461,7 +544,7 @@ struct PetFeed: View {
   }
   @ViewBuilder private func directory(_ mode: Panel) -> some View {
     if mode == .search {
-      PetSearch(groups: timeline?.groups ?? [], close: { panel = nil }) { c in
+      PetSearch(groups: timeline?.groups ?? [], revision: catalogueRevision, close: { panel = nil }) { c in
         if searchOrigin == nil { searchOrigin = SearchOrigin(tab: tab, mine: mine, id: current?.id) }
         reveal(c)
         panel = nil
@@ -512,6 +595,9 @@ struct PetFeed: View {
       HStack(spacing: 6) {
         Text("@" + c.displayName).font(.system(size: 17, weight: .bold)).accessibilityLabel(
           c.displayName)
+        Button { if signedIn { keeperPet = c } else { account() } } label: {
+          Label("小比兜", systemImage: "sun.max.fill").font(.caption.weight(.semibold)).padding(.vertical, 5)
+        }.accessibilityIdentifier("keeper.open." + c.id)
         Text("内测素材").font(.system(size: 10, weight: .medium)).foregroundStyle(.white.opacity(0.85))
         if c.format == "video" {
           FeedMediaStatus(playback: playback, channel: c, active: current?.id == c.id, online: online) { url in
@@ -641,7 +727,7 @@ struct PetFeed: View {
   }
   private var secondary: some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: 18) {
+      LazyVStack(alignment: .leading, spacing: 18) {
         Text(tab.rawValue).font(.largeTitle.bold())
         if signedIn && tab == .friends {
           HStack {
@@ -655,6 +741,9 @@ struct PetFeed: View {
               ? "关注后，就能在这里再次遇见它。" : tab == .messages ? "登录后查看关注通知与演示回执。" : "登录后查看你的点赞与收藏。")
           Button("登录 / 注册") { account() }.buttonStyle(.bordered)
         } else if tab == .messages {
+          ForEach((timeline?.groups ?? []).filter { $0.petId == nil && $0.owner != nil && $0.owner?.id == timeline?.me?.id }) { pet in
+            Button { keeperPet = pet } label: { Label(pet.displayName + "的小比兜", systemImage: "sun.max.fill") }
+          }
           let messages = timeline?.messages ?? []
           let threads = timeline?.threads ?? []
           if messages.isEmpty && threads.isEmpty { Text("还没有消息") }
@@ -742,7 +831,9 @@ struct PetFeed: View {
     sheet = true
   }
   private func apply(_ data: PetTimeline) {
+    OpeningClips.select(data.groups.first?.movie)
     timeline = data
+    catalogueRevision += 1
     if !data.signedIn { mine = false }
     if !channels.contains(where: { $0.id == selected }) { selected = channels.first?.id }
     updatePlayback()
@@ -909,6 +1000,11 @@ struct PetFeed: View {
 }
 private struct PetSearch: View {
   let groups: [PetChannel]
+  let revision: Int
+  @State private var pets: [PetChannel] = []
+  @State private var works: [PetChannel] = []
+  @State private var completed: SearchKey?
+  private struct SearchKey: Equatable { let term: String; let revision: Int }
   let close: () -> Void
   let open: (PetChannel) -> Void
   @State private var query = ""
@@ -916,10 +1012,7 @@ private struct PetSearch: View {
 
   var body: some View {
     let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    let pets = groups.filter { $0.petId == nil && matches([$0.displayName, $0.species], term) }
-    let works = term.isEmpty ? [] : groups.filter {
-      matches([$0.title, $0.intro, $0.displayName, $0.species], term)
-    }
+    let key = SearchKey(term: term, revision: revision)
     NavigationStack {
       VStack(spacing: 0) {
         HStack {
@@ -934,7 +1027,9 @@ private struct PetSearch: View {
           }
         }.padding(.horizontal, 12).frame(minHeight: 46)
           .background(PetPalette.surface, in: .rect(cornerRadius: 14)).padding(.horizontal)
-        if pets.isEmpty && works.isEmpty {
+        if completed != key {
+          Spacer()
+        } else if pets.isEmpty && works.isEmpty {
           ContentUnavailableView(term.isEmpty ? "暂无已发布的爱宠" : "没有找到相关结果",
             systemImage: "magnifyingglass")
         } else {
@@ -955,10 +1050,23 @@ private struct PetSearch: View {
       }.background(PetPalette.canvas).navigationTitle("搜索").navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("关闭", action: close) } }
         .onAppear { focused = true }
+        .task(id: key) {
+          let search = Task.detached(priority: .userInitiated) { [groups] in
+            var pets: [PetChannel] = [], works: [PetChannel] = []
+            for c in groups {
+              if Task.isCancelled { break }
+              let named = term.isEmpty || c.displayName.localizedCaseInsensitiveContains(term) || c.species.localizedCaseInsensitiveContains(term)
+              if c.petId == nil && named { pets.append(c) }
+              if !term.isEmpty && (named || c.title?.localizedCaseInsensitiveContains(term) == true || c.intro?.localizedCaseInsensitiveContains(term) == true) { works.append(c) }
+            }
+            return (pets, works)
+          }
+          let result = await withTaskCancellationHandler { await search.value } onCancel: { search.cancel() }
+          guard !Task.isCancelled else { return }
+          (pets, works) = result
+          completed = key
+        }
     }
-  }
-  private func matches(_ fields: [String?], _ term: String) -> Bool {
-    term.isEmpty || fields.contains { $0?.localizedCaseInsensitiveContains(term) == true }
   }
   private func row(_ c: PetChannel, title: String, subtitle: String, kind: String) -> some View {
     Button { open(c) } label: {

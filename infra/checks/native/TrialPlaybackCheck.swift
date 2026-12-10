@@ -37,6 +37,16 @@ import Foundation
     precondition(p.ready && p.player.currentItem !== previous && p.source == following)
     p.display(following, play: false)
     precondition(p.player.rate == 0)
+    let sameItem = p.player.currentItem
+    p.setSpeed(1.5)
+    precondition(p.player.rate == 0 && p.player.defaultRate == 1.5)
+    p.display(following, play: true)
+    try await wait("chosen rate must apply on resume") { p.player.rate == 1.5 }
+    p.setSpeed(2)
+    precondition(p.player.rate == 2)
+    p.setSpeed(1.5)
+    precondition(p.player.rate == 1.5 && p.player.currentItem === sameItem)
+    p.setSpeed(1)
     p.release()
     precondition(p.source == nil && p.player.currentItem == nil && !p.ready && p.hint == .none)
     if CommandLine.arguments.count > 2, let remote = URL(string: CommandLine.arguments[2]) {

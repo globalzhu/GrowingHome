@@ -5,6 +5,9 @@
 
   /// One read-only run on the public timeline. Exported names do not depend on server input.
   @MainActor enum PetPlaybackProbe {
+    static var appStart = 0.0
+    static var appeared: Double?
+    static var openingFrame: Double?
     static let inspectItem = ProcessInfo.processInfo.arguments.contains("-inspectThemePlayback")
     private static let runID: UUID? = {
       let args = ProcessInfo.processInfo.arguments
@@ -144,6 +147,11 @@
             }
             if result.observedPlaybackSeconds == nil && result.playbackTimes.count != 2 { throw ProbeError.timedOut }
           } catch is CancellationError { return } catch { result.error = String(describing: error) }
+          if index == 0, appStart > 0, let motion = result.selectionToMovingFrameObserved {
+            let reading = ["homeAppeared": appeared, "openingLayerReady": openingFrame,
+                           "publishedFilmMoving": start + motion - appStart].compactMapValues { $0 }
+            try JSONEncoder().encode(reading).write(to: dir.appendingPathComponent("cold-start.json"), options: .atomic)
+          }
           results.append(result)
           try JSONEncoder().encode(results).write(
             to: dir.appendingPathComponent("samples.json"), options: .atomic)

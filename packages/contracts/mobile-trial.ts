@@ -106,7 +106,17 @@ export function trialRoutes(route: typeof import("./registry").route) {
         choices: z.array(z.object({ id: z.string(), name: z.string() })),
         cameras: z.array(z.object({ id: z.string(), name: z.string() })),
         online: z.boolean(),
+        reels: z.array(
+          z.object({ id: z.uuid(), at: z.number(), visible: z.boolean() }),
+        ),
       }),
+    ),
+    unitKeeperPublish: route(
+      "post",
+      "/admin/v1/unit-live/{id}/reel",
+      "staff",
+      z.strictObject({ reel: z.uuid(), visible: z.boolean() }),
+      z.object({ ok: z.boolean() }),
     ),
     unitLiveSave: route(
       "post",
