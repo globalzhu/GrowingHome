@@ -1,6 +1,9 @@
 import Foundation
+import os
 
 private final class FeedFixture: URLProtocol {
+    static let firstPublished = OSAllocatedUnfairLock(initialState: true)
+    static let guestReads = OSAllocatedUnfairLock(initialState: 0)
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
@@ -9,32 +12,103 @@ private final class FeedFixture: URLProtocol {
         precondition(url.host == "petgrowing.com" && url.scheme == "https")
         precondition(request.value(forHTTPHeaderField:"Cookie") == nil)
         let home = #"{"username":"test","today":"2026-12-08","groups":[{"id":"one","species":"猫","age":"成年","count":1,"hearts":1,"days":3,"following":true,"loved":true,"greeted":false,"clip":"a.mp4"},{"id":"two","species":"鱼","age":"成年","count":2,"hearts":0,"days":0,"following":false,"loved":false,"greeted":false,"clip":"../private.mp4"}]}"#
-        var payload = home
+        var payload = home, status = 200
         switch url.path {
         case "/app/v1/feed":
             precondition(request.value(forHTTPHeaderField:"Authorization") == nil)
-            payload = #"{"username":"","today":"2026-12-08","groups":[]}"#
+            Self.guestReads.withLock { $0 += 1 }
+            let id = Self.firstPublished.withLock { $0 } ? "one" : "three"
+            payload = #"{"username":"","today":"2026-12-08","groups":[{"id":"\#(id)","species":"猫","age":"成年","count":1,"hearts":0,"days":0,"following":false,"loved":false,"greeted":false}]}"#
         case "/app/v1/register","/app/v1/login":
             precondition(request.httpMethod == "POST")
             precondition(request.value(forHTTPHeaderField:"Origin") == PetService.origin)
             payload = "{\"token\":\"sample\",\"home\":" + home + "}"
         case "/app/v1/home", "/app/v1/interact", "/app/v1/logout":
-            precondition(request.value(forHTTPHeaderField:"Authorization") == "Bearer sample")
+            if request.value(forHTTPHeaderField:"Authorization") == "Bearer expired" {
+                status = 401
+                payload = #"{"code":"SIGN_IN"}"#
+            } else {
+                precondition(request.value(forHTTPHeaderField:"Authorization") == "Bearer sample")
+            }
         default: fatalError("Unexpected request")
         }
-        let response = HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!
+        let response = HTTPURLResponse(url:url,statusCode:status,httpVersion:nil,headerFields:nil)!
         client?.urlProtocol(self,didReceive:response,cacheStoragePolicy:.notAllowed)
         client?.urlProtocol(self,didLoad:Data(payload.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
 }
+private final class ScaleFeedFixture: URLProtocol {
+    static let records = 6_000
+    static let reads = OSAllocatedUnfairLock(initialState: [Int]())
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        let url = request.url!
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let member = url.path != "/app/v1/feed"
+        func row(_ n: Int) -> [String: Any] {
+            var value: [String: Any] = ["id":"work-\(n)", "species":"猫", "name":"小夏", "title":"成长日记-\(n)",
+                "age":"成年", "count":1, "hearts":0, "days":3, "following":false, "loved":false, "greeted":false]
+            if n != 0 { value["petId"] = "work-0" }
+            return value
+        }
+        func send(_ payload: [String: Any], status: Int = 200) {
+            let response = HTTPURLResponse(url:url,statusCode:status,httpVersion:nil,headerFields:nil)!
+            client?.urlProtocol(self,didReceive:response,cacheStoragePolicy:.notAllowed)
+            client?.urlProtocol(self,didLoad:try! JSONSerialization.data(withJSONObject: payload))
+            client?.urlProtocolDidFinishLoading(self)
+        }
+        if member { precondition(request.value(forHTTPHeaderField: "Authorization") == "Bearer sample") }
+        if url.path == "/app/v1/search" {
+            let term = query.first { $0.name == "q" }?.value
+            if term == "legacy" { send(["code":"NOT_FOUND"], status:404); return }
+            precondition(term == "中 &+")
+            if let after = query.first(where: { $0.name == "after" })?.value {
+                precondition(after == "pos+&=2")
+                send(["pets":[row(0)],"works":[row(1),row(2)],"nextCursor":NSNull()])
+            } else {
+                send(["pets":[row(0)],"works":[row(0),row(1)],"nextCursor":"pos+&=2"])
+            }
+            return
+        }
+        if url.path == "/app/v1/interact" || url.path == "/app/v1/read" {
+            precondition(request.value(forHTTPHeaderField: "X-GH-Catalog") == "window-v1")
+            var pet = row(0), work = row(1)
+            pet["following"] = true
+            work["following"] = true; work["saved"] = true
+            send(["username":"test","today":"fixture","catalogMode":"patch",
+                  "groups":url.path == "/app/v1/read" ? [] : [pet,work],
+                  "messages":[["id":"ack","body":"已读","seen":true,"time":100]]])
+            return
+        }
+        let offset: Int
+        if member && query.isEmpty {
+            precondition(url.path == "/app/v1/home" && request.value(forHTTPHeaderField: "X-GH-Catalog") == nil)
+            offset = 0
+        } else {
+            precondition(query.first(where: { $0.name == "limit" })?.value == "24")
+            let cursor = query.first(where: { $0.name == "after" })?.value
+            if let cursor {
+                precondition(cursor.hasPrefix("pos+&="))
+                offset = Int(cursor.dropFirst(6))!
+            } else { offset = 0 }
+            if !member { Self.reads.withLock { $0.append(offset) } }
+        }
+        let end = member && query.isEmpty ? Self.records : min(offset + 24, Self.records)
+        send(["username":member ? "test" : "", "today":"fixture",
+              "groups":(offset..<end).map(row), "nextCursor":end < Self.records ? "pos+&=\(end)" as Any : NSNull()])
+    }
+}
+
 @main struct PetFeedCheck {
     static func main() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [FeedFixture.self]
         let service = PetService(configuration:config)
         let preview = try await service.timeline(token:nil)
-        precondition(!preview.signedIn)
+        precondition(!preview.signedIn && preview.groups.map(\.id) == ["one"])
         for register in [true,false] {
             let (token,home) = try await service.signIn(register:register,username:"test",password:"fixture123")
             precondition(home.signedIn && home.groups.count == 2 && home.favorites.map(\.id) == ["one"])
@@ -44,6 +118,83 @@ private final class FeedFixture: URLProtocol {
             _ = try await service.interact("heart",group:"one",token:token)
             try await service.logout(token:token)
         }
+        var refresh = PetFeedRefresh()
+        precondition(!refresh.network(true) && !refresh.pending, "initial Wi-Fi must not duplicate launch loading")
+        precondition(!refresh.network(false))
+        FeedFixture.firstPublished.withLock { $0 = false }
+        precondition(refresh.network(true))
+        precondition(!refresh.network(true), "duplicate network updates must coalesce")
+        precondition(!refresh.begin(queuedOnly:true, ready:false) && refresh.pending, "busy UI must retain revalidation")
+        precondition(refresh.begin(queuedOnly:true, ready:true))
+        let afterReconnect = try await service.timeline(token:nil)
+        precondition(afterReconnect.groups.map(\.id) == ["three"] && !refresh.begin(queuedOnly:true,ready:true))
+        do {
+            _ = try await service.timeline(token:"expired")
+            preconditionFailure("Expired account returned member content")
+        } catch PetService.Issue.api("SIGN_IN") {
+            refresh.request()
+        }
+        precondition(refresh.begin(queuedOnly:true, ready:true))
+        let recoveredGuest = try await service.timeline(token:nil)
+        precondition(!recoveredGuest.signedIn && recoveredGuest.groups.map(\.id) == ["three"])
+        precondition(FeedFixture.guestReads.withLock { $0 } == 3, "open, single reconnect, single account recovery")
+        print("PASS: revalidated withdrawn media after reconnect, coalesced busy/duplicate updates and recovered the published guest feed after member expiry")
         print("PASS: preview, registration, login, multiple channels, safe clip paths, interaction and logout")
+        let scaleConfig = URLSessionConfiguration.ephemeral
+        scaleConfig.protocolClasses = [ScaleFeedFixture.self]
+        let scale = PetService(configuration: scaleConfig)
+        var page = try await scale.timeline(token: nil)
+        precondition(page.groups.count == 24 && ScaleFeedFixture.reads.withLock { $0 } == [0])
+        let cursor = page.nextCursor!
+        let more = try await scale.cataloguePage(token: nil, after: cursor)
+        page.appendPage(more, after: cursor)
+        page.appendPage(more, after: cursor)
+        precondition(page.groups.count == 48 && Set(page.groups.map(\.id)).count == 48)
+        let resumed = try await scale.timeline(token: nil, retaining: "work-42", loadedCount: 48)
+        precondition(resumed.groups.count == 48 && resumed.groups[42].id == "work-42")
+        let before = PetFeedCards(resumed.groups)
+        let after = PetFeedCards(resumed.groups.filter { $0.id != "work-42" })
+        precondition(after.retainedSelection("work-42", from: before) == "work-43")
+        precondition(ScaleFeedFixture.reads.withLock { $0 } == [0,24,0,24])
+        let atTop = try await scale.timeline(token: nil, retaining: "work-4", loadedCount: 48)
+        precondition(atTop.groups.count == 24 && ScaleFeedFixture.reads.withLock { $0.last } == 0)
+        var member = try await scale.timeline(token:"sample")
+        do {
+            precondition(member.groups.count == 24 && member.nextCursor != nil)
+            let afterLogin = try await scale.restoring(member, token:"sample", selected:"work-24", loadedCount:48)
+            precondition(afterLogin.groups.count == 48 && afterLogin.groups[24].id == "work-24")
+            let beforeCrossAccount = member.groups.count
+            member.appendPage(more, after: member.nextCursor!)
+            precondition(member.groups.count == beforeCrossAccount, "Guest response was applied to a member")
+            let patch = try await scale.interact("save", group: "work-1", token: "sample")
+            member = member.applying(patch)
+            precondition(member.groups.count == 24 && member.groups[1].saved == true && member.groups[12].following)
+            precondition(member.groups[12].saved != true && member.nextCursor != nil)
+            let read = try await scale.read("ack", token: "sample")
+            let metadata = member.applying(read)
+            precondition(metadata.messages?.first?.seen == true && metadata.groups.count == 24 && metadata.nextCursor == member.nextCursor)
+        }
+        print("PASS: member first page 24, sign-in restores the 25th guest card, follow propagates to siblings, save stays per work, read keeps catalogue and cursor")
+        var search = try await scale.search("中 &+", token:"sample")
+        let continuation = search.nextCursor!
+        let searchNext = try await scale.search("中 &+", after:continuation, token:"sample")
+        search.append(searchNext, after:continuation)
+        search.append(searchNext, after:continuation)
+        precondition(search.pets.map(\.id) == ["work-0"] && search.works.map(\.id) == ["work-0","work-1","work-2"] && search.nextCursor == nil)
+        do {
+            _ = try await scale.search("legacy", token:"sample")
+            preconditionFailure("Legacy search should fall back to the complete catalogue")
+        } catch PetService.Issue.api("SEARCH_UNAVAILABLE") {}
+        print("PASS: authenticated search round-trips UTF-8, plus and ampersand, independently deduplicates pets and works, and falls back on old servers")
+        let complete = try await scale.timeline(token: "sample", complete: true)
+        precondition(complete.groups.count == ScaleFeedFixture.records)
+        let indexedAt = ContinuousClock.now
+        let index = PetFeedCards(complete.groups)
+        for n in 0..<ScaleFeedFixture.records { precondition(index.card("work-\(n)")?.id == "work-\(n)") }
+        let indexing = indexedAt.duration(to: .now)
+        let searchAt = ContinuousClock.now
+        let match = PetCatalogueSearch.match(complete.groups, term: "成长日记-5999")
+        precondition(match.pets.isEmpty && match.works.map(\.id) == ["work-5999"])
+        print("PASS: 6,000 works, guest first page 24, deep resume 48, duplicate/stale append ignored, full member search; directory build + 6,000 lookups \(indexing), final-title search \(searchAt.duration(to: .now))")
     }
 }

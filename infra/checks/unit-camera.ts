@@ -1,7 +1,7 @@
 // End-to-end with an isolated database, real PC form, edge process and H.264 HLS.
 import assert from "node:assert/strict";
 import { createServer, request } from "node:http";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { tmpdir } from "node:os";
@@ -151,13 +151,19 @@ await new Promise<void>((r) => bridge.listen(0, "127.0.0.1", r));
 const port = (bridge.address() as { port: number }).port,
   base = "http://127.0.0.1:" + port;
 let checkedModel = false;
+let keeperAvailable = true;
+let probeStatus = 200,
+  probeOK = true,
+  analysisAvailable = true;
+const probes: string[] = [],
+  analyses: string[] = [];
 const model = createServer(async (req, res) => {
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
   const body = JSON.parse(Buffer.concat(chunks).toString()),
     content = body.messages[1]?.content;
-  if (body.model === "qwen4-flash") return void res.writeHead(404).end();
   if (body.messages[0].content.includes("小比兜")) {
+    if (!keeperAvailable) return void res.writeHead(503).end();
     assert.ok(JSON.stringify(body.messages).includes("24.25"));
     return void res.writeHead(200, { "content-type": "application/json" }).end(
       JSON.stringify({
@@ -174,12 +180,19 @@ const model = createServer(async (req, res) => {
       }),
     );
   }
-  if (!content)
+  if (!content) {
+    probes.push(body.model);
+    if (probeStatus !== 200) return void res.writeHead(probeStatus).end();
     return void res
       .writeHead(200, { "content-type": "application/json" })
       .end(
-        JSON.stringify({ choices: [{ message: { content: '{"ok":true}' } }] }),
+        JSON.stringify({
+          choices: [{ message: { content: JSON.stringify({ ok: probeOK }) } }],
+        }),
       );
+  }
+  analyses.push(body.model);
+  if (!analysisAvailable) return void res.writeHead(503).end();
   checkedModel =
     req.url === "/compatible-mode/v1/chat/completions" &&
     req.headers.authorization === "Bearer fixture-key" &&
@@ -220,8 +233,9 @@ const exec = promisify(execFile),
   ffmpeg = process.env.FFMPEG ?? "ffmpeg";
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 try {
-  const page = await browser.newPage();
-  await page.route("**/*", async (route) => {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await context.route("**/*", async (route) => {
     const u = new URL(route.request().url());
     if (u.origin !== origin) return route.abort();
     const r = await route.fetch({
@@ -280,12 +294,29 @@ try {
       ],
       { stdio: "inherit" },
     );
+  delete process.env.DASHSCOPE_API_KEY;
   await page.getByText("智能养殖", { exact: true }).click();
-  await page
-    .getByLabel("当前饲养计划及最近一次投喂")
-    .fill("早间已人工投喂，请复核。");
-  await page.getByRole("button", { name: "分析本单元" }).click();
+  const selector = page.getByLabel("所有饲养单元的分析模型");
+  const plan = page.getByLabel("当前饲养计划及最近一次投喂");
+  const runAnalysis = page.getByRole("button", { name: "分析本单元" });
+  const verify = page.getByRole("button", { name: "验证并使用" });
+  await page.getByText("阿里云百炼 · qwen3-vl-plus · 待配置 API Key").waitFor();
+  await selector.selectOption("qwen4-flash");
+  await plan.fill("早间已人工投喂，请复核。");
+  assert.equal(await verify.isDisabled(), true);
+  assert.equal(await runAnalysis.isDisabled(), true);
+  process.env.DASHSCOPE_API_KEY = "fixture-key";
+  await page.getByRole("button", { name: "刷新分析记录" }).click();
+  await page.getByText("阿里云百炼 · qwen3-vl-plus · 已配置").waitFor();
+  await plan.fill("");
+  assert.equal(await runAnalysis.isDisabled(), true);
+  await plan.fill("   ");
+  assert.equal(await runAnalysis.isDisabled(), true);
+  await plan.fill("早间已人工投喂，请复核。");
+  await runAnalysis.click();
   await page.getByText(/暂无本单元的近期实测数据/).waitFor();
+  assert.deepEqual(analyses, []);
+  assert.deepEqual(probes, []);
   await db.tx(async (sql) => {
     await sql(
       "insert into pets(id,habitat,name,species,zone,policy) values('unit-probe','unit-probe','夹具','剃刀龟','water','{}')",
@@ -332,13 +363,46 @@ try {
   console.log(
     "PASS PC publish → local edge → authenticated HLS → decoded frames; shared unit and guest isolation",
   );
-  const selector = page.getByLabel("所有饲养单元的分析模型");
-  await selector.selectOption("qwen4-flash");
-  await page.getByRole("button", { name: "验证并使用" }).click();
-  await page.getByText(/百炼当前未提供这个模型/).waitFor();
-  await selector.selectOption("qwen3.7-flash");
-  await page.getByRole("button", { name: "验证并使用" }).click();
-  await page.getByText("模型已验证并保存。").waitFor();
+  for (const [status, notice] of [
+    [404, "百炼当前未提供这个模型"],
+    [403, "当前百炼密钥没有这个模型的调用权限"],
+    [503, "模型服务未返回有效分析"],
+  ] as const) {
+    probeStatus = status;
+    await verify.click();
+    await page.getByText(new RegExp(notice)).waitFor();
+    await page.getByText("阿里云百炼 · qwen3-vl-plus · 已配置").waitFor();
+  }
+  probeStatus = 200;
+  probeOK = false;
+  const invalid = page.waitForResponse(
+    (r) => r.url().endsWith("/model") && r.status() === 502,
+  );
+  await verify.click();
+  await invalid;
+  await page.getByText(/模型服务未返回有效分析/).waitFor();
+  assert.equal(await selector.inputValue(), "qwen4-flash");
+  const modelPeer = await context.newPage();
+  await modelPeer.goto(origin + "/staff/#equipment/kits");
+  await modelPeer.getByText("智能养殖", { exact: true }).click();
+  await modelPeer
+    .getByLabel("所有饲养单元的分析模型")
+    .selectOption("qwen3.7-flash");
+  probeOK = true;
+  await verify.click();
+  await page.getByText("阿里云百炼 · qwen4-flash · 已配置").waitFor();
+  assert.equal(await verify.isDisabled(), true);
+  const peerVerify = modelPeer.getByRole("button", { name: "验证并使用" });
+  await peerVerify.click();
+  await modelPeer.getByText(/其他管理员已更新模型/).waitFor();
+  await modelPeer.getByText("阿里云百炼 · qwen4-flash · 已配置").waitFor();
+  assert.deepEqual(probes, Array(5).fill("qwen4-flash"));
+  await peerVerify.click();
+  await modelPeer.getByText("阿里云百炼 · qwen3.7-flash · 已配置").waitFor();
+  assert.equal(probes.at(-1), "qwen3.7-flash");
+  await modelPeer.close();
+  await page.getByRole("button", { name: "刷新分析记录" }).click();
+  await page.getByText("阿里云百炼 · qwen3.7-flash · 已配置").waitFor();
   await page.getByText("智能养殖", { exact: true }).click();
   await page.getByText("智能养殖", { exact: true }).click();
   await page.waitForFunction(
@@ -360,6 +424,13 @@ try {
   );
   await page.getByRole("button", { name: "纳入本单元照护计划" }).click();
   await page.getByText(/· 已纳入计划/).waitFor();
+  assert.deepEqual(analyses, ["qwen3.7-flash"]);
+  await runAnalysis.click();
+  await page.getByText(/分析已提交，请稍后刷新/).waitFor();
+  assert.deepEqual(analyses, ["qwen3.7-flash"]);
+  console.log(
+    "PASS model selection: no key, empty/blank plan, no evidence, unverified selection, 404/403/503 and invalid probe, saved switch, concurrent edit, persisted model and duplicate-run guard",
+  );
   console.log(
     "PASS unit telemetry and real camera frame → Bailian-compatible HTTP fixture → administrator accepts care plan",
   );
@@ -440,10 +511,36 @@ try {
     ["-v", "error", "-i", recorded, "-t", "4", "-f", "null", "-"],
     { timeout: 20000 },
   );
+  const siblingPage = page.getByLabel("同缸伙伴");
+  await siblingPage.uncheck();
+  const refreshed = page.waitForResponse(
+    (r) => r.request().method() === "GET" && r.url().includes("/unit-live/"),
+  );
   await page.getByRole("button", { name: "刷新状态" }).click();
+  await refreshed;
+  await page.getByRole("button", { name: "隐藏日记" }).waitFor();
+  assert.equal(
+    await siblingPage.isChecked(),
+    false,
+    "refresh must preserve an unsaved pet selection",
+  );
   await page.getByRole("button", { name: "隐藏日记" }).click();
   await page.getByRole("button", { name: "展示日记" }).waitFor();
+  assert.equal(
+    await siblingPage.isChecked(),
+    false,
+    "diary changes must preserve other form edits",
+  );
+  assert.equal(
+    (await status("sibling")).state,
+    "live",
+    "draft publication has not been saved",
+  );
   assert.equal((await fetch(recorded)).status, 403);
+  assert.equal(
+    (await fetch(recorded.replace("index.m3u8", "0.ts"))).status,
+    403,
+  );
   assert.equal((await (await keeper("razor")).json()).reels.length, 0);
   await page.getByRole("button", { name: "展示日记" }).click();
   await page.getByRole("button", { name: "隐藏日记" }).waitFor();
@@ -453,6 +550,37 @@ try {
     assert.match((await reply.json()).answer, /24.25/);
   }
   assert.equal((await (await keeper("razor")).json()).dialogue.length, 1);
+  keeperAvailable = false;
+  assert.equal(
+    (
+      await observe({
+        pet: "razor",
+        request: uuid(),
+        kind: "meal",
+        value: "观察到拒食",
+      })
+    ).status,
+    200,
+  );
+  const fallback = await postQuestion({
+    ...q,
+    request: uuid(),
+    question: "上次称重多少克？",
+  });
+  assert.equal(fallback.status, 200);
+  const summary = await fallback.json();
+  assert.equal(summary.model, "记录摘要");
+  assert.match(summary.answer, /217\.5\s*克/);
+  assert.match(summary.answer, /称重|体重/);
+  assert.doesNotMatch(summary.answer, /同单元记录/);
+  const mealSummary = await postQuestion({
+    ...q,
+    request: uuid(),
+    question: "最近进食了吗？",
+  });
+  assert.equal(mealSummary.status, 200);
+  assert.match((await mealSummary.json()).answer, /观察到拒食/);
+  keeperAvailable = true;
   console.log(
     "PASS scoped keeper memories, shared daily film decoded, owner-only evidence reply and idempotent history",
   );
@@ -489,8 +617,44 @@ try {
   assert.equal((await fetch(url)).status, 503);
   edge = start();
   await onAir();
+  const [accepted] = await db.tx((sql) =>
+    sql(
+      "select created_ms::float8 at from gh_unit_care_reviews where kit_id=$1 and state='accepted'",
+      [unit],
+    ),
+  );
+  await pause(Math.max(0, accepted.at + 30050 - Date.now()));
+  analysisAvailable = false;
+  await runAnalysis.click();
+  await page.getByText(/模型服务未返回有效分析/).waitFor();
+  await page.getByText(/· 分析失败/).waitFor();
+  await page.getByText(/· 已纳入计划/).waitFor();
+  assert.deepEqual(analyses, ["qwen3.7-flash", "qwen3.7-flash"]);
+  assert.equal(
+    await page.getByRole("button", { name: "纳入本单元照护计划" }).count(),
+    0,
+  );
+  console.log(
+    "PASS upstream inference outage recorded as failed, existing accepted care plan preserved",
+  );
   await page.getByRole("button", { name: "刷新状态" }).click();
   await page.getByText("当前状态 · 有实时画面").waitFor();
+  const playlist = await (await fetch(url)).text();
+  const lastSequence = [...playlist.matchAll(/^(\d+)\.ts$/gm)].at(-1)?.[1];
+  assert.ok(lastSequence);
+  const snapshot = await readFile(
+    resolve("apps/ios/GrowingHome/OpeningAquarium.jpg"),
+  );
+  const sendSnapshot = () =>
+    fetch(endpoint + "/" + lastSequence + "?duration=2", {
+      method: "PUT",
+      headers: {
+        authorization: "Bearer " + creds.key,
+        "content-type": "image/jpeg",
+      },
+      body: new Uint8Array(snapshot),
+    });
+  assert.equal((await sendSnapshot()).status, 204);
   await db.tx((sql) =>
     sql(
       "update gh_unit_kits set data=jsonb_set(data,'{parts}','[]') where id=$1",
@@ -500,12 +664,30 @@ try {
   assert.equal((await status("razor")).state, "closed");
   assert.equal((await fetch(url)).status, 403);
   assert.equal((await fetch(recorded)).status, 403);
-  await page.getByLabel("启用单元摄像头采集").uncheck();
-  await page.getByRole("button", { name: "保存直播设置" }).click();
-  await page.getByText("直播已关闭。").waitFor();
+  assert.equal((await sendSnapshot()).status, 403);
+  const otherWindow = await context.newPage();
+  await otherWindow.goto(origin + "/staff/#equipment/kits");
+  await otherWindow.getByText("单元摄像头直播", { exact: true }).click();
+  await otherWindow.getByLabel("启用单元摄像头采集").uncheck();
+  await otherWindow.getByRole("button", { name: "保存直播设置" }).click();
+  await otherWindow.getByText("直播已关闭。").waitFor();
+  await page.getByRole("button", { name: "刷新状态" }).click();
+  await page.getByText("直播设置已在其他窗口更新。").waitFor();
+  assert.equal(
+    await page.getByLabel("采集机配置", { exact: false }).count(),
+    0,
+  );
+  assert.equal(
+    await page.getByRole("button", { name: "保存直播设置" }).isEnabled(),
+    false,
+  );
+  assert.equal(await siblingPage.isChecked(), false);
+  await page.getByRole("button", { name: "放弃未保存修改" }).click();
+  assert.equal(await siblingPage.isChecked(), true);
+  assert.equal(await page.getByLabel("启用单元摄像头采集").isChecked(), false);
   assert.equal((await call(room.path)).status, 403);
   console.log(
-    "PASS disconnect, reconnect, asset removal, PC stop and revoked viewer ticket",
+    "PASS disconnect/reconnect, camera removal revokes HLS and queued snapshots, PC stop and multi-window draft recovery",
   );
 } finally {
   edge?.kill();

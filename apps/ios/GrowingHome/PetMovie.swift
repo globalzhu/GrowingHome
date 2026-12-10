@@ -288,6 +288,12 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
     #endif
   }
 
+  // A notification or system overlay briefly interrupts the feed without leaving it.
+  func suspend() {
+    wantsPlayback = false
+    player.pause()
+  }
+
   func release(keepCurrent: Bool = false, refreshingSurfaces: Bool = true) {
     guard let source else { return }
     deferredPreload = nil

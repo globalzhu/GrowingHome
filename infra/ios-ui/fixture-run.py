@@ -21,6 +21,16 @@ targets = ([t for c in p["TestConfigurations"] for t in c["TestTargets"]]
 if len(targets) != 1:
     raise SystemExit("Expected one UI test bundle")
 targets[0].setdefault("EnvironmentVariables", {}).update(GH_TRIAL_FIXTURE=value, GH_TRIAL_INVITE=invite)
+if phone_invite := data.get("phoneInvite"):
+    if not isinstance(phone_invite, str) or not 1 <= len(phone_invite) <= 32 or phone_invite == invite:
+        raise SystemExit("Invalid separate phone invitation")
+    targets[0]["EnvironmentVariables"]["GH_TRIAL_PHONE_INVITE"] = phone_invite
+if scale := data.get("scale"):
+    for field in ("last", "next"):
+        ident = scale[field]
+        if not isinstance(ident, str) or not 1 <= len(ident) <= 80:
+            raise SystemExit("Invalid scale fixture boundary")
+        targets[0]["EnvironmentVariables"]["GH_TRIAL_SCALE_" + field.upper()] = ident
 if port := os.environ.get("GH_TRIAL_LOCAL_PORT"):
     if not port.isdecimal() or not 1024 <= int(port) <= 65535:
         raise SystemExit("Invalid local fixture port")

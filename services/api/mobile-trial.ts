@@ -1,9 +1,12 @@
 import { unitLiveAdmin } from "./unit-live";
+import { requireCatalogSection } from "./staff-catalog-page";
+import { trialCatalog } from "./trial-catalog";
 import { activeProfiles, peopleHome } from "./trial-people";
 import { uploadTrialMedia, requireTrialAssets } from "./trial-media";
 import { randomBytes } from "node:crypto";
 import type { Op } from "../../packages/contracts/registry";
 import type { TrialContent } from "../../packages/contracts/mobile-trial";
+import type { TrialFeedSelection } from "./trial-feed-page";
 import { deny, sha, uuid, type Context } from "./base";
 import type { SQL } from "./db";
 
@@ -66,6 +69,8 @@ export async function trialDesk(op: Op, c: Context, media: string) {
   }
   if (op === "trialMedia")
     return uploadTrialMedia(media, c.body.format, c.body.data);
+  if (op === "trialDesk") requireCatalogSection(c);
+  if (op === "trialDesk" && c.query.section !== undefined) return trialCatalog(c);
   if (op === "trialDesk")
     return {
       videos: await c.sql(
@@ -134,33 +139,23 @@ function capability(species: string, binding: TrialContent["binding"]) {
     return "light";
   return null;
 }
-export async function trialHome(
-  sql: SQL,
-  uid: string,
-  username: string,
-  today: string,
-) {
+export async function trialCards(sql: SQL, uid: string, page?: TrialFeedSelection) {
   const pets = await sql(
     `select p.id,p.species,p.content,p.adoptable,a.id as owner,a.nickname,
     (select count(*)::int from gh_trial_marks where pet_id=p.id and kind='heart') hearts,
     (select count(*)::int from gh_trial_marks where pet_id=p.id and kind='save') saves,
     array(select kind from gh_trial_marks where pet_id=p.id and user_id=$1) marks
-    from gh_trial_pets p left join (${activeProfiles}) a on a.id=p.adopter where published order by sort_order`,
-    [uid],
+    from gh_trial_pets p left join (${activeProfiles}) a on a.id=p.adopter where published
+    ${page ? "and p.id=any($2::text[])" : ""} order by sort_order,p.id`,
+    page ? [uid, [...new Set(page.rows.map((row) => row.pet))]] : [uid],
   );
-  const messages = uid
-    ? await sql(
-        `select id,body,created_ms::float8 as time,seen from gh_trial_messages
-    where user_id=$1 order by created_ms desc,id limit 80`,
-        [uid],
-      )
-    : [];
   const videos = await sql(
     `select v.*, (select count(*)::int from gh_trial_video_marks where video_id=v.id and kind='heart') hearts,
       (select count(*)::int from gh_trial_video_marks where video_id=v.id and kind='save') saves,
       array(select kind from gh_trial_video_marks where video_id=v.id and user_id=$1) marks
-      from gh_trial_videos v join gh_trial_pets p on p.id=v.pet_id where v.published and p.published order by v.created_ms,v.id`,
-    [uid],
+      from gh_trial_videos v join gh_trial_pets p on p.id=v.pet_id where v.published and p.published
+      ${page ? "and v.id=any($2::text[])" : ""} order by v.created_ms,v.id`,
+    page ? [uid, page.rows.filter((row) => row.section === 1).map((row) => row.id)] : [uid],
   );
   const groups = pets.map(
     ({
@@ -209,12 +204,31 @@ export async function trialHome(
     loved: v.marks.includes("heart"),
     saved: v.marks.includes("save"),
   }));
+  const primaryIds = page && new Set(page.rows.filter((row) => row.section === 0).map((row) => row.id));
+  return [...(primaryIds ? groups.filter((g) => primaryIds.has(g.id)) : groups), ...works];
+}
+export async function trialHome(
+  sql: SQL,
+  uid: string,
+  username: string,
+  today: string,
+  page?: TrialFeedSelection,
+) {
+  const groups = await trialCards(sql, uid, page);
+  const messages = uid
+    ? await sql(
+        `select id,body,created_ms::float8 as time,seen from gh_trial_messages
+    where user_id=$1 order by created_ms desc,id limit 80`,
+        [uid],
+      )
+    : [];
   return {
     username,
     today,
     ...(await peopleHome(sql, uid)),
     messages,
-    groups: [...groups, ...works],
+    groups,
+    ...(page && { nextCursor: page.nextCursor, catalogMode: page.catalogMode }),
   };
 }
 export async function trialAction(

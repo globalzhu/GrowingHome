@@ -367,10 +367,11 @@ test("standalone alerts survive shift changes; only the live claimant can close,
     (await list(other)).find((row) => row.id === next.id)?.state,
     "open",
   );
-  setTime(start + 58 * 60_000);
+  const sessionExpiry = start + 7 * DAY;
+  setTime(sessionExpiry - 2 * 60_000);
   const short = await call(other, "claimIncident", next.id, {});
-  assert.equal(short.claim_until_ms, start + 60 * 60_000);
-  setTime(start + DAY);
+  assert.equal(short.claim_until_ms, sessionExpiry);
+  setTime(sessionExpiry);
   await call(other, "inspectionDesk", "", undefined, 401);
   const incoming = await login("vet");
   const cases = await list(incoming);

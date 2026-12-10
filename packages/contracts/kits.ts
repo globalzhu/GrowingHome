@@ -90,7 +90,26 @@ export function kitRoutes(route: typeof import("./registry").route) {
       "/admin/v1/kits",
       "staff",
       z.strictObject({}),
-      z.object({ items: z.array(kit) }),
+      z.object({
+        items: z.array(kit),
+        next_cursor: z.string().nullable().optional(),
+        details: z
+          .record(
+            z.string(),
+            z.object({ container: z.string(), pending: z.int() }),
+          )
+          .optional(),
+        inventory: z
+          .object({
+            stored: z.int(),
+            unchecked: z.int(),
+            in_transit: z.int(),
+            items: z.array(z.object({ id: z.string(), model: z.string() })),
+          })
+          .optional(),
+        selected: kit.nullable().optional(),
+        totals: z.object({ units: z.int(), housed: z.int() }).optional(),
+      }),
     ),
     kitChange: route(
       "post",

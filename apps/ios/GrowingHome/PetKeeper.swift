@@ -1,49 +1,6 @@
 import AVKit
 import SwiftUI
 
-struct KeeperHome: Decodable {
-  struct Reel: Decodable, Identifiable {
-    let id, path: String
-    let at, seconds: Double
-  }
-  struct Entry: Decodable, Identifiable {
-    let id: String
-    enum Value: Decodable {
-      case number(Double), text(String)
-      init(from decoder: Decoder) throws {
-        let value = try decoder.singleValueContainer()
-        if let number = try? value.decode(Double.self) { self = .number(number) }
-        else { self = .text(try value.decode(String.self)) }
-      }
-      var display: String {
-        switch self { case .number(let n): n.formatted(); case .text(let s): s }
-      }
-    }
-    var heading: String {
-      switch kind {
-      case "individual": return "个体观察"
-      case "review": return "饲养员已复核"
-      case "reel": return "已制成同缸影像"
-      default: return "同缸传感器实测"
-      }
-    }
-    let kind, source: String
-    let at: Double
-    let detail: [String: Value]
-  }
-  struct Turn: Identifiable, Decodable {
-    let id, question, answer, model: String
-    let at: Double
-  }
-  let name: String
-  let owner: Bool
-  let count: Int
-  let since: Double?
-  let memory: [Entry]
-  let dialogue: [Turn]
-  let reels: [Reel]
-}
-
 struct PetKeeper: View {
   let pet, token: String
   @Environment(\.dismiss) private var dismiss
@@ -51,6 +8,7 @@ struct PetKeeper: View {
   @State private var entries: [KeeperHome.Entry] = []
   @State private var olderAvailable = false
   @State private var draft = ""
+  @FocusState private var editingQuestion: Bool
   @State private var questionID = UUID()
   @State private var observationID = UUID()
   @State private var observing = false
@@ -76,7 +34,7 @@ struct PetKeeper: View {
       List {
         if let home {
           Section {
-            Label("我在照看" + home.name, systemImage: "sun.max.fill").font(.headline)
+            HStack(spacing: 12) { PetSymbol(name: "sun.max.fill"); Text("我在照看" + home.name).font(.title3.bold()) }
             if home.owner, let since = home.since {
               Text(verbatim: "从\(date(since))起，已留下 \(home.count) 条照护记录。")
             }
@@ -89,7 +47,9 @@ struct PetKeeper: View {
           }
         } else if notice.isEmpty { ProgressView("正在读取照护记录") }
         if !notice.isEmpty { Section { Text(notice); Button("重新读取") { Task { await read() } } } }
-      }.navigationTitle("小比兜").toolbar { Button("关闭") { dismiss() } }
+      }.listStyle(.insetGrouped).scrollContentBackground(.hidden).background(PetPalette.canvas)
+        .foregroundStyle(PetPalette.text).tint(PetPalette.accent).scrollDismissesKeyboard(.interactively)
+        .navigationTitle("小比兜").toolbar { Button("关闭") { dismiss() } }
         .onChange(of: draft) { questionID = UUID() }
         .onChange(of: kind + meal + grams) { observationID = UUID() }
         .task { await read() }.refreshable { await read() }.onDisappear { reelPlayer?.pause(); reelPlayer = nil }
@@ -97,7 +57,7 @@ struct PetKeeper: View {
   }
   private func films(_ home: KeeperHome) -> some View {
     Section("同缸影像日记") {
-      if home.reels.isEmpty { Text("收到连续的摄像头画面后，这里会出现第一段日记。").foregroundStyle(.secondary) }
+      if home.reels.isEmpty { Text("收到连续的摄像头画面后，这里会出现第一段日记。").foregroundStyle(PetPalette.secondary) }
       ForEach(home.reels) { film in
         Button {
           guard let url = URL(string: PetService.apiBase + "/app/v1/" + film.path) else { return }
@@ -116,15 +76,19 @@ struct PetKeeper: View {
   }
   private func chat(_ home: KeeperHome) -> some View {
     Section("问问小比兜") {
-      TextField("想了解它最近的什么情况？", text: $draft, axis: .vertical)
+      TextField("想了解它最近的什么情况？", text: $draft, prompt: Text("想了解它最近的什么情况？").foregroundColor(PetPalette.secondary), axis: .vertical)
+        .focused($editingQuestion)
         .accessibilityIdentifier("keeper.question")
-      Button(busy ? "正在查记录…" : "发送问题") { Task { await ask() } }
+      Button(busy ? "正在查记录…" : "发送问题") {
+        editingQuestion = false
+        Task { await ask() }
+      }
         .disabled(busy || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.count > 400)
       ForEach(home.dialogue) { turn in
         VStack(alignment: .leading, spacing: 6) {
           Text(turn.question).font(.headline)
           Text(turn.answer)
-          Text(date(turn.at) + " · " + turn.model).font(.caption).foregroundStyle(.secondary)
+          Text(date(turn.at) + " · " + turn.model).font(.caption).foregroundStyle(PetPalette.secondary)
         }
       }
     }
@@ -137,7 +101,7 @@ struct PetKeeper: View {
   }
   private var observationForm: some View {
     Section("个体观察") {
-      DisclosureGroup("记一次观察", isExpanded: $observing) {
+      DisclosureGroup(isExpanded: $observing) {
         Picker("记录项目", selection: $kind) { Text("进食").tag("meal"); Text("体重").tag("mass") }
         if kind == "meal" {
           Picker("实际看到的情况", selection: $meal) {
@@ -146,23 +110,24 @@ struct PetKeeper: View {
             Text("未看清是否进食").tag("未看清是否进食")
           }
         } else {
-          TextField("体重（克）",text:$grams).keyboardType(.decimalPad)
+          TextField("体重（克）",text:$grams, prompt: Text("体重（克）").foregroundColor(PetPalette.secondary)).keyboardType(.decimalPad)
         }
         Button("保存观察") { Task { await observe() } }
           .disabled(!canRecord)
-      }
+      } label: { Text("记一次观察") }
+      .accessibilityIdentifier("keeper.observation.form")
     }
   }
   private var journal: some View {
     Section("照护记录") {
-      if entries.isEmpty { Text("正在等第一条现场记录。").foregroundStyle(.secondary) }
+      if entries.isEmpty { Text("正在等第一条现场记录。").foregroundStyle(PetPalette.secondary) }
       ForEach(entries) { entry in
         VStack(alignment: .leading, spacing: 4) {
           Text(entry.heading).font(.headline)
           ForEach(entry.detail.keys.sorted(), id: \.self) { k in
             Text((Self.labels[k] ?? k) + "　" + (entry.detail[k]?.display ?? ""))
           }
-          Text(date(entry.at) + " · " + entry.source).font(.caption).foregroundStyle(.secondary)
+          Text(date(entry.at) + " · " + entry.source).font(.caption).foregroundStyle(PetPalette.secondary)
         }
       }
       if olderAvailable { Button("查看更早记录") { Task { await older() } }.disabled(busy) }

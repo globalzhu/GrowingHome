@@ -25571,6 +25571,314 @@
                           "blocks"
                         ]
                       }
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "details": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {
+                        "type": "object",
+                        "properties": {
+                          "container": {
+                            "type": "string"
+                          },
+                          "pending": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
+                          }
+                        },
+                        "required": [
+                          "container",
+                          "pending"
+                        ]
+                      }
+                    },
+                    "inventory": {
+                      "type": "object",
+                      "properties": {
+                        "stored": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "unchecked": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "in_transit": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "model": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "model"
+                            ]
+                          }
+                        }
+                      },
+                      "required": [
+                        "stored",
+                        "unchecked",
+                        "in_transit",
+                        "items"
+                      ]
+                    },
+                    "selected": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                            },
+                            "revision": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "unit": {
+                              "type": "object",
+                              "properties": {
+                                "name": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 100,
+                                  "pattern": "^[^\\u0000-\\u001f]+$"
+                                },
+                                "species": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 100,
+                                  "pattern": "^[^\\u0000-\\u001f]+$"
+                                },
+                                "age": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 100,
+                                  "pattern": "^[^\\u0000-\\u001f]+$"
+                                },
+                                "count": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 500
+                                },
+                                "container": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 100,
+                                  "pattern": "^[^\\u0000-\\u001f]+$"
+                                },
+                                "length": {
+                                  "type": "number",
+                                  "exclusiveMinimum": 0,
+                                  "maximum": 100000
+                                },
+                                "width": {
+                                  "type": "number",
+                                  "exclusiveMinimum": 0,
+                                  "maximum": 100000
+                                },
+                                "height": {
+                                  "type": "number",
+                                  "exclusiveMinimum": 0,
+                                  "maximum": 100000
+                                },
+                                "purpose": {
+                                  "type": "string",
+                                  "enum": [
+                                    "bench",
+                                    "living",
+                                    "occupied"
+                                  ]
+                                },
+                                "habitat": {
+                                  "type": "string",
+                                  "enum": [
+                                    "auto",
+                                    "water",
+                                    "aquatic",
+                                    "dry",
+                                    "fish",
+                                    "other"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "name",
+                                "species",
+                                "age",
+                                "count",
+                                "container",
+                                "length",
+                                "width",
+                                "height",
+                                "purpose",
+                                "habitat"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "parts": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "asset": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 100,
+                                    "pattern": "^[^\\u0000-\\u001f]+$"
+                                  },
+                                  "role": {
+                                    "type": "string",
+                                    "enum": [
+                                      "use",
+                                      "spare",
+                                      "tool"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "asset",
+                                  "role"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "needs": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "plan": {
+                                    "type": "string",
+                                    "pattern": "^GH-\\d{3}$"
+                                  },
+                                  "qty": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 500
+                                  },
+                                  "why": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 100,
+                                    "pattern": "^[^\\u0000-\\u001f]+$"
+                                  }
+                                },
+                                "required": [
+                                  "plan",
+                                  "qty",
+                                  "why"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "pending": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                              }
+                            },
+                            "issued": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                              }
+                            },
+                            "advice": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "profile": {
+                              "type": "string"
+                            },
+                            "phase": {
+                              "type": "string",
+                              "enum": [
+                                "draft",
+                                "issued",
+                                "active",
+                                "paused"
+                              ]
+                            },
+                            "updated": {
+                              "type": "number"
+                            },
+                            "blocks": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "revision",
+                            "unit",
+                            "parts",
+                            "needs",
+                            "pending",
+                            "issued",
+                            "advice",
+                            "profile",
+                            "phase",
+                            "updated",
+                            "blocks"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "totals": {
+                      "type": "object",
+                      "properties": {
+                        "units": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "housed": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "units",
+                        "housed"
+                      ]
                     }
                   },
                   "required": [
@@ -26845,6 +27153,12 @@
                           "content"
                         ]
                       }
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
                     },
                     "videos": {
                       "type": "array",

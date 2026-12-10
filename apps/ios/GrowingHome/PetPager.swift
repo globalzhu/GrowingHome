@@ -27,11 +27,23 @@ struct PetPager<Content: View>: UIViewControllerRepresentable {
     }
   }
 
+  final class Controller: UICollectionViewController {
+    var didLayout: (() -> Void)?
+    override func viewDidLayoutSubviews() {
+      super.viewDidLayoutSubviews()
+      didLayout?()
+    }
+    override func viewDidAppear(_ animated: Bool) {
+      super.viewDidAppear(animated)
+      didLayout?()
+    }
+  }
+
   func makeUIViewController(context: Context) -> UICollectionViewController {
     let layout = Layout()
     layout.minimumLineSpacing = 0
     layout.minimumInteritemSpacing = 0
-    let owner = UICollectionViewController(collectionViewLayout: layout)
+    let owner = Controller(collectionViewLayout: layout)
     let list = owner.collectionView!
     context.coordinator.owner = owner
     list.accessibilityIdentifier = "pet.feed.pager"
@@ -48,6 +60,7 @@ struct PetPager<Content: View>: UIViewControllerRepresentable {
     refreshControl.addTarget(context.coordinator, action: #selector(Coordinator.reloadFeed), for: .valueChanged)
     list.refreshControl = refreshControl
     context.coordinator.list = list
+    owner.didLayout = { [weak coordinator = context.coordinator] in coordinator?.positionIfReady() }
     return owner
   }
   func updateUIViewController(_ owner: UICollectionViewController, context: Context) {
@@ -74,27 +87,50 @@ struct PetPager<Content: View>: UIViewControllerRepresentable {
     private var interval: OSSignpostID?
     private var lastReported: String?
     private var positioned = false
+    private var pendingPosition: String?
+    private var positionedSize: CGSize = .zero
     init(_ model: PetPager) { self.model = model }
 
     func update(_ next: PetPager) {
       guard let list else { return }
+      let previousCount = model.ids.count
       let idsChanged = model.ids != next.ids
-      let jump = idsChanged || !positioned || model.revision != next.revision
+      let appended = positioned && previousCount > 0 && next.ids.count > previousCount
+        && next.ids.starts(with: model.ids)
+      let jump = (idsChanged && !appended) || !positioned || model.revision != next.revision
       let externalSelection = model.selected != next.selected && next.selected != lastReported
       model = next
-      if idsChanged { list.reloadData() }
-      if jump || externalSelection {
-        stop()
-        list.layoutIfNeeded()
-        if list.bounds.height > 0, let id = next.selected, let i = next.ids.firstIndex(of: id) {
-          list.setContentOffset(CGPoint(x: 0, y: CGFloat(i) * list.bounds.height), animated: false)
-          positioned = true
-          lastReported = id
+      if jump || externalSelection { stop(); pendingPosition = next.selected }
+      if appended {
+        UIView.performWithoutAnimation {
+          list.insertItems(at: (previousCount..<next.ids.count).map { IndexPath(item: $0, section: 0) })
         }
+      } else if idsChanged { list.reloadData() }
+      if jump || externalSelection {
+        list.layoutIfNeeded()
+        positionIfReady()
       }
       for cell in list.visibleCells {
         if let index = list.indexPath(for: cell)?.item { configure(cell, index) }
       }
+    }
+    func positionIfReady() {
+      guard let list, list.window != nil, list.bounds.height > 0 else { return }
+      if positioned, pendingPosition == nil, positionedSize != list.bounds.size,
+         !list.isTracking, destination == nil { pendingPosition = model.selected }
+      guard let id = pendingPosition, let index = model.ids.firstIndex(of: id), list.numberOfSections > 0,
+            index < list.numberOfItems(inSection: 0),
+            let frame = list.layoutAttributesForItem(at: IndexPath(item: index, section: 0))?.frame,
+            abs(frame.height - list.bounds.height) < 1, frame.maxY <= list.contentSize.height + 1 else { return }
+      // UIKit can create the controller with placeholder bounds before laying out the new screen.
+      // Resolve the requested work against the final item frame when the collection is attached.
+      pendingPosition = nil
+      if abs(list.contentOffset.y - frame.minY) > 0.5 {
+        list.setContentOffset(CGPoint(x: 0, y: frame.minY), animated: false)
+      }
+      positioned = true
+      positionedSize = list.bounds.size
+      lastReported = id
     }
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int { model.ids.count }
     func collectionView(_ collectionView: UICollectionView, cellForItemAt path: IndexPath) -> UICollectionViewCell {

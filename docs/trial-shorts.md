@@ -24,6 +24,36 @@ PC 管理后台的「爱宠家内测」允许选择爱宠、添加视频、编�
 
 iPhone 12 Pro Max 已从「遇见」上滑逐条打开全部八条短片，每条取得两张系统截图。新增五条的十张截图均与对应影片原帧匹配，中央像素亮度相关系数为 0.991–0.997。跃起研究片时长约 2.2 秒，画面变化集中在小鱼周围；两帧分别对齐原片 1.04 秒和循环后的 0.04 秒。此次 XCTest 耗时 146 秒，结束后按普通模式重新打开首页。
 
+## 2026-12-10 新增的六条自然观察短片
+
+这批短片来自六部独立的外部实拍原作。后台将作品关联到相应的爱宠档案，客户端简介标明同类观察、摄影者、改编方式及授权链接。海龟、陆地上的龟、斗鱼和月光鱼等均按镜头中的动物描述。六条视频均经节选、静音和竖屏排版，月光鱼作品剪接了同一原片中的三个时段。每条作品使用独立卡片 ID，可在 PC 后台单独下架。
+
+| 关联爱宠 | ECS 短片 | 时长 | 卡片 ID | 作者与原片 | 原作及剪辑授权 |
+| --- | --- | --- | --- | --- | --- |
+| 小锦 | [草叶间，两只龟一前一后](https://petgrowing.com/app/v1/assets/asset-a04a26f86cd7798b5742f5a15a41ae61151f06b8a618a6d4f13e94496161edc5.mp4) | 11.5 秒 | `d8e604b6-e28e-5a26-a20c-8c829f388daf` | [David Osipov](https://commons.wikimedia.org/wiki/File:Turtle_courtship_in_National_Botanic_Garden,_Tbilisi_(Video).webm) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| 青团 | [小脑袋划开湖面，身后拖着两道水纹](https://petgrowing.com/app/v1/assets/asset-30611c2c1406b0be2e79cae80ebda70feceda883d3db46ebb97e3fff9aee1325.mp4) | 12 秒 | `6e9d3099-8094-5884-a480-043d996fe977` | [Benoît Prieur](https://commons.wikimedia.org/wiki/File:Turtle_swimming_Lake_Eola_(Orlando)_May_2023.webm) | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) |
+| 豆沙 | [镜头一拉远，原来有一队小龟](https://petgrowing.com/app/v1/assets/asset-2a0161321171d33de3305424660de7a5ab12c03f200c714de434077dda755729.mp4) | 13 秒 | `3caf9565-3296-5475-9a25-5822abd3c52c` | [Bennylin](https://commons.wikimedia.org/wiki/File:Baby_turtle.webm) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
+| 栗子 | [海龟迎面游来，又拐了个弯](https://petgrowing.com/app/v1/assets/asset-a648c88467340ee1d71eba49f5a0e17343bb7e9ef239857bdbac444cab926416.mp4) | 9.3 秒 | `10a41bff-0f57-589a-afb0-99f2a3074b35` | [Bebekdkuwali](https://commons.wikimedia.org/wiki/File:Penyu.webm) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| 星点 | [斗鱼转身，蓝色的长尾铺开了](https://petgrowing.com/app/v1/assets/asset-6546b2de0e5ba49c90cb11050f248587491c16f4479900c256281825254935ca.mp4) | 12 秒 | `0d8e26a4-b6ad-5a7e-90a0-02ac8a65f4da` | [FalkinsOG](https://commons.wikimedia.org/wiki/File:Betta_fish_in_aquarium.webm) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
+| 星点 | [红色月光鱼从草尖上游过去](https://petgrowing.com/app/v1/assets/asset-0a3b565dd6f5f612dcfd3635cad68e5c714003705658c958abec6a1287fce83b.mp4) | 10.4 秒 | `aee44ed3-118f-5290-8b3c-fe0cfd23a561` | [The Nature Box](https://commons.wikimedia.org/wiki/File:Southern_platyfish_(Xiphophorus_maculatus).webm) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+
+公开目录已核对卡片、爱宠、标题、介绍及封面。访客读取六部视频和六张封面的字节范围，ECS 均返回 HTTP 206。
+
+## 2026-12-10 东部锦龟摄影图集
+
+小锦的《浮木上的锦龟，谁把脖子伸得最长？》（主卡片 `painted-1`）展示野外东部锦龟停在浮木上的姿态。青团的《藏在土里的龟卵是什么样？》（主卡片 `painted-2`）展示筑巢和卵的近景。这六张都是摄影者提供的同种动物观察照片。手机上每页附独立图说，展开卡片简介可以按页找到作者、许可名称和 Wikimedia Commons 原图。
+
+发布版保留完整构图，将原照片等比缩放并配竖屏背景，转换为 720 × 1280 JPEG。署名及授权按页列出，含相同方式共享条款的发布版沿用原许可。
+
+| 卡片与页序 | 图说及线上图片 | 摄影者与原图 | 图片授权 |
+| --- | --- | --- | --- |
+| 小锦 · 1 | [浮木上挤着好几只龟。你能数出几块背甲？](https://petgrowing.com/app/v1/assets/asset-ef12b47f704d889e01857c3e7b3058c42e2ba6a41c51c224e4749046dc18de57.jpg) | [Ryan Hodnett](https://commons.wikimedia.org/wiki/File:Eastern_Painted_Turtles_(Chrysemys_picta_picta)_-_Wyckoff,_New_Jersey_2022-08-02.jpg) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
+| 小锦 · 2 | [前脚撑住木头，脖子伸得老长。](https://petgrowing.com/app/v1/assets/asset-6ef8f6cba7bbc12df7d7d1011b5b163674a30189736604b8952b53365e62f572.jpg) | [Greg Schechter](https://commons.wikimedia.org/wiki/File:Eastern_Painted_Turtle_(Chrysemys_picta_picta).jpg) | [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/) |
+| 小锦 · 3 | [眼旁的细线绕到下颌，甲缘透着橙红。](https://petgrowing.com/app/v1/assets/asset-e5b6f5c2a8e258bd75000c94f32d7b3c20a7b33df5c03c26648c6ca33712444a.jpg) | [Judy Gallagher](https://commons.wikimedia.org/wiki/File:Eastern_Painted_Turtle_-_Chrysemys_picta_picta,_Smithsonian_Environmental_Research_Center,_Edgewater,_Maryland.jpg) | [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/) |
+| 青团 · 1 | [顺着草丛看过去，龟身后隆起了一小堆新土。](https://petgrowing.com/app/v1/assets/asset-09bbaa2c72cefed4a16fc9812ee72f1b129b1b1f94a869f2775b1c2809073228.jpg) | [Kenmayer](https://commons.wikimedia.org/wiki/File:Eastern_Painted_Turtle_laying_eggs.jpg) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
+| 青团 · 2 | [看看龟尾后方，土穴底露出了几枚白卵。](https://petgrowing.com/app/v1/assets/asset-61c497ee287c67311775eae04a2d54296c0fa258f6460e8e2702533772e1a063.jpg) | [Mark Landon](https://commons.wikimedia.org/wiki/File:Eastern_Painted_Turtle_laying_eggs_01.jpg) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| 青团 · 3 | [几枚卵挨在一起，浅色的壳上沾着小泥粒。](https://petgrowing.com/app/v1/assets/asset-d214b8436fde0d5e3e1697aee652890cdccbf25f5975af24cf3ae66c9d3c8f50.jpg) | [Mark Landon](https://commons.wikimedia.org/wiki/File:Eastern_Painted_Turtle_laying_eggs_02.jpg) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+
 ## 原作与授权
 
 - 锦龟录像 [Mosquitoes vs painted turtle (Chrysemys picta)](https://commons.wikimedia.org/wiki/File:Mosquitoes_vs_painted_turtle_(Chrysemys_picta).webm) 由 Courtney Celley 拍摄，USFWS Midwest Region 发布。本片按 [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/) 标注作者。文件页亦标注 USFWS 公有领域。

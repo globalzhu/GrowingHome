@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import type { Desk } from "./SupportCommon";
 type Choice = { id: string; name: string };
 type Publication = {
@@ -11,50 +11,57 @@ type Publication = {
   online: boolean;
   reels: { id: string; at: number; visible: boolean }[];
 };
+type Draft = Pick<Publication, "revision" | "asset" | "enabled" | "pets">;
 export function UnitLive({ desk, unit }: { desk: Desk; unit: string }) {
   const [open, setOpen] = useState(false),
     [data, setData] = useState<Publication>(),
+    [draft, setDraft] = useState<Draft>(),
     [message, setMessage] = useState(""),
     [busy, setBusy] = useState(false),
-    [credentials, setCredentials] = useState("");
+    [credentials, setCredentials] = useState<{
+      revision: number;
+      json: string;
+    }>();
+  const version = useRef(0);
+  const form = draft ?? data;
+  const staleDraft = draft !== undefined && draft.revision !== data?.revision;
   async function read() {
+    const id = ++version.current;
     const r: Publication = await desk.api("unitLiveRead", undefined, unit);
-    setData(r);
+    if (id === version.current) setData(r);
   }
   useEffect(() => {
-    let ignore = false;
+    let active = true;
     if (open)
-      desk
-        .api("unitLiveRead", undefined, unit)
-        .then((r) => {
-          if (!ignore) setData(r);
-        })
-        .catch(() => {
-          if (!ignore) setMessage("读取失败，请重试。");
-        });
+      void read().catch(() => {
+        if (active) setMessage("读取失败，请重试。");
+      });
     return () => {
-      ignore = true;
+      active = false;
+      version.current++;
     };
   }, [open, unit, desk.reload]);
   async function save() {
-    if (!data || busy) return;
+    if (!form || busy || staleDraft) return;
     setBusy(true);
-    setCredentials("");
+    setCredentials(undefined);
     setMessage("");
     try {
       const r = await desk.api(
         "unitLiveSave",
         {
-          revision: data.revision,
-          asset: data.asset,
-          enabled: data.enabled,
-          pets: data.pets,
+          revision: form.revision,
+          asset: form.asset,
+          enabled: form.enabled,
+          pets: form.pets,
         },
         unit,
       );
+      const revision = form.revision + 1;
       if (r.key)
-        setCredentials(
-          JSON.stringify(
+        setCredentials({
+          revision,
+          json: JSON.stringify(
             {
               endpoint: location.origin + "/app/v1/camera-ingest/" + r.channel,
               key: r.key,
@@ -62,14 +69,29 @@ export function UnitLive({ desk, unit }: { desk: Desk; unit: string }) {
             null,
             2,
           ),
-        );
+        });
+      setData(
+        (saved) =>
+          saved && {
+            ...saved,
+            revision,
+            asset: form.asset,
+            pets: form.pets,
+            enabled: form.enabled,
+            online: false,
+          },
+      );
+      setDraft(undefined);
       setMessage(
-        data.enabled
+        form.enabled
           ? "配置已保存，请在缸边采集机更新推流配置。"
           : "直播已关闭。",
       );
-      await read();
-    } catch {
+      await read().catch(() => setMessage("已保存，状态刷新失败。"));
+    } catch (error) {
+      if ((error as Error).message === "KIT_STALE") {
+        await read().catch(() => {});
+      }
       setMessage("保存失败，请刷新并核对单元、入库状态和设备检测结果。");
     } finally {
       setBusy(false);
@@ -78,7 +100,7 @@ export function UnitLive({ desk, unit }: { desk: Desk; unit: string }) {
   return (
     <details open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary>单元摄像头直播</summary>
-      {open && data && (
+      {open && data && form && (
         <fieldset disabled={busy} className="stack">
           <legend>直播发布</legend>
           <span>
@@ -93,9 +115,9 @@ export function UnitLive({ desk, unit }: { desk: Desk; unit: string }) {
             单元摄像头
             <select
               aria-label="单元摄像头"
-              value={data.asset ?? ""}
+              value={form.asset ?? ""}
               onChange={(e) =>
-                setData({ ...data, asset: e.target.value || null })
+                setDraft({ ...form, asset: e.target.value || null })
               }
             >
               <option value="">请选择</option>
@@ -118,13 +140,13 @@ export function UnitLive({ desk, unit }: { desk: Desk; unit: string }) {
               <label key={p.id}>
                 <input
                   type="checkbox"
-                  checked={data.pets.includes(p.id)}
+                  checked={form.pets.includes(p.id)}
                   onChange={(e) =>
-                    setData({
-                      ...data,
+                    setDraft({
+                      ...form,
                       pets: e.target.checked
-                        ? [...data.pets, p.id]
-                        : data.pets.filter((id) => id !== p.id),
+                        ? [...form.pets, p.id]
+                        : form.pets.filter((id) => id !== p.id),
                     })
                   }
                 />
@@ -141,6 +163,7 @@ export function UnitLive({ desk, unit }: { desk: Desk; unit: string }) {
                   {film.visible ? "已展示" : "已隐藏"}　
                   <button
                     onClick={async () => {
+                      setBusy(true);
                       try {
                         await desk.api(
                           "unitKeeperPublish",
@@ -150,6 +173,8 @@ export function UnitLive({ desk, unit }: { desk: Desk; unit: string }) {
                         await read();
                       } catch {
                         setMessage("日记设置保存失败，请刷新重试。");
+                      } finally {
+                        setBusy(false);
                       }
                     }}
                   >
@@ -162,8 +187,8 @@ export function UnitLive({ desk, unit }: { desk: Desk; unit: string }) {
           <label>
             <input
               type="checkbox"
-              checked={data.enabled}
-              onChange={(e) => setData({ ...data, enabled: e.target.checked })}
+              checked={form.enabled}
+              onChange={(e) => setDraft({ ...form, enabled: e.target.checked })}
             />
             启用单元摄像头采集
           </label>
@@ -171,7 +196,8 @@ export function UnitLive({ desk, unit }: { desk: Desk; unit: string }) {
             <button
               onClick={save}
               disabled={
-                data.enabled && !data.cameras.some((a) => a.id === data.asset)
+                staleDraft ||
+                (form.enabled && !data.cameras.some((a) => a.id === form.asset))
               }
             >
               保存直播设置
@@ -184,11 +210,26 @@ export function UnitLive({ desk, unit }: { desk: Desk; unit: string }) {
               刷新状态
             </button>
           </div>
-          {data.enabled && <small>保存后会生成新的推流密钥。</small>}
-          {credentials && (
+          {draft && (
+            <div>
+              {staleDraft && (
+                <span role="status">直播设置已在其他窗口更新。</span>
+              )}
+              <button
+                onClick={() => {
+                  setDraft(undefined);
+                  setMessage("");
+                }}
+              >
+                放弃未保存修改
+              </button>
+            </div>
+          )}
+          {form.enabled && <small>保存后会生成新的推流密钥。</small>}
+          {credentials?.revision === data.revision && (
             <label>
               采集机配置（仅此次显示）
-              <textarea readOnly value={credentials} rows={5} />
+              <textarea readOnly value={credentials.json} rows={5} />
             </label>
           )}
         </fieldset>

@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { useRead, type Desk } from "./SupportCommon";
+import { CatalogPager, useCatalogPage } from "./CatalogPager";
 import type {
   TrialContent,
   TrialPet,
@@ -279,112 +280,159 @@ function Editor({ pet, desk }: { pet: TrialPet; desk: Desk }) {
     </form>
   );
 }
+function PetLookup({
+  desk,
+  choose,
+}: {
+  desk: Desk;
+  choose: (p: TrialPet) => void;
+}) {
+  const page = useCatalogPage(desk, "trialDesk", "pets");
+  return (
+    <div>
+      <CatalogPager page={page} label="关联目标" />
+      {page.read.failure && <p role="alert">{page.read.failure}</p>}
+      {(page.read.data?.items ?? []).map((p: TrialPet) => (
+        <button type="button" key={p.id} onClick={() => choose(p)}>
+          {p.content.name} · {p.species}
+        </button>
+      ))}
+    </div>
+  );
+}
 function VideoForm({
   initial,
   pets,
   desk,
+  created,
 }: {
   initial: TrialVideo;
   pets: TrialPet[];
   desk: Desk;
+  created?: () => void;
 }) {
   const [video, set] = useState(initial);
+  const [open, expand] = useState(false);
+  const [lookup, searching] = useState(false);
+  const [chosen, choose] = useState<TrialPet>();
+  const choices =
+    chosen && !pets.some((p) => p.id === chosen.id) ? [...pets, chosen] : pets;
   const field = <K extends keyof TrialVideo>(key: K, value: TrialVideo[K]) =>
     set((old) => ({ ...old, [key]: value }));
   return (
-    <details className="trial-editor">
+    <details
+      className="trial-editor"
+      onToggle={(e) => expand(e.currentTarget.open)}
+    >
       <summary>
         {initial.revision
           ? initial.title + (initial.published ? " · 已发布" : " · 草稿")
           : "添加短视频"}
       </summary>
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void desk.run(async () => {
-            const { id, ...body } = video;
-            await desk.api("trialVideoSave", body, id);
-            await desk.refresh();
-          });
-        }}
-      >
-        <label>
-          关联爱宠
-          <select
-            value={video.petId}
-            onChange={(e) => field("petId", e.target.value)}
-          >
-            {pets.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.content.name} · {p.species}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          视频标题
-          <input
-            required
-            maxLength={80}
-            value={video.title}
-            onChange={(e) => field("title", e.target.value)}
-          />
-        </label>
-        <label>
-          视频介绍及素材署名
-          <textarea
-            required
-            maxLength={600}
-            value={video.intro}
-            onChange={(e) => field("intro", e.target.value)}
-          />
-        </label>
-        <label>
-          视频文件（MP4，最多 7 MiB）
-          <input
-            disabled={desk.busy}
-            type="file"
-            accept="video/mp4"
-            onChange={(e) =>
-              void upload(desk, e.target.files?.[0], "mp4", (v) =>
-                field("clip", v),
-              )
-            }
-          />
-        </label>
-        {video.clip && <span>已选视频</span>}
-        <label>
-          封面（JPEG）
-          <input
-            disabled={desk.busy}
-            type="file"
-            accept="image/jpeg"
-            onChange={(e) =>
-              void upload(desk, e.target.files?.[0], "jpg", (v) =>
-                field("poster", v),
-              )
-            }
-          />
-        </label>
-        {initial.published &&
-          pets.some((p) => p.id === initial.petId && p.published) && (
-            <video
-              controls
-              preload="none"
-              style={{ maxWidth: "100%", maxHeight: 320 }}
-              src={"/app/v1/assets/" + initial.clip}
+      {open && lookup && (
+        <PetLookup
+          desk={desk}
+          choose={(p) => {
+            choose(p);
+            field("petId", p.id);
+            searching(false);
+          }}
+        />
+      )}
+      {open && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void desk.run(async () => {
+              const { id, ...body } = video;
+              await desk.api("trialVideoSave", body, id);
+              if (!initial.revision) created?.();
+              await desk.refresh();
+            });
+          }}
+        >
+          <label>
+            关联爱宠
+            <select
+              aria-label="关联爱宠"
+              value={video.petId}
+              onChange={(e) => field("petId", e.target.value)}
+            >
+              {choices.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.content.name} · {p.species}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button type="button" onClick={() => searching(!lookup)}>
+            {lookup ? "收起查找" : "查找其他爱宠"}
+          </button>
+          <label>
+            视频标题
+            <input
+              required
+              maxLength={80}
+              value={video.title}
+              onChange={(e) => field("title", e.target.value)}
             />
-          )}
-        <label>
-          <input
-            type="checkbox"
-            checked={video.published}
-            onChange={(e) => field("published", e.target.checked)}
-          />
-          在手机展示
-        </label>
-        <button disabled={desk.busy || !video.clip}>保存视频</button>
-      </form>
+          </label>
+          <label>
+            视频介绍及素材署名
+            <textarea
+              required
+              maxLength={600}
+              value={video.intro}
+              onChange={(e) => field("intro", e.target.value)}
+            />
+          </label>
+          <label>
+            视频文件（MP4，最多 7 MiB）
+            <input
+              disabled={desk.busy}
+              type="file"
+              accept="video/mp4"
+              onChange={(e) =>
+                void upload(desk, e.target.files?.[0], "mp4", (v) =>
+                  field("clip", v),
+                )
+              }
+            />
+          </label>
+          {video.clip && <span>已选视频</span>}
+          <label>
+            封面（JPEG）
+            <input
+              disabled={desk.busy}
+              type="file"
+              accept="image/jpeg"
+              onChange={(e) =>
+                void upload(desk, e.target.files?.[0], "jpg", (v) =>
+                  field("poster", v),
+                )
+              }
+            />
+          </label>
+          {initial.published &&
+            pets.some((p) => p.id === initial.petId && p.published) && (
+              <video
+                controls
+                preload="none"
+                style={{ maxWidth: "100%", maxHeight: 320 }}
+                src={"/app/v1/assets/" + initial.clip}
+              />
+            )}
+          <label>
+            <input
+              type="checkbox"
+              checked={video.published}
+              onChange={(e) => field("published", e.target.checked)}
+            />
+            在手机展示
+          </label>
+          <button disabled={desk.busy || !video.clip}>保存视频</button>
+        </form>
+      )}
     </details>
   );
 }
@@ -392,18 +440,23 @@ function VideoForm({
 function PetVideos({
   pet,
   pets,
-  videos,
   desk,
 }: {
   pet: TrialPet;
   pets: TrialPet[];
-  videos: TrialVideo[];
   desk: Desk;
 }) {
-  const [newID] = useState(() => crypto.randomUUID());
+  const [newID, resetID] = useState(() => crypto.randomUUID());
+  const page = useCatalogPage(desk, "trialDesk", "videos", { pet: pet.id });
+  const videos: TrialVideo[] = page.read.data?.videos ?? [];
   return (
     <section>
       <h2>{pet.content.name}的视频库</h2>
+      <CatalogPager page={page} label="视频" />
+      {page.read.failure && <p role="alert">{page.read.failure}</p>}
+      {page.filter && page.read.data && !videos.length && (
+        <p>没有匹配的视频。</p>
+      )}
       {pet.content.format === "video" && (
         <p>首页主视频「{pet.content.title}」可在上方编辑。</p>
       )}
@@ -416,6 +469,8 @@ function PetVideos({
         />
       ))}
       <VideoForm
+        key={newID}
+        created={() => resetID(crypto.randomUUID())}
         initial={{
           id: newID,
           petId: pet.id,
@@ -434,9 +489,10 @@ function PetVideos({
 }
 
 export function TrialDesk(desk: Desk) {
-  const data = useRead(desk, "trialDesk"),
+  const petPage = useCatalogPage(desk, "trialDesk", "pets"),
+    invitePage = useCatalogPage(desk, "trialDesk", "invites"),
+    data = petPage.read,
     pets: TrialPet[] = data.data?.items ?? [];
-  const videos: TrialVideo[] = data.data?.videos ?? [];
   const [id, select] = useState(""),
     [code, issued] = useState(""),
     [hours, duration] = useState(24),
@@ -446,9 +502,10 @@ export function TrialDesk(desk: Desk) {
     <section className="trial-desk">
       <header>
         <h1>爱宠家内测</h1>
-        <p>内测素材 · 五只独立展示宠物，互动仅生成演示回执。</p>
       </header>
       {data.failure && <p role="alert">{data.failure}</p>}
+      <CatalogPager page={petPage} label="展示爱宠" />
+      {petPage.filter && data.data && !pets.length && <p>没有匹配的爱宠。</p>}
       <div className="trial-columns">
         <aside>
           {pets.map((p) => (
@@ -466,15 +523,7 @@ export function TrialDesk(desk: Desk) {
           <Editor key={pet.id + ":" + pet.revision} pet={pet} desk={desk} />
         )}
       </div>
-      {pet && (
-        <PetVideos
-          key={pet.id + ":" + videos.map((v) => v.id + v.revision).join(",")}
-          pet={pet}
-          pets={pets}
-          videos={videos.filter((v) => v.petId === pet.id)}
-          desk={desk}
-        />
-      )}
+      {pet && <PetVideos key={pet.id} pet={pet} pets={pets} desk={desk} />}
       <form
         className="trial-editor"
         onSubmit={(e) => {
@@ -517,6 +566,11 @@ export function TrialDesk(desk: Desk) {
         )}
       </form>
       <h2>邀请码使用记录</h2>
+      <CatalogPager page={invitePage} label="邀请码末六位" />
+      {invitePage.filter &&
+        invitePage.read.data &&
+        !invitePage.read.data.invites.length && <p>没有匹配的邀请码。</p>}
+      {invitePage.read.failure && <p role="alert">{invitePage.read.failure}</p>}
       <table>
         <thead>
           <tr>
@@ -528,7 +582,7 @@ export function TrialDesk(desk: Desk) {
           </tr>
         </thead>
         <tbody>
-          {(data.data?.invites ?? []).map(
+          {(invitePage.read.data?.invites ?? []).map(
             (v: {
               id: string;
               suffix: string | null;

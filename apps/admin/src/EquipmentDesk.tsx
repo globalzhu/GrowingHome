@@ -1171,14 +1171,15 @@ function Ledger(desk: Props) {
   const initial = desk.focus?.maintenance
     ? "待维护"
     : (desk.focus?.filter ?? "全部");
-  const source = useRead(desk, "equipmentDesk"),
+  const source = useRead(desk, "equipmentDesk", desk.kits ? {view:"kit-management"} : {}),
     data = source.data as Data | undefined;
   const [query, search] = useState(""),
     [zone, setZone] = useState(""),
     [place, setPlace] = useState(""),
     [state, setState] = useState(""),
     [filter, setFilter] = useState<Filter>(initial);
-  const [selected, set] = useState<string>(),
+  const [selectedKit, selectKit] = useState(""),
+    [selected, set] = useState<string>(),
     [edit, change] = useState<Edit>(),
     [notice, notify] = useState("");
   function reset(next: Filter = "全部") {
@@ -1218,7 +1219,7 @@ function Ledger(desk: Props) {
     new Set(available?.flatMap((a) => (a.location ? [a.location] : []))),
   ).sort((a, b) => a.localeCompare(b, "zh-CN"));
   // A due flag from a sibling asset must never satisfy this asset's filters.
-  const base =
+  const base = desk.kits ? [] :
     data?.plans.flatMap((p) => {
       if (zone && p.zone !== zone) return [];
       const planMatch = !needle || matches([p.id, p.name, p.notes]);
@@ -1298,6 +1299,8 @@ function Ledger(desk: Props) {
               <KitDesk
                 desk={desk}
                 stock={data}
+                selected={selectedKit}
+                select={selectKit}
                 reload={source.again}
                 inspect={(asset) =>
                   change({

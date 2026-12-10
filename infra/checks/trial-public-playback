@@ -47,8 +47,12 @@ try:
     if args.continuity:
         for film in samples:
             print(film["name"], film.get("error") or (film.get("pausesOver250ms"), film.get("longestFrameGap")))
-        if not samples or any(film.get("error") or (film.get("observedPlaybackSeconds") or 0) < 6 for film in samples):
+        if len(samples) < 4 or [film["clip"] for film in samples[-2:]] != [film["clip"] for film in samples[-4:-2]]:
+            raise SystemExit("The published sequence did not include both reverse visits.")
+        if any(film.get("error") or (film.get("observedPlaybackSeconds") or 0) < 6 for film in samples):
             raise SystemExit("Incomplete continuous playback measurement.")
+        if any(film.get("pausesOver250ms") != 0 for film in samples):
+            raise SystemExit("A visible frame gap exceeded 250 ms. Inspect samples.json.")
         raise SystemExit(0)
     for index, film in enumerate(samples, start=1):
         for frame in range(1, len(film["decodedTimes"]) + 1):

@@ -198,6 +198,53 @@ import Vision
     }
     private func nav(_ label: String) { press(label) }
 
+    func testPublishedAlbumsReadOnly() async throws {
+        try XCTSkipUnless(guestEntry.waitForExistence(timeout: 10), "Requires a guest session")
+        struct Feed: Decodable {
+            struct Card: Decodable {
+                struct Page: Decodable { let text: String }
+                let id: String
+                let format: String
+                let pages: [Page]
+            }
+            let groups: [Card]
+        }
+        var origin = "https://petgrowing.com"
+        let env = ProcessInfo.processInfo.environment
+        if let fixture = env["GH_TRIAL_FIXTURE"] {
+            #if targetEnvironment(simulator)
+            let port = try XCTUnwrap(UInt16(env["GH_TRIAL_LOCAL_PORT"] ?? ""))
+            _ = try XCTUnwrap(UUID(uuidString: fixture))
+            origin = "http://127.0.0.1:\(port)/trial-check/\(fixture.lowercased())"
+            #else
+            throw XCTSkip("Physical album acceptance uses the published guest feed")
+            #endif
+        }
+        let url = try XCTUnwrap(URL(string: origin + "/app/v1/feed?limit=24"))
+        let (data, response) = try await URLSession.shared.data(from: url)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let cards = try JSONDecoder().decode(Feed.self, from: data).groups
+        let albums = cards.filter { $0.format == "album" && $0.pages.count > 1 }.prefix(2)
+        XCTAssertEqual(albums.count, 2, "Expected two published multi-page albums")
+        let ids = Set(albums.map(\.id))
+        var opened = 0
+        let pager = app.collectionViews["pet.feed.pager"]
+        for (index, card) in cards.enumerated() {
+            if index > 0 { pager.swipeUp() }
+            if ids.contains(card.id) {
+                for (n, page) in card.pages.enumerated() {
+                    if n > 0 { point(0.77, 0.42).press(forDuration: 0.1, thenDragTo: point(0.22, 0.42)) }
+                    XCTAssertTrue(app.staticTexts["\(n + 1) / \(card.pages.count) · 图文"].waitForExistence(timeout: 6))
+                    XCTAssertTrue(app.staticTexts[page.text].firstMatch.isHittable)
+                    capture("published-\(card.id)-\(n + 1)")
+                }
+                opened += 1
+                if opened == albums.count { break }
+            }
+        }
+        XCTAssertEqual(opened, albums.count)
+    }
+
     func testTabsAndFormats() {
         XCTAssertTrue(app.buttons["遇见"].waitForExistence(timeout: 8))
         let guest = guestEntry.waitForExistence(timeout: 3)
@@ -242,11 +289,11 @@ import Vision
         }
         XCTAssertTrue(guestEntry.waitForExistence(timeout: 8))
     }
-    private func fixtureLogin(_ role: String) throws {
+    private func fixtureLogin(_ role: String, fromSheet: Bool = false) throws {
         let env = ProcessInfo.processInfo.environment
         let email = try XCTUnwrap(env["GH_TRIAL_" + role + "_EMAIL"])
         XCTAssertTrue(email.hasSuffix("@example.invalid"))
-        press("我的爱宠")
+        if !fromSheet { tapInViewport(guestEntry) }
         enter(app.textFields["account.identifier"],email)
         enter(app.secureTextFields["account.password"],try XCTUnwrap(env["GH_TRIAL_" + role + "_PASSWORD"]))
         app.buttons["account.submit"].tap()
@@ -322,6 +369,22 @@ import Vision
         XCTAssertTrue(app.staticTexts["最近一次的温度是多少？"].firstMatch.waitForExistence(timeout: 15))
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "单凭读数")).firstMatch.waitForExistence(timeout:10))
         capture("keeper-diary-and-owner-answer")
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        let form = app.descendants(matching: .any)["keeper.observation.form"].firstMatch
+        for _ in 0..<10 where !form.isHittable {
+            point(0.45, 0.74).press(forDuration: 0.1, thenDragTo: point(0.45, 0.43))
+        }
+        XCTAssertTrue(form.isHittable)
+        form.tap()
+        let save = app.buttons["保存观察"]
+        for _ in 0..<3 where !save.isHittable { app.swipeUp() }
+        XCTAssertTrue(save.isHittable)
+        save.tap()
+        let meal = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "进食观察", "观察到进食")).firstMatch
+        for _ in 0..<6 where !meal.isHittable {
+            point(0.45, 0.74).press(forDuration: 0.1, thenDragTo: point(0.45, 0.43))
+        }
+        XCTAssertTrue(meal.waitForExistence(timeout: 8))
         press("关闭")
         let options = XCTMeasureOptions()
         options.iterationCount = 3
@@ -346,6 +409,185 @@ import Vision
         }
         app.collectionViews["pet.feed.pager"].swipeUp()
         XCTAssertTrue(app.staticTexts["1 / 2 · 图文"].waitForExistence(timeout: 6))
+    }
+    func testSearchEmptyResultsAndAppearancePersistence() throws {
+        try fixtureHome()
+        try fixtureLogin("NEUTRAL")
+        nav("朋友")
+        press("搜索爱宠")
+        let input = app.textFields["pet.search.input"]
+        enter(input, "qa-nonexistent-" + UUID().uuidString.prefix(8))
+        XCTAssertTrue(app.staticTexts["没有找到相关结果"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["search.pet.razor"].exists)
+        press("清除搜索")
+        XCTAssertTrue(app.buttons["search.pet.razor"].waitForExistence(timeout: 6))
+        press("关闭")
+        nav("我")
+        let cocoa = app.buttons["theme.cocoa"]
+        let apricot = app.buttons["theme.apricot"]
+        XCTAssertTrue(cocoa.waitForExistence(timeout: 5))
+        cocoa.tap()
+        XCTAssertTrue(cocoa.isSelected)
+        app.terminate(); app.launch()
+        XCTAssertTrue(memberEntry.waitForExistence(timeout: 8))
+        nav("我")
+        XCTAssertTrue(cocoa.waitForExistence(timeout: 5))
+        XCTAssertTrue(cocoa.isSelected)
+        apricot.tap()
+        XCTAssertTrue(apricot.isSelected)
+        press("退出登录")
+    }
+    func testEmptyFollowingAppearance() throws {
+        try fixtureHome()
+        tapInViewport(guestEntry)
+        XCTAssertTrue(app.buttons["account.submit"].waitForExistence(timeout: 6))
+        capture("account-login")
+        try fixtureLogin("NEUTRAL", fromSheet: true)
+        for theme in ["apricot", "cocoa", "system"] {
+            nav("我")
+            let option = app.buttons["theme." + theme]
+            XCTAssertTrue(option.waitForExistence(timeout: 6))
+            option.tap()
+            if theme == "apricot" {
+                capture("member-profile")
+                nav("消息"); capture("member-inbox")
+                nav("朋友"); capture("member-friends")
+                press("搜索爱宠")
+                XCTAssertTrue(app.textFields["pet.search.input"].waitForExistence(timeout: 6))
+                XCTAssertTrue(app.buttons["search.pet.razor"].waitForExistence(timeout: 8))
+                capture("member-search")
+                press("关闭")
+            }
+            nav("首页")
+            tapInViewport(memberEntry)
+            let discover = app.buttons["去遇见爱宠"]
+            XCTAssertTrue(discover.waitForExistence(timeout: 12))
+            let title = app.staticTexts["还没有关注的爱宠"]
+            XCTAssertTrue(title.isHittable)
+            let image = try XCTUnwrap(title.screenshot().image.cgImage)
+            XCTAssertGreaterThan(try textContrast(image), 4.5, "Empty-state title in \(theme)")
+            XCTAssertTrue(app.buttons["feed.search"].isHittable)
+            capture("empty-following-" + theme)
+            discover.tap()
+            XCTAssertTrue(app.buttons["keeper.open.razor"].waitForExistence(timeout: 8))
+            capture("discover-" + theme)
+        }
+        nav("我"); press("退出登录")
+    }
+
+    // Measure the rendered label including the surface behind it. Percentiles discard
+    // isolated edge pixels while retaining the solid strokes of the Chinese characters.
+    private func textContrast(_ image: CGImage) throws -> Double {
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        var pixels = [UInt8](repeating: 0, count: image.width * image.height * 4)
+        try pixels.withUnsafeMutableBytes { bytes in
+            let ctx = try XCTUnwrap(CGContext(data: bytes.baseAddress, width: image.width,
+                height: image.height, bitsPerComponent: 8, bytesPerRow: image.width * 4,
+                space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        }
+        let linear: [Double] = (0...255).map { i in
+            let v = Double(i) / 255
+            return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+        }
+        var values: [Double] = []
+        for offset in stride(from: 0, to: pixels.count, by: 4) {
+            let r = linear[Int(pixels[offset])]
+            let g = linear[Int(pixels[offset + 1])]
+            let b = linear[Int(pixels[offset + 2])]
+            values.append(0.2126 * r + 0.7152 * g + 0.0722 * b)
+        }
+        values.sort()
+        let bright = values[values.count * 95 / 100]
+        let dark = values[values.count * 5 / 100]
+        return (bright + 0.05) / (dark + 0.05)
+    }
+
+    func testLargeCatalogueGuestPagingAndMemberSearch() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let last = env["GH_TRIAL_SCALE_LAST"], let next = env["GH_TRIAL_SCALE_NEXT"],
+              let port = env["GH_TRIAL_LOCAL_PORT"], let fixture = env["GH_TRIAL_FIXTURE"] else {
+            throw XCTSkip("Requires the local large catalogue fixture")
+        }
+        func counts() async throws -> [String:Int] {
+            let url = try XCTUnwrap(URL(string:"http://127.0.0.1:\(port)/trial-check/\(fixture)/page-counts"))
+            let (data, response) = try await URLSession.shared.data(from: url)
+            XCTAssertEqual((response as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-Trial-Fixture"), fixture)
+            return try JSONDecoder().decode([String:Int].self, from: data)
+        }
+        try fixtureHome()
+        let initial = try await counts()
+        XCTAssertGreaterThan(try XCTUnwrap(initial["first"]), 0)
+        XCTAssertEqual(initial["unbounded"], 0)
+        let pager = app.collectionViews["pet.feed.pager"]
+        for _ in 0..<23 { pager.swipeUp() }
+        XCTAssertTrue(app.buttons["keeper.open." + last].waitForExistence(timeout: 6))
+        pager.swipeUp()
+        XCTAssertTrue(app.buttons["keeper.open." + next].waitForExistence(timeout: 6))
+        pager.swipeDown()
+        XCTAssertTrue(app.buttons["keeper.open." + last].waitForExistence(timeout: 6))
+        let finished = try await counts()
+        XCTAssertEqual(finished["following"], try XCTUnwrap(initial["following"]) + 1)
+        XCTAssertEqual(finished["unbounded"], 0)
+        pager.swipeUp()
+        XCTAssertTrue(app.buttons["keeper.open." + next].waitForExistence(timeout: 6))
+        press("收藏")
+        try fixtureLogin("NEUTRAL", fromSheet: true)
+        XCTAssertTrue(app.buttons["keeper.open." + next].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["已收藏"].waitForExistence(timeout: 7))
+        let signedIn = try await counts()
+        XCTAssertEqual(signedIn["memberFull"], finished["memberFull"])
+        app.buttons["feed.search"].tap()
+        let input = app.textFields["pet.search.input"]
+        enter(input, "饲养视频")
+        input.typeText("\n")
+        let works = app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@", "search.work."))
+        XCTAssertTrue(works.firstMatch.waitForExistence(timeout: 7))
+        let more = app.buttons["search.more"]
+        for _ in 0..<12 {
+            if (try await counts())["searchMore"] != signedIn["searchMore"] { break }
+            if more.exists && more.isHittable { tapInViewport(more) }
+            else { point(0.45, 0.69).press(forDuration: 0.08, thenDragTo: point(0.45, 0.32)) }
+        }
+        let additional = try await counts()
+        XCTAssertGreaterThan(try XCTUnwrap(additional["searchMore"]), try XCTUnwrap(signedIn["searchMore"]))
+        press("清除搜索")
+        input.typeText("qzx")
+        press("清除搜索")
+        enter(input, "饲养视频006000")
+        XCTAssertTrue(app.staticTexts["没有找到相关结果"].waitForExistence(timeout: 6), "Unpublished work 6000 appeared in search")
+        press("清除搜索")
+        let title = "饲养视频005995"
+        enter(input, title)
+        let result = app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@ AND label CONTAINS %@", "search.work.", title)).firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 8))
+        result.tap()
+        XCTAssertTrue(app.staticTexts[title].firstMatch.waitForExistence(timeout: 6))
+        let searched = try await counts()
+        XCTAssertEqual(searched["memberFull"], signedIn["memberFull"])
+        XCTAssertGreaterThan(try XCTUnwrap(searched["searches"]), try XCTUnwrap(signedIn["searches"]))
+        press("关注"); press("收藏")
+        XCTAssertTrue(app.buttons["已收藏"].waitForExistence(timeout: 5))
+        let expectedPatches = try XCTUnwrap(searched["patches"]) + 2
+        var marked = try await counts()
+        for _ in 0..<40 where (marked["patches"] ?? 0) < expectedPatches {
+            try await Task.sleep(for: .milliseconds(200))
+            marked = try await counts()
+        }
+        XCTAssertEqual(marked["memberFull"], searched["memberFull"])
+        XCTAssertEqual(marked["patches"], expectedPatches)
+        let bytes = try XCTUnwrap(marked["maxPatchBytes"])
+        XCTAssertGreaterThan(bytes, 0)
+        XCTAssertLessThan(bytes, 32_000)
+        app.buttons["feed.search.back"].tap()
+        XCTAssertTrue(app.buttons["keeper.open." + next].waitForExistence(timeout: 6))
+        nav("我")
+        let saved = app.buttons.matching(NSPredicate(format:"label CONTAINS %@", title)).firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: 7)); saved.tap()
+        XCTAssertTrue(app.staticTexts[title].firstMatch.waitForExistence(timeout: 6), "Opening a saved work showed a different feed card")
+        XCTAssertTrue(app.buttons["已关注"].waitForExistence(timeout: 5))
+        press("已收藏"); press("已关注")
+        nav("我"); press("退出登录")
     }
     func testAdopterPrivateConversation() throws {
         try fixtureHome()
@@ -394,8 +636,45 @@ import Vision
         try fixtureHome()
     }
 
-    // Requires a disposable ECS database and an invitation issued by it.
-    // Match the dedicated fixture watermark BEFORE entering credentials or sending a mutation.
+    func testPhoneInvitationAndPrivateInbox() throws {
+        guard let invite = ProcessInfo.processInfo.environment["GH_TRIAL_PHONE_INVITE"] else {
+            throw XCTSkip("Requires a separate disposable phone invitation")
+        }
+        try fixtureHome()
+        let first = Int.random(in: 10_000_000...99_999_998)
+        let password = "Trial-" + UUID().uuidString.prefix(8) + "7"
+        func register(_ number: Int) {
+            press("我的爱宠")
+            press("注册")
+            press("手机号")
+            press("显示密码")
+            enter(app.textFields["account.identifier"], "139" + String(number))
+            enter(app.textFields["account.password"], password)
+            enter(app.textFields["account.confirm"], password)
+            enter(app.textFields["account.invite"], invite)
+            app.buttons["account.submit"].tap()
+        }
+        register(first)
+        XCTAssertTrue(memberEntry.waitForExistence(timeout: 10))
+        dismissPasswordSaveOffer()
+        nav("消息")
+        XCTAssertTrue(app.staticTexts["还没有消息"].waitForExistence(timeout: 8))
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "dm.thread.")).count, 0)
+        nav("我"); press("退出登录")
+        register(first + 1)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "邀请码无效")).firstMatch.waitForExistence(timeout: 8))
+        closeAccountSheet()
+        press("我的爱宠")
+        press("手机号")
+        enter(app.textFields["account.identifier"], "139" + String(first))
+        enter(app.secureTextFields["account.password"], password)
+        app.buttons["account.submit"].tap()
+        XCTAssertTrue(memberEntry.waitForExistence(timeout: 10))
+        dismissPasswordSaveOffer()
+        nav("我"); press("退出登录")
+    }
+
+    // Match the dedicated fixture watermark before registering or interacting.
     func testInvitedMemberJourney() throws {
         let env = ProcessInfo.processInfo.environment
         let fixture = try XCTUnwrap(env["GH_TRIAL_FIXTURE"])
@@ -426,7 +705,15 @@ import Vision
         nav("朋友")
         let friend = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "栗子")).firstMatch
         XCTAssertTrue(friend.waitForExistence(timeout: 7)); friend.tap()
-        press("返回")
+        XCTAssertTrue(app.buttons["keeper.open.razor"].waitForExistence(timeout: 7))
+        nav("朋友")
+        press("搜索爱宠")
+        enter(app.textFields["pet.search.input"], "栗子")
+        let result = app.buttons["search.pet.razor"]
+        XCTAssertTrue(result.waitForExistence(timeout: 7)); result.tap()
+        XCTAssertTrue(app.buttons["keeper.open.razor"].waitForExistence(timeout: 7))
+        app.buttons["feed.search.back"].tap()
+        XCTAssertTrue(app.buttons["搜索爱宠"].waitForExistence(timeout: 7))
         nav("消息")
         let receipt = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "已关注栗子")).firstMatch
         XCTAssertTrue(receipt.waitForExistence(timeout: 7))

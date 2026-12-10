@@ -37,6 +37,7 @@
     "test:smoke": "node infra/checks/live-smoke.mjs",
     "test:production": "tsx --test --test-concurrency=4 tests/farm*.test.ts tests/lineage.test.ts tests/history.test.ts tests/field-execution.test.ts tests/fleet-protection.test.ts tests/species-feeding.test.ts tests/feeding-plans.test.ts tests/telemetry-history.test.ts tests/aquatic*.test.ts tests/equipment.test.ts tests/unit-kits.test.ts",
     "test:equipment": "tsx infra/checks/equipment-browser.ts",
+    "test:catalog-scale": "tsx infra/checks/staff-catalog-scale.ts",
     "test:aquatic": "tsx infra/checks/aquatic-browser.ts",
     "test:aquatic-care": "tsx infra/checks/aquatic-care-browser.ts"
   },

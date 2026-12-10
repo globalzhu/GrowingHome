@@ -24,6 +24,8 @@ import { hash, verify } from "./password";
 
 import { conversation, ensureProfile } from "./trial-people";
 import { trialAction, trialHome as home, inviteDigest } from "./mobile-trial";
+import { searchTrialCatalogue } from "./trial-search";
+import { trialFeedPage, trialFeedPatch } from "./trial-feed-page";
 const legacy = /^[a-z0-9_]{4,24}$/;
 const email = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/;
 const phone = /^(?:\+[1-9][0-9]{7,14}|1[3-9][0-9]{9})$/;
@@ -60,10 +62,16 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
     res.set("Cache-Control", "private, no-store");
     try {
       const route = req.method + " " + req.path;
+      const windowed = req.get("X-GH-Catalog") === "window-v1";
+      const { limit, after } = req.query;
       const now = env.now(),
         today = day(now + 8 * 3600000);
       if (route === "GET /feed") {
-        res.json(await db.tx((sql) => home(sql, "", "", today)));
+        res.json(await db.tx(async (sql) => {
+          const page = limit !== undefined || after !== undefined || windowed
+            ? await trialFeedPage(sql, limit, after) : undefined;
+          return home(sql, "", "", today, page);
+        }));
         return;
       }
       if (route === "POST /register" || route === "POST /login") {
@@ -161,7 +169,8 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
             values($1,$2,$3,$4,$5,$5,'爱宠家 iOS',$6)`,
             [uuid(), uid, digest(token), sha(nonce()), until, now],
           );
-          return { token, home: await home(sql, uid, username, today) };
+          const page = windowed ? await trialFeedPage(sql, undefined, undefined) : undefined;
+          return { token, home: await home(sql, uid, username, today, page) };
         });
         res.json(result);
         return;
@@ -169,6 +178,7 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
       if (
         ![
           "GET /home",
+          "GET /search",
           "GET /keeper",
           "POST /keeper/ask",
           "POST /keeper/observe",
@@ -196,6 +206,7 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
           [digest(token), now],
         );
         if (!u) deny(401, "SIGN_IN");
+        if (route === "GET /search") return searchTrialCatalogue(sql, u.user_id, env.secret, req.query);
         if (route === "GET /keeper")
           return keeperHome(
             sql,
@@ -242,7 +253,11 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
             [u.user_id, id],
           );
         }
-        return home(sql, u.user_id, u.username, today);
+        const selection = windowed && route !== "GET /home"
+          ? await trialFeedPatch(sql, route === "POST /interact" ? req.body.group : undefined)
+          : windowed || limit !== undefined || after !== undefined
+            ? await trialFeedPage(sql, limit, after) : undefined;
+        return home(sql, u.user_id, u.username, today, selection);
       });
       res.json(question ? await answerQuestion(db, question) : result);
     } catch (e) {

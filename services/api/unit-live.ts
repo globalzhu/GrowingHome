@@ -209,6 +209,13 @@ export function mountUnitStream(app: Express, db: Store, env: Runtime) {
           res.sendStatus(422);
           return;
         }
+        const [publication] = await db.tx((sql) =>
+          sql(`select 1 from (${active}) l where channel::text=$1`, [channel]),
+        );
+        if (!publication) {
+          res.sendStatus(403);
+          return;
+        }
         part.jpeg = body;
         res.sendStatus(204);
         return;

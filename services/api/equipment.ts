@@ -34,6 +34,64 @@ const safeReadings = new Set([
   "uv",
   "basking_c",
 ]);
+function hydrateAsset(
+  a: Asset,
+  device: Row | undefined,
+  now: number,
+  today: string,
+): Asset {
+  const d = device && device.gateway_id === a.gateway_id ? device : undefined;
+  const linked = d && active(a) && a.state !== "disabled";
+  const last = linked ? d.last_seen_ms : null;
+  const readings =
+    linked && last != null
+      ? Object.fromEntries(
+          Object.entries(d.readings ?? {}).filter(
+            (entry): entry is [string, number | boolean] =>
+              safeReadings.has(entry[0]) &&
+              (typeof entry[1] === "number" || typeof entry[1] === "boolean"),
+          ),
+        )
+      : null;
+  return {
+    ...a,
+    maintenance_due_now:
+      active(a) &&
+      (a.state === "maintenance" ||
+        [a.maintenance_due, a.calibration_due].some((v) => v && v <= today)),
+    online: linked
+      ? !!d.online && last != null && last >= now - 30000 && last <= now + 2000
+      : null,
+    last_seen_ms: last,
+    readings,
+  };
+}
+
+export async function kitInventory(
+  c: Context,
+  assetIDs: string[],
+  orderIDs: string[],
+) {
+  const rows = await c.sql(
+    `select a.data,d.id,d.gateway_id,d.online,d.last_seen_ms::float8,d.readings
+     from equipment_assets a left join devices d on d.id=a.data->>'device_id' and d.gateway_id=a.data->>'gateway_id'
+     where a.id=any($1::text[]) or (a.data->>'order_id')=any($2::text[]) order by a.id`,
+    [assetIDs, orderIDs],
+  );
+  const today = day(c.now);
+  const assets = rows.map((r) =>
+    hydrateAsset(r.data, r.id ? r : undefined, c.now, today),
+  );
+  const orders: Order[] = orderIDs.length
+    ? (
+        await c.sql(
+          "select data from equipment_orders where id=any($1::text[]) order by id",
+          [orderIDs],
+        )
+      ).map((r) => r.data)
+    : [];
+  return { assets, orders };
+}
 async function read(c: Context) {
   const { sql, now } = c,
     today = day(now);
@@ -53,39 +111,10 @@ async function read(c: Context) {
   const devices = await sql(
     "select id,name,gateway_id,habitat_id,online,last_seen_ms::float8,readings from devices order by name",
   );
+  const byId = new Map(devices.map((d) => [d.id, d]));
   const assets: Asset[] = (
     await sql("select data from equipment_assets order by id")
-  ).map(({ data: a }) => {
-    const d = devices.find(
-      (d) => d.id === a.device_id && d.gateway_id === a.gateway_id,
-    );
-    const linked = d && active(a) && a.state !== "disabled";
-    const last = linked ? d.last_seen_ms : null;
-    const readings =
-      linked && last != null
-        ? Object.fromEntries(
-            Object.entries(d.readings ?? {}).filter(
-              ([k, v]) =>
-                safeReadings.has(k) && ["number", "boolean"].includes(typeof v),
-            ),
-          )
-        : null;
-    return {
-      ...a,
-      maintenance_due_now:
-        active(a) &&
-        (a.state === "maintenance" ||
-          [a.maintenance_due, a.calibration_due].some((v) => v && v <= today)),
-      online: linked
-        ? !!d.online &&
-          last != null &&
-          last >= now - 30000 &&
-          last <= now + 2000
-        : null,
-      last_seen_ms: last,
-      readings,
-    };
-  });
+  ).map(({ data: a }) => hydrateAsset(a, byId.get(a.device_id), now, today));
   const orders: Order[] = (
     await sql(
       "select data from equipment_orders order by data->>'ordered_day' desc,id",
@@ -113,9 +142,12 @@ async function read(c: Context) {
           : Math.max(0, p.planned - p.on_hand - in_transit),
     };
   });
-  const history = await sql(
-    "select id,plan_id,actor,at_ms::float8,kind,reason,revision,data,asset_ids from equipment_history order by at_ms desc,revision desc,id",
-  );
+  const history =
+    c.query.view === "kit-management"
+      ? []
+      : await sql(
+          "select id,plan_id,actor,at_ms::float8,kind,reason,revision,data,asset_ids from equipment_history order by at_ms desc,revision desc,id",
+        );
   return {
     plans,
     history,

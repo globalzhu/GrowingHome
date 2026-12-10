@@ -2,29 +2,42 @@
 import assert from "node:assert/strict";
 import { createServer, request } from "node:http";
 import { randomUUID } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { chromium } from "playwright-core";
 import { database } from "../../services/api/db";
 import { nonce } from "../../services/api/base";
 import { server } from "../../services/api/server";
+import { seedScaleCatalog } from "./catalog-scale-data";
 
 const origin = "https://petgrowing.com",
   fixture = process.env.GH_UI_FIXTURE_ID ?? randomUUID(),
   password = nonce();
 assert.match(fixture, /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
 const checkOnly = process.argv.includes("--check");
+const scaled = process.argv.includes("--scale");
+const requests = {
+  first: 0,
+  following: 0,
+  unbounded: 0,
+  memberFull: 0,
+  searches: 0,
+  searchMore: 0,
+  patches: 0,
+  maxPatchBytes: 0,
+};
 const port = Number(process.env.GH_UI_FIXTURE_PORT ?? 4186);
 assert.ok(Number.isInteger(port) && port >= 1024 && port <= 65535);
 const root = ".tools/mobile-ui-fixture" + (port === 4186 ? "" : "-" + port);
 const out = checkOnly ? root + "/check-" + fixture : root;
 await mkdir(out, { recursive: true, mode: 0o700 });
+let elapsed = 0;
 const db = await database();
 const app = await server(
   db,
   {
     local: false,
     singleRoom: true,
-    now: Date.now,
+    now: () => Date.now() + elapsed,
     secret: nonce(),
     staffKeys: { admin: password },
     mediaBase: "",
@@ -39,10 +52,39 @@ await app.listen(0, "127.0.0.1");
 const base = await app.getUrl();
 const bridge = createServer((req, res) => {
   const prefix = "/trial-check/" + fixture;
-  const path = req.url?.startsWith(prefix + "/") ? req.url.slice(prefix.length) : req.url;
+  const path = req.url?.startsWith(prefix + "/")
+    ? req.url.slice(prefix.length)
+    : req.url;
+  if (scaled && req.method === "GET" && req.url === prefix + "/page-counts") {
+    res
+      .writeHead(200, {
+        "content-type": "application/json",
+        "x-trial-fixture": fixture,
+      })
+      .end(JSON.stringify(requests));
+    return;
+  }
   if (!path?.startsWith("/app/v1/")) {
     res.writeHead(404).end();
     return;
+  }
+  if (scaled && req.method === "GET") {
+    const url = new URL(path, base);
+    if (url.pathname === "/app/v1/feed") {
+      if (url.searchParams.get("limit") !== "24") requests.unbounded++;
+      else if (url.searchParams.has("after")) requests.following++;
+      else requests.first++;
+    }
+    if (url.pathname === "/app/v1/search") {
+      requests.searches++;
+      if (url.searchParams.has("after")) requests.searchMore++;
+    }
+    if (
+      url.pathname === "/app/v1/home" &&
+      !url.searchParams.has("limit") &&
+      req.headers["x-gh-catalog"] !== "window-v1"
+    )
+      requests.memberFull++;
   }
   const forward = () => {
     const stream = request(
@@ -52,6 +94,21 @@ const bridge = createServer((req, res) => {
         headers: { ...req.headers, host: "petgrowing.com" },
       },
       (r) => {
+        if (
+          scaled &&
+          req.headers["x-gh-catalog"] === "window-v1" &&
+          (path === "/app/v1/interact" || path === "/app/v1/read") &&
+          r.statusCode === 200
+        ) {
+          requests.patches++;
+          let bytes = 0;
+          r.on("data", (chunk: Buffer) => {
+            bytes += chunk.length;
+          });
+          r.on("end", () => {
+            requests.maxPatchBytes = Math.max(requests.maxPatchBytes, bytes);
+          });
+        }
         res.writeHead(r.statusCode!, {
           ...r.headers,
           "x-trial-fixture": fixture,
@@ -64,6 +121,7 @@ const bridge = createServer((req, res) => {
   };
   if (req.headers["x-trial-delay"] === "timeout" && req.method === "GET")
     setTimeout(forward, 10500);
+  else if (scaled && path === "/app/v1/search?q=qzx") setTimeout(forward, 3500);
   else forward();
 });
 await new Promise<void>((resolve) =>
@@ -99,25 +157,30 @@ try {
   const marker = "来自 PC 的水边手记";
   await editor.getByLabel("首页介绍").fill("验收夹具-" + fixture.slice(0, 8));
   await editor.getByLabel("标题", { exact: true }).fill(marker);
-  await Promise.all([
-    page.waitForResponse(
-      (r) =>
-        r.url().includes("/admin/v1/mobile-trial") &&
-        r.request().method() === "GET",
-    ),
-    editor.getByRole("button", { name: "保存发布状态与内容" }).click(),
-  ]);
+  async function save(
+    trigger = editor.getByRole("button", { name: "保存发布状态与内容" }),
+  ) {
+    await Promise.all([
+      page.waitForResponse(
+        (r) =>
+          new URL(r.url()).pathname === "/admin/v1/mobile-trial" &&
+          r.request().method() === "GET",
+      ),
+      trigger.click(),
+    ]);
+  }
+  await save();
   assert.equal(
     await editor.getByLabel("标题", { exact: true }).inputValue(),
     marker,
   );
   await page.screenshot({ path: out + "/pc-editor.png" });
-  await page.getByLabel("生成单次码数量").fill("10");
+  await page.getByLabel("生成单次码数量").fill("18");
   await page.getByRole("button", { name: "签发邀请码" }).click();
   const codes = (await page.locator(".trial-editor output").innerText()).match(
     /[0-9A-F]{16}/g,
   );
-  assert.ok(codes?.length === 10 && new Set(codes).size === 10);
+  assert.ok(codes?.length === 18 && new Set(codes).size === 18);
   async function register(invite: string, role: string) {
     const username = role + "-" + fixture.slice(0, 8) + "@example.invalid",
       pass = "Trial-" + nonce() + "3";
@@ -141,22 +204,13 @@ try {
       nickname,
     };
   }
-  const owner = await register(codes.shift()!, "owner"),
+  const ownerCode = codes.shift()!;
+  const owner = await register(ownerCode, "owner"),
     neutral = await register(codes.shift()!, "neutral");
   await editor.getByLabel("查找注册用户（昵称或公开 ID）").fill(owner.id);
   await editor
     .getByRole("combobox", { name: /^认养人/ })
     .selectOption(owner.id);
-  async function save() {
-    await Promise.all([
-      page.waitForResponse(
-        (r) =>
-          r.url().endsWith("/admin/v1/mobile-trial") &&
-          r.request().method() === "GET",
-      ),
-      editor.getByRole("button", { name: "保存发布状态与内容" }).click(),
-    ]);
-  }
   await save();
   await page.screenshot({
     path: out + "/pc-adoption.png",
@@ -165,14 +219,197 @@ try {
   await page.getByRole("button", { name: /小锦 · 东部锦龟/ }).click();
   await editor.getByLabel("开放认养").check();
   await save();
+  if (checkOnly) {
+    const table = page.getByRole("table");
+    await table
+      .getByRole("cell", { name: "已用", exact: true })
+      .first()
+      .waitFor();
+    const retired = codes.shift()!;
+    const row = table.getByRole("row").filter({ hasText: retired.slice(-6) });
+    await row.getByRole("button", { name: "停用" }).click();
+    await row.getByRole("cell", { name: "已停用" }).waitFor();
+    for (const [i, invite] of [ownerCode, retired].entries()) {
+      const rejected = await page.request.post(base + "/app/v1/register", {
+        headers: { Host: "petgrowing.com", Origin: origin },
+        data: {
+          username: `unavailable-${i}@example.invalid`,
+          password: "Test-" + nonce() + "8",
+          invite,
+        },
+      });
+      assert.equal(rejected.status(), 422);
+      assert.equal((await rejected.json()).code, "INVITE");
+    }
+
+    const publicRead = (path: string, headers: Record<string, string> = {}) =>
+      page.request.get(base + "/app/v1/" + path, {
+        headers: { Host: "petgrowing.com", ...headers },
+      });
+    const title = "隔离验收短视频";
+    async function publishedWork(workTitle = title) {
+      const response = await publicRead("feed");
+      assert.equal(response.status(), 200);
+      const feed = await response.json();
+      return feed.groups.find(
+        (work: { title?: string }) => work.title === workTitle,
+      );
+    }
+    const newVideo = page
+      .locator("details")
+      .filter({ has: page.getByText("添加短视频", { exact: true }) });
+    await newVideo.locator("summary").click();
+    const subject = await newVideo.getByLabel("关联爱宠").inputValue();
+    await newVideo.getByLabel("视频标题").fill(title);
+    await newVideo
+      .getByLabel("视频介绍及素材署名")
+      .fill("本机隔离验收，使用随包测试短片。");
+    await newVideo
+      .getByLabel("视频文件")
+      .setInputFiles("apps/ios/GrowingHome/Bloom.mp4");
+    await newVideo.getByText("已选视频").waitFor();
+    await save(newVideo.getByRole("button", { name: "保存视频" }));
+    assert.equal(await publishedWork(), undefined);
+    const existing = page
+      .locator("details")
+      .filter({ has: page.locator("summary").filter({ hasText: title }) });
+    await existing.locator("summary").click();
+    await existing.getByLabel("在手机展示").check();
+    await save(existing.getByRole("button", { name: "保存视频" }));
+    const work = await publishedWork();
+    assert.ok(
+      work &&
+        work.petId === subject &&
+        /^asset-[a-f0-9]{64}\.mp4$/.test(work.clip),
+    );
+    const asset = "assets/" + work.clip;
+    const firstBytes = await publicRead(asset, { Range: "bytes=0-23" });
+    assert.equal(firstBytes.status(), 206);
+    assert.equal((await firstBytes.body()).toString("ascii", 4, 8), "ftyp");
+    await editor.getByLabel("发布至移动端").uncheck();
+    await save();
+    assert.equal(await publishedWork(), undefined);
+    assert.equal((await publicRead(asset)).status(), 404);
+    const albumTitle = "隔离验收饲养图记";
+    await editor.getByLabel("内容形式").selectOption("album");
+    await editor.getByLabel("标题", { exact: true }).fill(albumTitle);
+    await editor
+      .getByLabel(/上传第 1 页图片/)
+      .setInputFiles("apps/ios/GrowingHome/BloomDusk.jpg");
+    await editor
+      .getByRole("option", { name: "已上传图片" })
+      .first()
+      .waitFor({ state: "attached" });
+    const photo = await editor.getByLabel("第 1 页插画").inputValue();
+    assert.match(photo, /^asset-[a-f0-9]{64}\.jpg$/);
+    await editor.getByLabel("图说").first().fill("第一张观察记录");
+    await editor.getByRole("button", { name: "添加一页" }).click();
+    await editor.getByLabel("图说").last().fill("最新观察记录");
+    await editor.getByLabel("发布至移动端").check();
+    await save();
+    const album = await publishedWork(albumTitle);
+    assert.equal(album.id, subject);
+    assert.equal(album.format, "album");
+    assert.deepEqual(album.pages[0], { image: photo, text: "第一张观察记录" });
+    assert.equal(album.pages.at(-1).text, "最新观察记录");
+    const thumbnail = await publicRead("assets/" + photo, {
+      Range: "bytes=0-2",
+    });
+    assert.equal(thumbnail.status(), 206);
+    assert.equal((await thumbnail.body()).toString("hex"), "ffd8ff");
+    console.log(
+      "PASS · PC multi-page photo upload and captions published on the correct pet",
+    );
+    assert.equal((await publishedWork()).id, work.id);
+    await existing.locator("summary").click();
+    await existing.getByLabel("在手机展示").uncheck();
+    await save(existing.getByRole("button", { name: "保存视频" }));
+    assert.equal(await publishedWork(), undefined);
+    assert.equal((await publicRead(asset)).status(), 404);
+    console.log(
+      "PASS · used and disabled invitations rejected; PC video upload, draft, publish, parent visibility, asset Range and withdrawal",
+    );
+  }
+  let scale: { last: string; next: string } | undefined;
+  if (scaled) {
+    const headers = { Host: "petgrowing.com", Origin: origin };
+    const login = await page.request.post(base + "/admin/v1/auth/login", {
+      headers,
+      data: { role: "admin", password },
+    });
+    assert.equal(login.status(), 200);
+    const staff = {
+      ...headers,
+      Cookie: login.headers()["set-cookie"].split(";")[0],
+      "x-csrf-token": (await login.json()).csrf,
+    };
+    async function asset(format: "mp4" | "jpg", file: string) {
+      const data = await readFile("apps/ios/GrowingHome/" + file);
+      const res = await page.request.post(base + "/admin/v1/trial-media", {
+        headers: staff,
+        data: { format, data: data.toString("base64") },
+      });
+      assert.equal(res.status(), 200);
+      return (await res.json()).name as string;
+    }
+    const clip = await asset("mp4", "Bloom.mp4"),
+      poster = await asset("jpg", "BloomDusk.jpg");
+    await db.tx((sql) => seedScaleCatalog(sql, clip, poster, Date.now()));
+    const read = async (after?: string) => {
+      const resp = await page.request.get(
+        base +
+          "/app/v1/feed?limit=24" +
+          (after ? "&after=" + encodeURIComponent(after) : ""),
+        { headers },
+      );
+      assert.equal(resp.status(), 200);
+      const batch = await resp.json();
+      assert.equal(batch.groups.length, 24);
+      assert.ok(batch.nextCursor);
+      return batch;
+    };
+    const first = await read(),
+      second = await read(first.nextCursor);
+    scale = { last: first.groups.at(-1).id, next: second.groups[0].id };
+  }
+  const phoneInvites = codes.splice(Math.floor(codes.length / 2));
   for (const [index, invite] of codes.entries()) {
     await writeFile(
       out + (index === 0 ? "/fixture.json" : "/fixture-" + index + ".json"),
-      JSON.stringify({ fixture, invite, owner, neutral }),
+      JSON.stringify({
+        fixture,
+        invite,
+        phoneInvite: phoneInvites[index],
+        scale,
+        owner,
+        neutral,
+      }),
       { mode: 0o600 },
     );
   }
   assert.ok(await editor.getByLabel("开放认养").isChecked());
+  if (checkOnly) {
+    const day = 86_400_000;
+    const cookie = (await page.context().cookies()).find(
+      (v) => v.name === "gh_staff",
+    );
+    assert.ok(
+      cookie?.httpOnly && cookie.secure && cookie.sameSite === "Strict",
+    );
+    elapsed = 7 * day - 3600_000;
+    await page.reload();
+    await page.getByRole("heading", { name: "邀请码使用记录" }).waitFor();
+    elapsed = 7 * day + 1000;
+    const [expired] = await Promise.all([
+      page.waitForResponse((r) => r.url().endsWith("/admin/v1/auth/session")),
+      page.reload(),
+    ]);
+    assert.equal(expired.status(), 401);
+    await page.locator('input[type="password"]').waitFor();
+    console.log(
+      "PASS · PC production-shaped Secure session survives refresh before 7 days and expires at the server after 7 days",
+    );
+  }
   await page.unrouteAll({ behavior: "wait" });
   console.log("READY · isolated PC published title and issued invite");
 } catch (error) {

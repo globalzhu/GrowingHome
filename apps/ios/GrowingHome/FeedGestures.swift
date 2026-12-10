@@ -154,6 +154,7 @@ struct FeedAuthorDrawer: View {
                   Text(pet.species)
                 }
                 Section("作品") {
+                  if timeline.nextCursor != nil { ProgressView("正在加载完整目录") }
                   ForEach(timeline.groups.filter { ($0.petId ?? $0.id) == (pet.petId ?? pet.id) }) {
                     work in
                     Button {
@@ -163,7 +164,7 @@ struct FeedAuthorDrawer: View {
                     }
                   }
                 }
-              }.navigationTitle("爱宠主页")
+              }.scrollContentBackground(.hidden).background(PetPalette.canvas).navigationTitle("爱宠主页")
             }
           }.navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .topBarLeading) { Button("返回", action: back) } }
@@ -196,13 +197,13 @@ struct FeedPlaybackMenu: View {
             } label: {
               Text(speed.formatted() + "×").font(.subheadline.monospacedDigit())
                 .frame(maxWidth: .infinity, minHeight: 44)
-                .background(rate == speed ? PetPalette.sun.opacity(0.30) : .clear, in: Capsule())
+                .background(rate == speed ? PetPalette.bar : .clear, in: Capsule())
             }.accessibilityIdentifier("feed.speed." + String(speed))
           }
         }
       }
       Button(action: focus) { Label("清屏播放", systemImage: "viewfinder").frame(minHeight: 44) }
-    }.buttonStyle(.plain).padding(20).foregroundStyle(.white)
-      .presentationBackground(Color(white: 0.14))
+    }.buttonStyle(.plain).padding(20).foregroundStyle(PetPalette.text)
+      .presentationBackground(PetPalette.surface)
   }
 }

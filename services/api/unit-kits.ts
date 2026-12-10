@@ -10,7 +10,12 @@ import {
 } from "../../packages/contracts/kits";
 import { day, deny, sha, uuid, type Context } from "./base";
 import { available, planKit, spaceWarning } from "./kit-planner";
-import { equipment } from "./equipment";
+import { equipment, kitInventory } from "./equipment";
+import {
+  requireCatalogSection,
+  staffCatalogPage,
+  staffSearch,
+} from "./staff-catalog-page";
 function check(test: unknown, code: string): asserts test {
   if (!test) deny(409, "KIT_" + code);
 }
@@ -20,7 +25,7 @@ const assigned = (k: Kit) => [
   ...k.parts.filter((x) => x.role !== "tool").map((x) => x.asset),
 ];
 const orders = (k: Kit) => [...k.pending, ...k.issued];
-function sync(k: Kit, s: Stock) {
+function sync(k: Kit, s: Pick<Stock, "assets" | "orders">) {
   for (const a of s.assets)
     if (
       a.order_id &&
@@ -68,11 +73,103 @@ function sync(k: Kit, s: Stock) {
   k.blocks = blocks;
   return k;
 }
+async function roomAssets(c: Context) {
+  const q = staffSearch(c.query.q);
+  const page = staffCatalogPage(c, "room-assets", q);
+  const stored =
+    "data->>'state' not in ('retired','returned') and coalesce((data#>>'{inventory,in_stock}')::boolean,true)";
+  const items = await c.sql(
+    `select id,data->>'model' model,0 as rank from equipment_assets where ${stored}
+    and ($1::text is null or id>$1) and ($2='' or strpos(lower(concat_ws(' ',id,data->>'model')),lower($2))>0)
+    order by id limit $3`,
+    [page.id, q, page.size + 1],
+  );
+  const [counts] =
+    await c.sql(`select count(*) filter(where ${stored})::int stored,
+    count(*) filter(where ${stored} and coalesce(data#>>'{inventory,condition}','unchecked')='unchecked')::int unchecked,
+    (count(*) filter(where data->>'state' not in ('retired','returned') and data#>>'{inventory,in_stock}'='false')
+      + (select coalesce(sum((data->>'in_transit')::int),0) from equipment_orders))::int in_transit from equipment_assets`);
+  return {
+    items: [],
+    next_cursor: page.next(items),
+    inventory: { ...counts, items: items.slice(0, page.size) },
+  };
+}
 export async function unitKits(op: Op, c: Context) {
   if (op !== "kitList" && op !== "kitChange" && op !== "kitCatalog") return;
   if (c.staff?.actor !== "admin") deny(403, "FORBIDDEN");
   const { sql, now } = c;
-  const stock = async () => (await equipment("equipmentDesk", c)) as Stock;
+  if (op === "kitList") requireCatalogSection(c);
+  if (op === "kitList" && c.query.section === "room-assets")
+    return roomAssets(c);
+  if (op === "kitList" && c.query.section !== undefined) {
+    if (c.query.section !== "units") deny(422, "INVALID_QUERY");
+    const q = staffSearch(c.query.q);
+    const selectedId = staffSearch(c.query.selected);
+    const page = staffCatalogPage(c, "units", q);
+    const rows = await sql(
+      `select id,data,(data->>'updated')::float8 as rank from gh_unit_kits
+       where ($1::bigint is null or ((data->>'updated')::bigint,id)<($1,$2))
+         and ($3='' or strpos(lower(concat_ws(' ',id,data#>>'{unit,name}',data#>>'{unit,species}')),lower($3))>0)
+       order by (data->>'updated')::bigint desc,id desc limit $4`,
+      [page.rank, page.id, q, page.size + 1],
+    );
+    const kits: Kit[] = rows
+      .slice(0, page.size)
+      .map((r) => schema.parse(r.data));
+    let selected: Kit | null = null;
+    if (selectedId && !kits.some((k) => k.id === selectedId)) {
+      const [found] = await sql("select data from gh_unit_kits where id=$1", [
+        selectedId,
+      ]);
+      if (found) selected = schema.parse(found.data);
+    }
+    const relevant = selected ? [...kits, selected] : kits;
+    const stock = await kitInventory(
+      c,
+      [
+        ...new Set(
+          relevant.flatMap((k) => [
+            k.unit.container,
+            ...k.parts.map((p) => p.asset),
+          ]),
+        ),
+      ],
+      [...new Set(relevant.flatMap(orders))],
+    );
+    const items = kits.map((k) => sync(k, stock));
+    if (selected) sync(selected, stock);
+    const details =
+      c.query.room === "1"
+        ? Object.fromEntries(
+            items.map((k) => [
+              k.id,
+              {
+                container:
+                  stock.assets.find((a) => a.id === k.unit.container)?.model ??
+                  k.unit.container,
+                pending:
+                  k.parts.filter(
+                    (p) =>
+                      stock.assets.find((a) => a.id === p.asset)?.inventory
+                        ?.in_stock === false,
+                  ).length +
+                  stock.orders
+                    .filter((o) => orders(k).includes(o.id))
+                    .reduce((n, o) => n + o.in_transit, 0),
+              },
+            ]),
+          )
+        : undefined;
+    const [totals] = await sql(`select count(*)::int units,
+      coalesce(sum((data#>>'{unit,count}')::int) filter(where data#>>'{unit,purpose}'='occupied'),0)::int housed from gh_unit_kits`);
+    return { items, next_cursor: page.next(rows), selected, totals, details };
+  }
+  const stock = async () =>
+    (await equipment("equipmentDesk", {
+      ...c,
+      query: { view: "kit-management" },
+    })) as Stock;
   const s = await stock();
   if (op === "kitCatalog") {
     const { name, container, request_id } = c.body;

@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct PetAccount: View {
+  private static let welcomeImage = Bundle.main.url(forResource: "WelcomeMark", withExtension: "png")
+    .flatMap { UIImage(contentsOfFile: $0.path) }
   let busy: Bool
   let error: String?
   let login: (Bool, String, String, String) -> Void
@@ -13,6 +15,9 @@ struct PetAccount: View {
   @State private var revealPassword = false
   @State private var invite = ""
   @FocusState private var focus: String?
+  private var accountPrompt: String {
+    email ? (register ? "邮箱地址" : "邮箱或旧用户名") : "手机号（国际号码含 + 区号）"
+  }
   private var input: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
   private var validName: Bool {
     if !register && email
@@ -38,9 +43,14 @@ struct PetAccount: View {
       ScrollView {
         VStack(alignment: .leading, spacing: 12) {
           HStack {
-            Image("WelcomeMark").resizable().frame(width: 48, height: 48).clipShape(
-              .rect(cornerRadius: 12))
-            Text("brand.welcome").font(.title2.bold())
+            Group {
+              if let image = Self.welcomeImage {
+                Image(uiImage: image).renderingMode(.original).resizable()
+              } else {
+                PetSymbol(name: "sun.max.fill")
+              }
+            }.frame(width: 48, height: 48).clipShape(.rect(cornerRadius: 12)).accessibilityHidden(true)
+            Text("brand.welcome").font(.title2.bold()).foregroundStyle(PetPalette.text)
           }
           Picker("账户", selection: $register) {
             Text("登录").tag(false)
@@ -50,7 +60,7 @@ struct PetAccount: View {
             Text(register ? "邮箱" : "邮箱 / 旧用户名").tag(true)
             Text("手机号").tag(false)
           }.pickerStyle(.segmented)
-          TextField(email ? (register ? "邮箱地址" : "邮箱或旧用户名") : "手机号（国际号码含 + 区号）", text: $name)
+          TextField(accountPrompt, text: $name, prompt: Text(accountPrompt).foregroundColor(PetPalette.secondary))
             .textContentType(email ? .username : .telephoneNumber).keyboardType(
               email ? .emailAddress : .phonePad
             ).focused($focus, equals: "name")
@@ -68,18 +78,18 @@ struct PetAccount: View {
             if !confirm.isEmpty {
               hint(confirm == password, confirm == password ? "两次密码一致" : "两次密码不一致")
             }
-            TextField("内测邀请码", text: $invite).keyboardType(.asciiCapable).focused(
+            TextField("内测邀请码", text: $invite, prompt: Text("内测邀请码").foregroundColor(PetPalette.secondary)).keyboardType(.asciiCapable).focused(
               $focus, equals: "invite"
             ).accessibilityIdentifier("account.invite")
-            Text("由管理员邀请加入。手机号或邮箱仅用作登录账号。").font(.footnote).foregroundStyle(.secondary)
+            Text("由管理员邀请加入。手机号或邮箱仅用作登录账号。").font(.footnote).foregroundStyle(PetPalette.secondary)
           }
-          if let error { Text(error).foregroundStyle(.red).font(.footnote) }
+          if let error { Text(error).foregroundStyle(PetPalette.danger).font(.footnote) }
           Button {
             focus = nil
             login(register, input, password, invite)
           } label: {
             Text(register ? "注册并登录" : "登录").bold().frame(maxWidth: .infinity).padding(.vertical, 5)
-          }.buttonStyle(.borderedProminent).accessibilityIdentifier("account.submit")
+          }.buttonStyle(PetActionStyle()).accessibilityIdentifier("account.submit")
             .disabled(
               busy || !validName || !validPass
                 || (register
@@ -87,7 +97,7 @@ struct PetAccount: View {
                     || invite.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
             )
         }.textFieldStyle(.roundedBorder).textInputAutocapitalization(.never)
-          .autocorrectionDisabled().padding(22)
+          .autocorrectionDisabled().petPanel().padding(18)
       }.scrollDismissesKeyboard(.interactively).background(PetPalette.canvas)
         .toolbar {
           ToolbarItem(placement: .topBarTrailing) { Button("关闭") { dismiss() }.disabled(busy) }
@@ -105,14 +115,14 @@ struct PetAccount: View {
   {
     Group {
       if register && revealPassword {
-        TextField(title, text: value)
+        TextField(title, text: value, prompt: Text(title).foregroundColor(PetPalette.secondary))
       } else {
-        SecureField(title, text: value).textContentType(register ? .newPassword : .password)
+        SecureField(title, text: value, prompt: Text(title).foregroundColor(PetPalette.secondary)).textContentType(register ? .newPassword : .password)
       }
     }.keyboardType(.asciiCapable).focused($focus, equals: focusKey).accessibilityIdentifier(id)
   }
   private func hint(_ ok: Bool, _ text: String) -> some View {
     Label(text, systemImage: ok ? "checkmark.circle" : "exclamationmark.circle").font(.caption)
-      .foregroundStyle(ok ? Color.green : Color.orange)
+      .foregroundStyle(ok ? PetPalette.positive : PetPalette.warning)
   }
 }

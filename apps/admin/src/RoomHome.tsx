@@ -1,7 +1,7 @@
 import React from "react";
-import { useRead, type Desk } from "./SupportCommon";
+import { type Desk } from "./SupportCommon";
+import { CatalogPager, useCatalogPage } from "./CatalogPager";
 import type { Kit } from "../../../packages/contracts/kits";
-import type { EquipmentSnapshot } from "../../../packages/contracts/equipment";
 import { Icon } from "./WorkspaceNav";
 import "./room-home.css";
 
@@ -12,10 +12,19 @@ export function RoomHome({
   desk: Desk;
   go: (tab: string, id?: string) => void;
 }) {
-  const units = useRead(desk, "kitList"),
-    ledger = useRead(desk, "equipmentDesk");
+  const page = useCatalogPage(desk, "kitList", "units", { room: "1" }),
+    units = page.read,
+    assetsPage = useCatalogPage(desk, "kitList", "room-assets"),
+    ledger = assetsPage.read;
   const kits = units.data?.items as Kit[] | undefined;
-  const stock = ledger.data as EquipmentSnapshot | undefined;
+  const stock = ledger.data?.inventory as
+    | {
+        stored: number;
+        unchecked: number;
+        in_transit: number;
+        items: { id: string; model: string }[];
+      }
+    | undefined;
   if (units.failure || ledger.failure)
     return (
       <p role="alert">
@@ -24,12 +33,6 @@ export function RoomHome({
     );
   if (!stock || !kits) return <p role="status">正在读取饲养单元…</p>;
   const open = () => go("设备台账", "kits");
-  const stored = stock.assets.filter(
-    (a) =>
-      a.inventory?.in_stock !== false &&
-      !["retired", "returned"].includes(a.state),
-  );
-  const housed = kits.filter((k) => k.unit.purpose === "occupied");
   return (
     <div className="room-home">
       <section className="room-summary">
@@ -42,17 +45,17 @@ export function RoomHome({
           </div>
         </div>
         <div>
-          <strong>{kits.length}</strong>饲养单元
+          <strong>{units.data!.totals.units}</strong>饲养单元
         </div>
         <div>
-          <strong>{housed.reduce((n, k) => n + k.unit.count, 0)}</strong>
+          <strong>{units.data!.totals.housed}</strong>
           在养个体
         </div>
         <div>
-          <strong>{stored.length}</strong>在库实物
+          <strong>{stock.stored}</strong>在库实物
         </div>
         <div>
-          <strong>{stock.summary.in_transit}</strong>待入库
+          <strong>{stock.in_transit}</strong>待入库
         </div>
       </section>
       <section className="room-groups">
@@ -62,18 +65,16 @@ export function RoomHome({
             管理单元与套装 <Icon name="next" size={15} />
           </button>
         </div>
-        {!kits.length && <p>从一只已有容器开始，登记物种、年龄和数量。</p>}
+        <CatalogPager page={page} label="饲养单元" />
+        {!kits.length && (
+          <p>
+            {page.filter
+              ? "没有匹配的饲养单元。"
+              : "从一只已有容器开始，登记物种、年龄和数量。"}
+          </p>
+        )}
         {kits.map((k) => {
-          const container = stock.assets.find((a) => a.id === k.unit.container);
-          const pending =
-            k.parts.filter(
-              (p) =>
-                stock.assets.find((a) => a.id === p.asset)?.inventory
-                  ?.in_stock === false,
-            ).length +
-            stock.orders
-              .filter((o) => [...k.pending, ...k.issued].includes(o.id))
-              .reduce((n, o) => n + o.in_transit, 0);
+          const { container, pending } = units.data!.details[k.id];
           return (
             <article key={k.id}>
               <div className="room-head">
@@ -89,7 +90,7 @@ export function RoomHome({
               <h3>
                 {k.unit.species} · {k.unit.age} · {k.unit.count} 只
               </h3>
-              <p>{container?.model ?? k.unit.container}</p>
+              <p>{container}</p>
               <div className="room-notes">
                 <span>
                   套装
@@ -122,14 +123,11 @@ export function RoomHome({
         </div>
         <p>
           已入库的实物中，
-          {
-            stored.filter(
-              (a) => !a.inventory || a.inventory.condition === "unchecked",
-            ).length
-          }{" "}
-          件待检测。入库后再核对状态和启用日期。
+          {stock.unchecked} 件待检测。入库后再核对状态和启用日期。
         </p>
-        {stored.map((a) => (
+        <CatalogPager page={assetsPage} label="在库实物" />
+        {assetsPage.filter && !stock.items.length && <p>没有匹配的实物。</p>}
+        {stock.items.map((a) => (
           <div className="room-asset" key={a.id}>
             <span>{a.model}</span>
             <small>{a.id}</small>

@@ -32,12 +32,42 @@ enum PetPalette {
   static let text = adaptive(0x392A23, 0xFFF2DF)
   static let secondary = adaptive(0x70594B, 0xD7BDAA)
   static let accent = adaptive(0x93421E, 0xFFB784)
+  static let positive = adaptive(0x28603F, 0x9DE0B5)
+  static let warning = adaptive(0x8A4917, 0xF6BD83)
+  static let danger = adaptive(0xA22F35, 0xFFACAA)
   static let line = adaptive(0xDDC7AD, 0x614A3C)
   static let feedSelection = adaptive(0xFFE3BA, 0xFFF1DF)
   static let sun = Color(red: 1, green: 0.76, blue: 0.48)
   static let mediaShade = Color(red: 0.15, green: 0.10, blue: 0.07)
   static let mediaBackdrop = Color(red: 0.29, green: 0.21, blue: 0.16)
   static let ember = Color(red: 0.67, green: 0.26, blue: 0.13)
+}
+
+extension View {
+  func petPanel() -> some View {
+    padding(16).background(PetPalette.surface, in: .rect(cornerRadius: 16))
+      .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(PetPalette.line, lineWidth: 0.5)
+        .allowsHitTesting(false) }
+  }
+}
+
+struct PetSymbol: View {
+  let name: String
+  var body: some View {
+    Image(systemName: name).font(.title3.weight(.semibold))
+      .foregroundStyle(PetPalette.accent).frame(width: 44, height: 44)
+      .background(PetPalette.bar, in: .rect(cornerRadius: 14)).accessibilityHidden(true)
+  }
+}
+
+struct PetActionStyle: ButtonStyle {
+  @Environment(\.isEnabled) private var enabled
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label.font(.headline).padding(.horizontal, 16).frame(minHeight: 46)
+      .foregroundStyle(enabled ? PetPalette.surface : PetPalette.secondary)
+      .background(enabled ? PetPalette.accent : PetPalette.bar, in: .rect(cornerRadius: 14))
+      .opacity(configuration.isPressed ? 0.82 : 1)
+  }
 }
 
 struct PetAppearanceRoot: View {

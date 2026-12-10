@@ -18,9 +18,11 @@ struct UnitLivePlayer: View {
           .aspectRatio(16 / 9, contentMode: .fit)
           .accessibilityLabel("饲养单元实时画面")
       }
-      Text(status)
-      if status == "尚未开播", let note { Text(note).font(.footnote) }
+      Label(status, systemImage: status == "直播中" ? "dot.radiowaves.left.and.right" : "video").font(.headline)
+        .foregroundStyle(status == "直播中" ? PetPalette.positive : PetPalette.text)
+      if status == "尚未开播", let note { Text(note).font(.footnote).foregroundStyle(PetPalette.secondary) }
     }
+    .frame(maxWidth: .infinity).petPanel()
     .task(id: scene) {
       guard scene == .active else { stop(); return }
       while !Task.isCancelled {

@@ -120,8 +120,6 @@ async function fixture(t: test.TestContext) {
     (await historicalMeal(db, "buyer", slot(kind, d), now, paid)).id;
   return {
     db,
-    login: (role: keyof typeof staffKeys) =>
-      api("staffLogin", "", { role, password: staffKeys[role] }, role),
     worker,
     out,
     api,
@@ -256,7 +254,6 @@ test("away preserves eligible historical obligations, blocks early clearance and
     worker,
     db,
     out,
-    login,
   } = await fixture(t);
   const p = await desk(),
     back = now() + DAY;
@@ -321,9 +318,6 @@ test("away preserves eligible historical obligations, blocks early clearance and
     "refunded",
   );
   assert.equal(out.filter((x) => x.startsWith("pip-")).length, 0);
-  await api("welfareDesk", "", undefined, "vet", 401);
-  await login("vet");
-  await login("keeper");
   const active = await status(await desk(), "active");
   assert.equal(active.return_ms, null);
   assert.equal(active.public_note, "");

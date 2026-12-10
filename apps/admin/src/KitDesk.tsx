@@ -3,7 +3,8 @@ import { UnitLive } from "./UnitLive";
 import React, { useState } from "react";
 import type { Kit } from "../../../packages/contracts/kits";
 import type { EquipmentSnapshot as Stock } from "../../../packages/contracts/equipment";
-import { useRead, type Desk, Modal } from "./SupportCommon";
+import { type Desk, Modal } from "./SupportCommon";
+import { CatalogPager, useCatalogPage } from "./CatalogPager";
 import "./kits.css";
 type Asset = Stock["assets"][number];
 type Order = Stock["orders"][number];
@@ -36,22 +37,27 @@ const errors: Record<string, string> = {
 export function KitDesk({
   desk,
   stock,
+  selected,
+  select,
   reload,
   inspect,
 }: {
   desk: Desk;
   stock: Stock;
+  selected: string;
+  select: (id: string) => void;
   reload: () => void;
   inspect: (a: Asset) => void;
 }) {
-  const read = useRead(desk, "kitList"),
+  const page = useCatalogPage(desk, "kitList", "units", selected ? { selected } : {}),
+    read = page.read,
     kits = (read.data?.items ?? []) as Kit[];
-  const [selected, select] = useState(""),
-    [action, show] = useState(""),
+  const [action, show] = useState(""),
     [busy, wait] = useState(false),
     [notice, tell] = useState(""),
     [error, fail] = useState("");
-  const k = kits.find((x) => x.id === selected) ?? kits[0];
+  const k: Kit | undefined =
+    kits.find((x) => x.id === selected) ?? read.data?.selected ?? kits[0];
   const assets = stock.assets.filter(
     (a) =>
       !["disabled", "retired", "returned", "maintenance"].includes(a.state),
@@ -79,16 +85,22 @@ export function KitDesk({
   }
   async function send(kind: string, fields: object = {}) {
     if (busy) return;
+    const target =
+      action === "new"
+        ? { id: crypto.randomUUID(), revision: 0 }
+        : k && { id: k.id, revision: k.revision };
+    if (!target) {
+      fail("请重新选择要管理的饲养单元。");
+      return;
+    }
     wait(true);
     fail("");
     tell("");
     try {
-      const fresh = action === "new";
       const r = await desk.api("kitChange", {
         kind,
         request_id: crypto.randomUUID(),
-        id: fresh ? crypto.randomUUID() : k.id,
-        revision: fresh ? 0 : k.revision,
+        ...target,
         ...fields,
       });
       select(r.id);
@@ -159,7 +171,7 @@ export function KitDesk({
           ]),
         ),
       });
-    if (action === "revise")
+    if (action === "revise" && k)
       return send("revise", {
         parts: assets.flatMap((a) =>
           val(a.id) ? [{ asset: a.id, role: val(a.id) }] : [],
@@ -235,6 +247,7 @@ export function KitDesk({
           新建饲养单元
         </button>
       </div>
+      <CatalogPager page={page} label="饲养单元" />
       {read.failure && (
         <p role="alert">
           读取失败 <button onClick={read.again}>重新读取</button>
@@ -246,7 +259,8 @@ export function KitDesk({
         </p>
       )}
       {read.waiting && !k && <p>正在读取饲养单元…</p>}
-      {read.data && !k && (
+      {read.data && !kits.length && page.filter && <p>没有匹配的饲养单元。</p>}
+      {read.data && !k && !page.filter && (
         <p className="note">先为已有容器和硬件编号，再新建一个饲养单元。</p>
       )}
       {k && (
@@ -547,7 +561,7 @@ export function KitDesk({
                 </small>
               </>
             )}
-            {action === "revise" && (
+            {action === "revise" && k && (
               <>
                 <h3>选用、备用与工具</h3>
                 {assets
@@ -603,7 +617,7 @@ export function KitDesk({
                   ))}
               </>
             )}
-            {order && (
+            {order && k && (
               <>
                 <label>
                   实际型号
@@ -641,7 +655,7 @@ export function KitDesk({
                 </label>
               </>
             )}
-            {action === "issue" && (
+            {action === "issue" && k && (
               <>
                 <p>只下发以下内部采购任务，不会付款或启用设备。</p>
                 {k.needs.map((n) => (

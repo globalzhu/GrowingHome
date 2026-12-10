@@ -137,6 +137,7 @@ export function trialRoutes(route: typeof import("./registry").route) {
       z.strictObject({}),
       z.object({
         items: z.array(pet),
+        next_cursor: z.string().nullable().optional(),
         videos: z.array(video),
         invites: z.array(
           z.object({

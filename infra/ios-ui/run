@@ -27,12 +27,19 @@ common=(-project infra/ios-ui/Acceptance.xcodeproj -scheme Acceptance -configura
   -destination "$dest" -parallel-testing-enabled NO -derivedDataPath "$out/build-$sdk"
   "GH_APP_BUNDLE=$app" "${opt[@]}")
 skip=()
+if [[ "${3:-}" != testPublishedAlbumsReadOnly ]]; then
+  skip+=(-skip-testing:Acceptance/Acceptance/testPublishedAlbumsReadOnly)
+fi
 if [[ -z "${GH_UI_FIXTURE_FILE:-}" ]]; then
   skip+=(
     -skip-testing:Acceptance/Acceptance/testAdopterPrivateConversation
     -skip-testing:Acceptance/Acceptance/testGuestCanOnlyBrowseDiscover
+    -skip-testing:Acceptance/Acceptance/testEmptyFollowingAppearance
     -skip-testing:Acceptance/Acceptance/testInvitedMemberJourney
+    -skip-testing:Acceptance/Acceptance/testLargeCatalogueGuestPagingAndMemberSearch
+    -skip-testing:Acceptance/Acceptance/testPhoneInvitationAndPrivateInbox
     -skip-testing:Acceptance/Acceptance/testRecoverAfterNetworkTimeout
+    -skip-testing:Acceptance/Acceptance/testSearchEmptyResultsAndAppearancePersistence
   )
 fi
 if [[ $sdk == iphonesimulator || -n "${GH_UI_FIXTURE_FILE:-}" ]]; then

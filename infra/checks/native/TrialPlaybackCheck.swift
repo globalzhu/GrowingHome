@@ -94,6 +94,14 @@ import Foundation
       try await wait("content-addressed clip must play") { p.player.currentTime().seconds > 0.1 }
       precondition(TrialClipStream.matches(p.player.currentItem!, clip))
       try await wait("downloaded bytes should be available to the feed offline") { p.hasCompleteClip(clip) }
+      let interruptedItem = p.player.currentItem
+      p.suspend()
+      let stoppedAt = p.player.currentTime().seconds
+      try await Task.sleep(for: .milliseconds(240))
+      precondition(p.player.rate == 0 && abs(p.player.currentTime().seconds - stoppedAt) < 0.08)
+      p.display(clip, play: true, retainRecent: true)
+      precondition(p.player.currentItem === interruptedItem && p.hasCompleteClip(clip))
+      try await wait("resume must advance from the interrupted position") { p.player.currentTime().seconds > stoppedAt + 0.05 }
       p.display(following, play: true, retainRecent: true)
       p.clearPreload(keepCompleted: true)
       precondition(p.hasCompleteClip(clip))

@@ -32,6 +32,9 @@
       var observedPlaybackSeconds: Double?
       var pausesOver250ms: Int?
       var longestFrameGap: Double?
+      var longestGapPTSBefore: Double?
+      var longestGapPTSAfter: Double?
+      var longestGapSamplingInterval: Double?
       var longestSamplingInterval: Double?
       var loops: Int?
       var playbackTimes: [Double] = []
@@ -168,10 +171,13 @@
       let clock = ProcessInfo.processInfo
       var first: Double?, last: Double?, previousPTS: Double?
       var pauses = 0, loops = 0, longest = 0.0, maxInterval = 0.0
+      var intervalSinceFrame = 0.0
       var tick = clock.systemUptime
       while clock.systemUptime - selected < 30 {
         try await Task.sleep(for: .milliseconds(35))
         let now = clock.systemUptime
+        guard UIApplication.shared.applicationState == .active else { throw ProbeError.appInterrupted }
+        intervalSinceFrame = max(intervalSinceFrame, now - tick)
         maxInterval = max(maxInterval, now - tick)
         tick = now
         guard playback.player.currentItem === item else { throw ProbeError.itemReplaced }
@@ -186,7 +192,12 @@
             pts.seconds.isFinite, pts.seconds != previousPTS {
             if let last {
               let gap = now - last
-              longest = max(longest, gap)
+              if gap > longest {
+                longest = gap
+                sample.longestGapPTSBefore = previousPTS
+                sample.longestGapPTSAfter = pts.seconds
+                sample.longestGapSamplingInterval = intervalSinceFrame
+              }
               if gap > 0.25 { pauses += 1 }
             }
             if let previousPTS, pts.seconds < previousPTS { loops += 1 }
@@ -196,10 +207,16 @@
             }
             previousPTS = pts.seconds
             last = now
+            intervalSinceFrame = 0
           }
         }
         if let first, let last, now - first >= 6 {
           let tail = now - last
+          if tail > longest {
+            sample.longestGapPTSBefore = previousPTS
+            sample.longestGapPTSAfter = nil
+            sample.longestGapSamplingInterval = intervalSinceFrame
+          }
           sample.observedPlaybackSeconds = now - first
           sample.pausesOver250ms = pauses + (tail > 0.25 ? 1 : 0)
           sample.longestFrameGap = max(longest, tail)
@@ -212,7 +229,7 @@
     }
 
     private enum ProbeError: Error {
-      case itemUnavailable, itemReplaced, imageUnavailable, timedOut
+      case itemUnavailable, itemReplaced, imageUnavailable, timedOut, appInterrupted
     }
   }
 #endif

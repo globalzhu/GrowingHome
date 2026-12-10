@@ -21,7 +21,7 @@ struct PetAdoption: View {
             Text(pet.adoption == "可认养" ? "由管理员确认并登记认养人。" : "目前没有公开的认养人。")
           }
         }
-      }.scrollContentBackground(.hidden).background(PetPalette.canvas).navigationTitle("认养信息").toolbar {
+      }.listStyle(.insetGrouped).scrollContentBackground(.hidden).background(PetPalette.canvas).navigationTitle("认养信息").toolbar {
         ToolbarItem(placement: .topBarTrailing) { Button("关闭") { dismiss() } }
       }
     }
@@ -35,10 +35,11 @@ struct PublicCompanion: View {
     List {
       Section {
         Label(person.nickname, systemImage: "person.crop.circle.fill").font(.title2.bold())
-        Text("公开 ID " + person.id).font(.caption).textSelection(.enabled)
+        Text("公开 ID " + person.id).font(.footnote).foregroundStyle(PetPalette.secondary).textSelection(.enabled)
       }
       Section("认养的爱宠") {
-        ForEach(timeline.groups.filter { $0.owner?.id == person.id }) {
+        if timeline.nextCursor != nil { ProgressView("正在加载完整目录") }
+        ForEach(timeline.groups.filter { $0.petId == nil && $0.owner?.id == person.id }) {
           Text($0.displayName + " · " + $0.species)
         }
       }
@@ -46,7 +47,7 @@ struct PublicCompanion: View {
         NavigationLink("发私信") { PetConversation(person: person, token: token) }
           .accessibilityIdentifier("profile.message")
       }
-    }.scrollContentBackground(.hidden).background(PetPalette.canvas).navigationTitle("公开主页")
+    }.listStyle(.insetGrouped).scrollContentBackground(.hidden).background(PetPalette.canvas).navigationTitle("公开主页")
   }
 }
 struct PetConversation: View {
@@ -65,12 +66,12 @@ struct PetConversation: View {
       ScrollViewReader { proxy in
         ScrollView {
           LazyVStack(spacing: 10) {
-            if lines.isEmpty { Text("暂无私信").foregroundStyle(.secondary) }
+            if lines.isEmpty { Text("暂无私信").foregroundStyle(PetPalette.secondary) }
             ForEach(lines) { line in
               HStack {
                 if line.mine { Spacer(minLength: 36) }
-                Text(line.body).padding(12).background(
-                  line.mine ? PetPalette.accent.opacity(0.18) : Color.secondary.opacity(0.15),
+                Text(line.body).foregroundStyle(PetPalette.text).padding(12).background(
+                  line.mine ? PetPalette.bar : PetPalette.surface,
                   in: .rect(cornerRadius: 14))
                 if !line.mine { Spacer(minLength: 36) }
               }.id(line.id)
@@ -80,20 +81,20 @@ struct PetConversation: View {
           if let id = lines.last?.id { proxy.scrollTo(id, anchor: .bottom) }
         }
       }
-      if let error { Text(error).font(.footnote).foregroundStyle(.red) }
+      if let error { Text(error).font(.footnote).foregroundStyle(PetPalette.danger) }
       HStack {
-        TextField("写私信", text: $draft, axis: .vertical).textFieldStyle(.roundedBorder).focused(
+        TextField("写私信", text: $draft, prompt: Text("写私信").foregroundColor(PetPalette.secondary), axis: .vertical).textFieldStyle(.roundedBorder).focused(
           $composing
         ).accessibilityIdentifier("dm.text")
         Button {
           Task { await request(send: true) }
         } label: {
           Text("发送").frame(minWidth: 44, minHeight: 44)
-        }.buttonStyle(.borderedProminent).disabled(
+        }.buttonStyle(PetActionStyle()).disabled(
           sending || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || draft.count > 1000
         ).accessibilityIdentifier("dm.send")
-      }.padding()
+      }.padding(.horizontal).padding(.vertical, 8).background(PetPalette.surface)
     }.background(PetPalette.canvas).navigationTitle(person.nickname).navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItemGroup(placement: .keyboard) {

@@ -569,6 +569,130 @@ try {
     .locator(".kit-card")
     .getByText("去皮电子秤 × 2", { exact: true })
     .waitFor();
+  await button(page, "修改单元并重新生成").click();
+  await input("purpose").selectOption("bench");
+  await act(page, "kitChange", button(dialog, "生成硬件套装"));
+  await button(page, "调整套装与采购项").click();
+  for (const field of await dialog.locator('input[type="number"]').all()) {
+    if (Number(await field.inputValue()) > 0) await field.fill("0");
+  }
+  for (const field of await dialog.locator("select").all()) {
+    if (await field.inputValue()) await field.selectOption("");
+  }
+  for (const field of await dialog.getByRole("checkbox").all()) {
+    if (await field.isChecked()) await field.uncheck();
+  }
+  await input("GH-012").fill("2");
+  await act(page, "kitChange", button(dialog, "确认保存"));
+  await button(page, "下发采购单").click();
+  await dialog.getByRole("checkbox").check();
+  await act(page, "kitChange", button(dialog, "确认保存"));
+  const stockRow = page
+    .locator(".kit-card .flow")
+    .filter({ hasText: "去皮电子秤" });
+  for (const received of [1, 2]) {
+    await button(stockRow, "登记入库").click();
+    await input("model").fill("测试电子秤");
+    await input("qty").fill("1");
+    await input("paid").fill("10.25");
+    await act(page, "kitChange", button(dialog, "确认保存"));
+    await stockRow
+      .getByText(new RegExp("已入库 " + received + " / 2"))
+      .waitFor();
+    assert.ok(await button(page, "启用套装").isDisabled());
+  }
+  const lines = page.locator(".kit-line");
+  assert.equal(await lines.count(), 3);
+  for (const line of await lines.all()) {
+    await button(line, "核验").click();
+    await input("condition").selectOption("normal");
+    await input("treatment").selectOption("linear36");
+    await input("reason").fill("本机测试实物核验");
+    await act(page, "equipmentChange", button(dialog, "确认检测与折旧"));
+    await line.getByText("正常", { exact: true }).waitFor();
+  }
+  await button(page, "启用套装").click();
+  await dialog.getByRole("checkbox").check();
+  await act(page, "kitChange", button(dialog, "确认保存"));
+  await page
+    .locator(".kit-banner")
+    .getByText(/已启用/)
+    .waitFor();
+  const kit = (await direct(page, "kitList")).items[0];
+  const ledger: EquipmentSnapshot = await direct(page, "equipmentDesk");
+  assert.equal(kit.phase, "active");
+  assert.equal(kit.parts.length, 2);
+  const applied = ledger.assets.filter((a) => a.order_id === kit.issued[0]);
+  assert.equal(applied.length, 2);
+  assert.ok(
+    applied.every(
+      (a) => a.inventory?.start_day && a.inventory.condition === "normal",
+    ),
+  );
+  assert.equal(
+    applied.reduce((n, a) => n + (a.paid_minor ?? 0), 0),
+    2050,
+  );
+  await button(page, "暂停套装").click();
+  await act(page, "kitChange", button(dialog, "确认保存"));
+  await page
+    .locator(".kit-banner")
+    .getByText(/已暂停/)
+    .waitFor();
+  console.log(
+    "PASS · PC revise, issue, two partial receipts, block before inspection, activate and pause with asset costs and depreciation",
+  );
+  await button(page, "添加容器或硬件品类").click();
+  await input("name").fill("第二只玻璃缸");
+  await act(page, "kitCatalog", button(dialog, "确认保存"));
+  await button(page, "新建饲养单元").click();
+  for (const [field, value] of Object.entries({
+    name: "第二个测试单元",
+    species: "孔雀鱼",
+    age: "成年",
+    count: "2",
+    length: "100",
+    width: "60",
+    height: "50",
+  }))
+    await input(field).fill(value);
+  const secondContainer = await input("container")
+    .getByRole("option", { name: /第二只玻璃缸/ })
+    .getAttribute("value");
+  assert.ok(secondContainer);
+  await input("container").selectOption(secondContainer);
+  await act(page, "kitChange", button(dialog, "生成硬件套装"));
+  await button(page, "测试单元").click();
+  const chosen = page.getByRole("button", {
+    name: "测试单元",
+    exact: true,
+    pressed: true,
+  });
+  await chosen.waitFor();
+  const priorContainer = page
+    .locator(".kit-line")
+    .filter({ hasText: "测试玻璃缸" });
+  await button(priorContainer, "核验").click();
+  await input("reason").fill("复检当前选择的单元");
+  await Promise.all([
+    page.waitForResponse(
+      (r) =>
+        new URL(r.url()).pathname === path("kitList") &&
+        r.request().method() === "GET",
+    ),
+    act(page, "equipmentChange", button(dialog, "确认检测与折旧")),
+  ]);
+  await priorContainer.waitFor();
+  await chosen.waitFor();
+  assert.equal(
+    await page
+      .getByRole("button", { name: "第二个测试单元" })
+      .getAttribute("aria-pressed"),
+    "false",
+  );
+  console.log(
+    "PASS · inspecting a device retains the selected unit with two units present",
+  );
   await direct(finance, "kitList", "", 403);
   await act(page, "staffLogout", button(page, "退出"));
   await page.reload();
