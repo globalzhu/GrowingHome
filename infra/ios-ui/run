@@ -27,6 +27,15 @@ common=(-project infra/ios-ui/Acceptance.xcodeproj -scheme Acceptance -configura
   -destination "$dest" -parallel-testing-enabled NO -derivedDataPath "$out/build-$sdk"
   "GH_APP_BUNDLE=$app" "${opt[@]}")
 skip=()
+if [[ "${3:-}" != testVideoQualitySelection ]]; then
+  skip+=(-skip-testing:Acceptance/Acceptance/testVideoQualitySelection)
+fi
+if [[ "${3:-}" != testPublishedQualityMenuReadOnly ]]; then
+  skip+=(-skip-testing:Acceptance/Acceptance/testPublishedQualityMenuReadOnly)
+fi
+if [[ "${3:-}" != testPublishedMontageAlbumAudioReadOnly ]]; then
+  skip+=(-skip-testing:Acceptance/Acceptance/testPublishedMontageAlbumAudioReadOnly)
+fi
 if [[ "${3:-}" != testFollowedPetPortraitReadOnly ]]; then
   skip+=(-skip-testing:Acceptance/Acceptance/testFollowedPetPortraitReadOnly)
 fi

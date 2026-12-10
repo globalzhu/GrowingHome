@@ -66,6 +66,7 @@ struct PetChannel: Codable, Identifiable {
   var portrait: String? = nil
   var petIdentity: String { petId ?? id }
   let petId: String?
+  var compactClip: String? = nil
   let clip: String?
   let name, title, intro, format, liveNote, capability: String?
   let pages: [TrialPage]?
@@ -74,6 +75,10 @@ struct PetChannel: Codable, Identifiable {
   let adoption: String?
   let owner: TrialPerson?
   var displayName: String { name ?? species }
+  var compactMovie: URL? {
+    guard let compactClip, compactClip.wholeMatch(of: #/asset-[a-f0-9]{64}\.mp4/#) != nil else { return nil }
+    return URL(string: PetService.apiBase + "/app/v1/assets/" + compactClip)
+  }
   var movie: URL? {
     guard let clip, clip.wholeMatch(of: #/[A-Za-z0-9_-]{1,80}\.mp4/#) != nil else { return nil }
     if clip.wholeMatch(of: #/asset-[a-f0-9]{64}\.mp4/#) != nil {

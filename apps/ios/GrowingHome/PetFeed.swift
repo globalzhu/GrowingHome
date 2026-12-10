@@ -96,12 +96,22 @@ struct PetFeed: View {
   private var channels: [PetChannel] { cardList.channels }
   private var overMedia: Bool { tab == .home && (timeline == nil || !channels.isEmpty) }
   private var current: PetChannel? { cardList.card(selected) }
+  @AppStorage("trial.video.quality") private var quality = "auto"
+  private func movie(for card: PetChannel) -> URL? {
+    guard let master = card.movie, let compact = card.compactMovie else { return card.movie }
+    if !online {
+      if playback.source == master || playback.hasCompleteClip(master) { return master }
+      if playback.source == compact || playback.hasCompleteClip(compact) { return compact }
+    }
+    if quality == "auto" && limited && playback.hasCompleteClip(master) { return master }
+    return quality == "compact" || (quality == "auto" && limited) ? compact : master
+  }
   private var video: URL? {
     guard tab == .home, scene == .active, live == nil, keeperPet == nil, adoptionPet == nil, peer == nil
     else { return nil }
     if timeline == nil { return TrialPlayback.opening }
     guard let c = current, (c.format ?? "video") == "video" else { return nil }
-    if let movie = c.movie { return online || playback.source == movie || movie.isFileURL || playback.hasCompleteClip(movie) ? movie : nil }
+    if let movie = movie(for: c) { return online || playback.source == movie || movie.isFileURL || playback.hasCompleteClip(movie) ? movie : nil }
     return TrialPlayback.bloom
   }
 
@@ -197,13 +207,13 @@ struct PetFeed: View {
         }
       }
       .sheet(item: $contextPet) { c in
-        FeedPlaybackMenu(video: (c.format ?? "video") == "video", rate: chosenRate, setRate: { rate in
+        FeedPlaybackMenu(video: (c.format ?? "video") == "video", hasCompact: c.compactMovie != nil, quality: $quality, rate: chosenRate, setRate: { rate in
           chosenRate = rate
           lockedSpeed = false
           playback.setSpeed(rate)
           contextPet = nil
         }, focus: { clean = true; contextPet = nil }, close: { contextPet = nil })
-        .presentationDetents([.height((c.format ?? "video") == "video" ? 320 : 265)]).presentationDragIndicator(.visible)
+        .presentationDetents([.height((c.format ?? "video") == "video" ? (c.compactMovie != nil ? 385 : 320) : 265)]).presentationDragIndicator(.visible)
       }
       .sheet(item: $panel) { value in directory(value).tint(PetPalette.accent) }
       .sheet(
@@ -402,7 +412,7 @@ struct PetFeed: View {
   }
   private func updatePlayback() {
     let track = tab == .home && scene == .active ? current?.albumTrack : nil
-    session.album.select(track, work: track == nil ? nil : current?.id, play: activeAlbum != nil)
+    if track == nil { session.album.select(nil) }
     guard scene == .active else {
       if scene == .inactive {
         playback.suspend()
@@ -418,11 +428,14 @@ struct PetFeed: View {
     let allowPreload = canRetain && !limited && online
     playback.setMuted(muted)
     playback.display(video, play: canPlay, retainRecent: canRetain, card: current?.id)
+    if let track {
+      session.album.select(track, work: current?.id, play: activeAlbum != nil)
+    }
     guard allowPreload else { playback.clearPreload(keepCompleted: keepBytes, keepRecent: canRetain); return }
     guard video == nil || playback.ready,
       let i = cardList.index(of: current?.id) else { return }
     let upcoming = channels.dropFirst(i + 1).first { ($0.format ?? "video") == "video" }
-    playback.warm(upcoming.map { $0.movie ?? TrialPlayback.bloom }, card: upcoming?.id)
+    playback.warm(upcoming.map { movie(for: $0) ?? TrialPlayback.bloom }, card: upcoming?.id)
   }
   private func pager(footerHeight: CGFloat) -> some View {
     GeometryReader { geo in
@@ -476,13 +489,22 @@ struct PetFeed: View {
   private func card(_ c: PetChannel, size: CGSize, footerHeight: CGFloat) -> some View {
     ZStack(alignment: .bottomLeading) {
       if c.format == "album" {
-        TrialAlbum(channel: c, shelf: posters, online: online, selection: Binding(
-          get: { albumPosition?.card == c.id ? albumPosition?.page ?? 0 : 0 },
-          set: { page in
-            guard current?.id == c.id else { return }
-            let previous = albumPosition.flatMap { $0.card == c.id ? $0.page : nil } ?? 0
-            if previous != page { albumPosition = (c.id, page, page > previous ? 1 : -1) }
-          }), retry: updateCovers)
+        VStack(alignment: .leading, spacing: 0) {
+          TrialAlbum(channel: c, shelf: posters, online: online, selection: Binding(
+            get: { albumPosition?.card == c.id ? albumPosition?.page ?? 0 : 0 },
+            set: { page in
+              guard current?.id == c.id else { return }
+              let previous = albumPosition.flatMap { $0.card == c.id ? $0.page : nil } ?? 0
+              if previous != page { albumPosition = (c.id, page, page > previous ? 1 : -1) }
+            }), retry: updateCovers)
+          if !quiet {
+            caption(c).padding(.leading, 12).padding(.trailing, 66)
+              .padding(.vertical, 8)
+          }
+        }
+        .padding(.top, quiet ? 0 : 82)
+        .padding(.bottom, quiet ? 0 : footerHeight)
+        .background(PetPalette.mediaBackdrop)
       } else {
         if c.pages?.first?.url != nil {
           TrialPosterPhoto(shelf: posters, url: c.pages?.first?.url) {
@@ -492,7 +514,7 @@ struct PetFeed: View {
           art("dawn", size)
         }
         if (c.format ?? "video") == "video" {
-          let url = c.movie ?? TrialPlayback.bloom
+          let url = movie(for: c) ?? TrialPlayback.bloom
           PetMovie(playback: playback, url: url, card: c.id).id(url).allowsHitTesting(false)
         }
         touchSurface(c)
@@ -502,12 +524,14 @@ struct PetFeed: View {
           ).allowsHitTesting(false)
         }
       }
-      LinearGradient(
-        colors: [PetPalette.mediaShade.opacity(0.25), .clear, .clear, PetPalette.mediaShade.opacity(0.77)],
-        startPoint: .top, endPoint: .bottom
-      ).allowsHitTesting(false)
-      if !quiet { caption(c).padding(.leading, 12).padding(.bottom, footerHeight + 8)
-        .frame(width: size.width * 0.80, alignment: .leading) }
+      if c.format != "album" {
+        LinearGradient(
+          colors: [PetPalette.mediaShade.opacity(0.25), .clear, .clear, PetPalette.mediaShade.opacity(0.77)],
+          startPoint: .top, endPoint: .bottom
+        ).allowsHitTesting(false)
+        if !quiet { caption(c).padding(.leading, 12).padding(.bottom, footerHeight + 8)
+          .frame(width: size.width * 0.80, alignment: .leading) }
+      }
 
     }.frame(width: size.width, height: size.height)
       .overlay { if !quiet { controls(c, size: size) } }
@@ -774,19 +798,44 @@ struct PetFeed: View {
         }.accessibilityIdentifier("keeper.open." + c.id)
         Text("内测素材").font(.system(size: 10, weight: .medium)).foregroundStyle(.white.opacity(0.85))
         if c.format == "video" || c.albumTrack != nil {
-          FeedMediaStatus(playback: playback, channel: c, active: current?.id == c.id, online: online) { url in
+          FeedMediaStatus(playback: playback, channel: c, movie: movie(for: c), active: current?.id == c.id, online: online) { url in
             paused = false
             playback.retry(url, play: !sheet)
           }
         }
       }
-      Text(c.title ?? c.species).lineLimit(expandedID == c.id ? nil : 1)
-      HStack(alignment: .lastTextBaseline, spacing: 4) {
-        Text(c.intro ?? c.species).lineLimit(expandedID == c.id ? nil : 1)
-        Button(expandedID == c.id ? "收起" : "展开") { expandedID = expandedID == c.id ? nil : c.id }
-          .fontWeight(.bold).fixedSize().accessibilityLabel(expandedID == c.id ? "收起文案" : "展开文案")
+      if c.format == "album", let pages = c.pages, !pages.isEmpty {
+        let index = min(max(0, albumPosition?.card == c.id ? albumPosition?.page ?? 0 : 0), pages.count - 1)
+        let page = pages[index]
+        HStack(alignment: .firstTextBaseline) {
+          Text(c.title ?? c.species).font(.subheadline.weight(.semibold)).lineLimit(1)
+          Spacer(minLength: 4)
+          Text("\(index + 1) / \(pages.count) · 图文").font(.caption2).monospacedDigit()
+        }
+        if expandedID == c.id {
+          ScrollView {
+            VStack(alignment: .leading, spacing: 6) {
+              Text(page.text)
+              if let intro = c.intro { Text(intro) }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+          }.font(.footnote).frame(height: 86)
+          Button("收起") { expandedID = nil }.font(.footnote.weight(.semibold)).accessibilityLabel("收起文案")
+        } else {
+          HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Text(page.text).font(.footnote).lineLimit(1).accessibilityIdentifier("album.caption." + c.id)
+            Spacer(minLength: 0)
+            Button("展开") { expandedID = c.id }.font(.footnote.weight(.semibold)).accessibilityLabel("展开文案")
+          }
+        }
+      } else {
+        Text(c.title ?? c.species).lineLimit(expandedID == c.id ? nil : 1)
+        HStack(alignment: .lastTextBaseline, spacing: 4) {
+          Text(c.intro ?? c.species).lineLimit(expandedID == c.id ? nil : 1)
+          Button(expandedID == c.id ? "收起" : "展开") { expandedID = expandedID == c.id ? nil : c.id }
+            .fontWeight(.bold).fixedSize().accessibilityLabel(expandedID == c.id ? "收起文案" : "展开文案")
+        }
+        if expandedID == c.id { Text(c.species + " · " + (c.adoption ?? "暂不开放")).font(.caption) }
       }
-      if expandedID == c.id { Text(c.species + " · " + (c.adoption ?? "暂不开放")).font(.caption) }
     }.font(.system(size: 14)).shadow(color: .black.opacity(0.85), radius: 2, y: 1)
   }
   private func controls(_ c: PetChannel, size: CGSize) -> some View {
@@ -1438,7 +1487,7 @@ private struct TrialAlbum: View {
             PetPalette.mediaBackdrop
             if let url = p.url {
               if let image = shelf.image(url) {
-                Image(uiImage: image).resizable().scaledToFill()
+                Image(uiImage: image).resizable().scaledToFit()
                   .frame(width: geo.size.width, height: geo.size.height).clipped()
                   .accessibilityLabel("第 \(i+1) 张图片").accessibilityIdentifier("album.image.\(channel.id).\(i)")
               } else if !online {
@@ -1450,14 +1499,8 @@ private struct TrialAlbum: View {
               }
             } else if p.image == "dawn" || p.image == "dusk" {
               Image(p.image == "dusk" ? "BloomDusk.jpg" : "BloomPoster.jpg").resizable()
-                .scaledToFill().frame(width: geo.size.width, height: geo.size.height).clipped()
+                .scaledToFit().frame(width: geo.size.width, height: geo.size.height).clipped()
             }
-            VStack {
-              Text("\(i+1) / \(pages.count) · 图文").font(.caption.bold())
-              Text(p.text).font(.title3.bold())
-            }.foregroundStyle(.white).multilineTextAlignment(.center)
-              .padding(12).background(.black.opacity(0.68), in: .rect(cornerRadius: 12))
-              .padding(.horizontal, 24)
           }.tag(i)
         }
       }.tabViewStyle(.page(indexDisplayMode: .never))
@@ -1470,6 +1513,7 @@ private struct FeedMediaStatus: View {
   @State private var audio: (url: URL, present: Bool)?
   @ObservedObject var playback: TrialPlayback
   let channel: PetChannel
+  let movie: URL?
   let active, online: Bool
   let retry: (URL) -> Void
 
@@ -1484,7 +1528,7 @@ private struct FeedMediaStatus: View {
             !Task.isCancelled, playback.player.currentItem === item else { return }
           audio = (url, !tracks.isEmpty)
         }
-      if active, let url = channel.movie, !url.isFileURL {
+      if active, let url = movie, !url.isFileURL {
         if !online && !playback.ready && !playback.hasCompleteClip(url) {
           Text("等待网络").font(.caption2)
         } else if playback.source == url && (playback.hint == .failed || playback.hint == .stalled) {
@@ -1498,19 +1542,19 @@ private struct FeedMediaStatus: View {
     }
   }
   private var inspectedURL: URL? {
-    guard active, playback.ready, playback.source == channel.movie else { return nil }
-    return channel.movie
+    guard active, playback.ready, playback.source == movie else { return nil }
+    return movie
   }
   private var soundLabel: String {
     let label = channel.soundMode == "preset" ? "内置配乐" : channel.soundMode == "custom" ? "自定义音轨" : "原声"
     if channel.albumTrack != nil { return muted ? "播放已静音" : label }
-    guard channel.movie != nil else { return "原创动态插画" }
+    guard movie != nil else { return "原创动态插画" }
     guard let url = inspectedURL, let audio, audio.url == url else { return "爱宠影像" }
     if !audio.present { return "原片无声" }
     return muted ? "播放已静音" : label
   }
   private func mediaStatus(_ channel: PetChannel, active: Bool) -> String {
-    guard active, playback.ready, playback.source == (channel.movie ?? TrialPlayback.bloom) else { return "等待画面" }
+    guard active, playback.ready, playback.source == (movie ?? TrialPlayback.bloom) else { return "等待画面" }
     #if DEBUG
       if PetPlaybackProbe.inspectItem { return playback.itemStamp }
     #endif

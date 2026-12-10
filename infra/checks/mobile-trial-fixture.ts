@@ -284,7 +284,7 @@ try {
       .filter({ has: page.locator("summary").filter({ hasText: title }) });
     await existing.locator("summary").click();
     await existing.getByLabel("声音来源").selectOption("preset");
-    await existing.getByLabel("内置曲目").selectOption("ripples");
+    await existing.getByLabel("内置曲目").selectOption("tide");
     const tune = existing.locator("audio");
     await tune.evaluate(async (el:HTMLAudioElement) => { await el.play(); el.pause(); });
     await existing.getByLabel("在手机展示").check();
@@ -305,6 +305,9 @@ try {
     assert.equal((await publicRead(asset)).status(), 404);
     const albumTitle = "隔离验收饲养图记";
     await editor.getByLabel("内容形式").selectOption("album");
+    await editor.getByLabel("声音来源").selectOption("original");
+    await editor.getByLabel("声音来源").selectOption("preset");
+    assert.equal(await editor.getByLabel("内置曲目").inputValue(), "willow");
     await editor.getByLabel("标题", { exact: true }).fill(albumTitle);
     await editor.getByLabel("声音来源").selectOption("custom");
     await editor.getByLabel(/自定义音轨（/).setInputFiles("services/api/media/presets/preset-morning.m4a");

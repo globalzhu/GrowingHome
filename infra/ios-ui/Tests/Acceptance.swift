@@ -224,6 +224,50 @@ import Vision
         XCTAssertEqual(returned.value as? String, identity)
     }
 
+    func testPublishedQualityMenuReadOnly() throws {
+        let pager = app.collectionViews["pet.feed.pager"]
+        XCTAssertTrue(pager.waitForExistence(timeout: 15))
+        let status = app.staticTexts["media.status.guppy"]
+        for _ in 0..<8 {
+            if status.exists { break }
+            pager.swipeUp()
+        }
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value BEGINSWITH %@", "画面就绪"), object: status)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 20), .completed)
+        capture("published-aquarium-master")
+        point(0.5, 0.42).press(forDuration: 0.8)
+        let picker = app.segmentedControls["feed.quality"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        for label in ["自动", "高清", "省流"] { XCTAssertTrue(picker.buttons[label].exists) }
+        capture("published-quality-menu")
+        app.buttons["关闭"].firstMatch.tap()
+    }
+
+    func testPublishedMontageAlbumAudioReadOnly() throws {
+        let pager = app.collectionViews["pet.feed.pager"]
+        let video = app.staticTexts["media.status.razor"]
+        XCTAssertTrue(video.waitForExistence(timeout: 20))
+        Thread.sleep(forTimeInterval: 7)
+        pager.swipeUp()
+        let image = app.images["album.image.painted-1.0"]
+        let caption = app.staticTexts["album.caption.painted-1"]
+        XCTAssertTrue(image.waitForExistence(timeout: 15))
+        XCTAssertTrue(caption.exists)
+        XCTAssertLessThanOrEqual(image.frame.maxY, caption.frame.minY + 1)
+        capture("album-photo-and-caption")
+        Thread.sleep(forTimeInterval: 3)
+        point(0.78, 0.40).press(forDuration: 0.08, thenDragTo: point(0.20, 0.40))
+        XCTAssertTrue(app.images["album.image.painted-1.1"].waitForExistence(timeout: 10))
+        app.buttons["展开文案"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["收起文案"].firstMatch.exists)
+        app.buttons["收起文案"].firstMatch.tap()
+        Thread.sleep(forTimeInterval: 2)
+        pager.swipeDown()
+        XCTAssertTrue(video.waitForExistence(timeout: 10))
+        Thread.sleep(forTimeInterval: 7)
+        capture("returned-to-montage")
+    }
+
     func testPublishedAlbumsReadOnly() async throws {
         try XCTSkipUnless(guestEntry.waitForExistence(timeout: 10), "Requires a guest session")
         struct Feed: Decodable {
@@ -446,6 +490,24 @@ import Vision
         }
     }
 
+    func testVideoQualitySelection() throws {
+        guard ProcessInfo.processInfo.environment["GH_TRIAL_LOCAL_PORT"] != nil else { throw XCTSkip("Requires rendition fixture") }
+        let badge = app.staticTexts["media.status.clip-a"]
+        XCTAssertTrue(badge.waitForExistence(timeout: 15))
+        func select(_ title: String) {
+            point(0.5, 0.42).press(forDuration: 0.8)
+            let picker = app.segmentedControls["feed.quality"]
+            XCTAssertTrue(picker.waitForExistence(timeout: 5))
+            picker.buttons[title].tap()
+            app.buttons["关闭"].firstMatch.tap()
+            XCTAssertTrue(badge.waitForExistence(timeout: 8))
+            Thread.sleep(forTimeInterval: 2)
+        }
+        select("省流")
+        select("高清")
+        select("自动")
+    }
+
     func testAlbumSoundNavigation() throws {
         guard ProcessInfo.processInfo.environment["GH_TRIAL_LOCAL_PORT"] != nil else { throw XCTSkip("Requires the album fixture") }
         let pager = app.collectionViews["pet.feed.pager"]
@@ -455,6 +517,9 @@ import Vision
         XCTAssertTrue(badge.waitForExistence(timeout:10))
         XCTAssertEqual(badge.label,"自定义音轨")
         XCTAssertTrue(app.images["album.image.album-b.0"].waitForExistence(timeout:12))
+        let caption = app.staticTexts["album.caption.album-b"]
+        XCTAssertTrue(caption.exists)
+        XCTAssertLessThanOrEqual(app.images["album.image.album-b.0"].frame.maxY, caption.frame.minY + 1)
         point(0.75,0.40).press(forDuration:0.06,thenDragTo:point(0.2,0.4))
         XCTAssertTrue(app.images["album.image.album-b.1"].waitForExistence(timeout:12))
         pager.swipeUp()
@@ -495,10 +560,27 @@ import Vision
         // Wait for verified full downloads. Partly received files are cold misses.
         // Re-enter the films once to complete any transfer cancelled by fast swiping.
         pager.swipeDown(); movie("clip-c")
+        func completed() async throws -> Int {
+            try JSONDecoder().decode([String].self, from: await URLSession.shared.data(from: ready).0).count
+        }
         for _ in 0..<100 {
-            if try JSONDecoder().decode([String].self, from: await URLSession.shared.data(from: ready).0).count == 5 { break }
+            if try await completed() == 5 { break }
             try await Task.sleep(for: .milliseconds(100))
         }
+        if try await completed() < 5 {
+            // A full HD clip can take almost a minute at 128 KiB/s. Finish watching
+            // the first clip before classifying its next visit as a cache hit.
+            pager.swipeDown(); photo("album-b", 1)
+            pager.swipeDown(); movie("clip-a")
+            for _ in 0..<150 {
+                if try await completed() == 5 { break }
+                try await Task.sleep(for: .milliseconds(500))
+            }
+            pager.swipeUp(); photo("album-b", 1)
+            pager.swipeUp(); movie("clip-c")
+        }
+        let completedBeforeBlocking = try await completed()
+        XCTAssertEqual(completedBeforeBlocking, 5)
         var req = URLRequest(url: try XCTUnwrap(URL(string: root + "block")))
         req.httpMethod = "POST"
         let (_, response) = try await URLSession.shared.data(for: req)

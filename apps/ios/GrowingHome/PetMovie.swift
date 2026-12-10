@@ -20,7 +20,7 @@ enum TrialMediaAudio {
 /// One visible player, one upcoming work and one recently viewed work.
 @MainActor final class TrialPlayback: ObservableObject {
   static let bloom = Bundle.main.url(forResource: "Bloom", withExtension: "mp4")!
-  static let opening = Bundle.main.url(forResource: "asset-7a4947d79627684bdb611fe7c89168df86ff2cea740ffdffbb17201ca571f5da", withExtension: "mp4") ?? bloom
+  static let opening = Bundle.main.url(forResource: "asset-09127c0020798c9876ffa2b50ca5dbdeed1414fc455274572d058dd8c41785c7", withExtension: "mp4") ?? bloom
   private(set) var player = AVPlayer()
   fileprivate var prepared: (url: URL, player: AVPlayer, card: String?)?
   private var previous: (url: URL, player: AVPlayer)?
@@ -180,6 +180,7 @@ enum TrialMediaAudio {
     }
     let sourceChanged = source != url
     if sourceChanged {
+      let resume = !cardChanged && card != nil && source != nil ? player.currentTime() : .zero
       let isUpcoming = prepared?.url == url
       let candidate = isUpcoming ? prepared?.player : (previous?.url == url ? previous?.player : nil)
       let next = candidate?.currentItem?.status == .failed ? nil : candidate
@@ -215,6 +216,7 @@ enum TrialMediaAudio {
       sign = id
       os_signpost(.begin, log: movieLog, name: "VideoFirstFrame", signpostID: id)
       install(item)
+      if resume.isNumeric && resume.seconds > 0 { player.seek(to: resume) }
       if !url.isFileURL {
         timeout = Task {
           do { try await Task.sleep(for: .milliseconds(1200)) } catch { return }
@@ -405,7 +407,8 @@ fileprivate final class TrialSurface: UIView {
     playback.surfaces.add(self)
     expected = url
     self.card = card
-    screen.videoGravity = .resizeAspectFill
+    screen.videoGravity = .resizeAspect
+    screen.backgroundColor = UIColor.black.cgColor
     refresh()
     layerObserver = screen.observe(\.isReadyForDisplay, options: [.initial, .new]) {
       [weak self] _, _ in Task { @MainActor in self?.refresh() }

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import {
+  calmingPresets,
   presetNames,
   selectedTrack,
   type TrialSound,
@@ -66,7 +67,7 @@ function SoundEditor({
             setPreview(undefined);
             switch (e.target.value) {
               case "preset":
-                change({ mode: "preset", preset: "morning" });
+                change({ mode: "preset", preset: "willow" });
                 break;
               case "custom":
                 change({ mode: "custom", track: "" });
@@ -95,11 +96,13 @@ function SoundEditor({
               })
             }
           >
-            {Object.entries(presetNames).map(([key, label]) => (
-              <option key={key} value={key}>
-                {label}
-              </option>
-            ))}
+            {Object.entries(presetNames)
+              .filter(([key]) => key in calmingPresets || key === value.preset)
+              .map(([key, label]) => (
+                <option key={key} value={key}>
+                  {label}
+                </option>
+              ))}
           </select>
         </label>
       )}
@@ -261,9 +264,17 @@ function Editor({ pet, desk }: { pet: TrialPet; desk: Desk }) {
         内容形式
         <select
           value={content.format}
-          onChange={(e) =>
-            field("format", e.target.value as TrialContent["format"])
-          }
+          onChange={(e) => {
+            const format = e.target.value as TrialContent["format"];
+            set((old) => ({
+              ...old,
+              format,
+              sound:
+                format === "album" && !selectedTrack(old.sound)
+                  ? { mode: "preset", preset: "willow" }
+                  : old.sound,
+            }));
+          }}
         >
           <option value="video">短视频</option>
           <option value="album">图文</option>
@@ -281,7 +292,7 @@ function Editor({ pet, desk }: { pet: TrialPet; desk: Desk }) {
       )}
       {content.format === "video" && (
         <label>
-          上传短视频（MP4，最多 7 MiB）
+          上传短视频（MP4，最多 7 MiB，建议原片短边至少 720 像素）
           <input
             disabled={desk.busy}
             type="file"
@@ -535,7 +546,7 @@ function VideoForm({
             />
           </label>
           <label>
-            视频文件（MP4，最多 7 MiB）
+            视频文件（MP4，最多 7 MiB，建议原片短边至少 720 像素）
             <input
               disabled={desk.busy}
               type="file"

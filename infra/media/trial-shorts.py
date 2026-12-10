@@ -3,6 +3,7 @@ Usage: python trial-shorts.py SOURCE_DIR OUTPUT_DIR (Pillow + ffmpeg on PATH or 
 """
 from pathlib import Path
 import hashlib, json, os, shutil, subprocess, sys
+from montage_audio import score_tail
 from PIL import Image, ImageDraw, ImageFont
 
 src, out = (Path(s).resolve() for s in sys.argv[1:])
@@ -64,7 +65,7 @@ parts=["intro-pond","intro-fin","intro-razor"]
 ffmpeg("-f","concat","-safe","1","-i",out/"concat.txt","-c","copy","-movflags","+faststart",
        "-metadata","comment=Wildlife field-guide montage. Individual credits in picture. See docs/trial-shorts.md.",out/"neighbors.mp4")
 # Only the painted-turtle recording contains audible samples in these edits.
-# The still and the aquarium recording stay quiet at their original positions.
+# Score the remaining two shots after restoring the field recording.
 for name, start, field_seconds, duration in [("pond", 6, 11, 11), ("neighbors", .35, 4.8, 12.2)]:
     video = out / (name + ".mp4")
     voiced = out / (name + "-sound.mp4")
@@ -72,6 +73,8 @@ for name, start, field_seconds, duration in [("pond", 6, 11, 11), ("neighbors", 
            "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "96k",
            "-af", "volume=19dB,apad", "-t", duration, "-movflags", "+faststart", voiced)
     voiced.replace(video)
+score_tail(ff, out/"neighbors.mp4", out/"neighbors-scored.mp4")
+(out/"neighbors-scored.mp4").replace(out/"neighbors.mp4")
 for name in ("neighbors","pond","fin"):
     p=out/(name+".mp4")
     if not 16000 < p.stat().st_size <= 7*1024**2: raise ValueError("Invalid encoded size")

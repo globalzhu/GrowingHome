@@ -166,7 +166,8 @@ struct FeedAuthorDrawer: View {
 
 struct FeedPlaybackMenu: View {
   @AppStorage(TrialMediaAudio.muteKey) private var muted = false
-  let video: Bool
+  let video, hasCompact: Bool
+  @Binding var quality: String
   let rate: Float
   let setRate: (Float) -> Void
   let focus, close: () -> Void
@@ -178,6 +179,13 @@ struct FeedPlaybackMenu: View {
         Button("关闭", action: close)
       }
       Toggle("静音播放", isOn: $muted).accessibilityIdentifier("feed.mute")
+      if video && hasCompact {
+        Picker("播放画质", selection: $quality) {
+          Text("自动").tag("auto")
+          Text("高清").tag("master")
+          Text("省流").tag("compact")
+        }.pickerStyle(.segmented).accessibilityIdentifier("feed.quality")
+      }
       if video {
         Label("播放速度", systemImage: "speedometer")
         HStack(spacing: 0) {

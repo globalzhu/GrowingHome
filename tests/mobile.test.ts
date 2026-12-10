@@ -179,6 +179,14 @@ test("Mobile trial invitations, publishing, account isolation, reversible marks 
         staff,
       );
       assert.deepEqual(await asset(), { code: 206, size: 32 });
+      let compact: string | undefined;
+      if (format === "mp4") {
+        const feed = (await call("/app/v1/feed", 200)).json.groups;
+        compact = feed.find((card: { id: string }) => card.id === pet.id).compactClip;
+        assert.match(compact ?? "", /^asset-[a-f0-9]{64}\.mp4$/);
+        assert.notEqual(compact, name);
+        assert.deepEqual(await asset(compact), { code: 206, size: 32 });
+      }
       if (format === "mp4")
         assert.deepEqual(await asset(cover), { code: 206, size: 32 });
       await call(
@@ -188,6 +196,7 @@ test("Mobile trial invitations, publishing, account isolation, reversible marks 
         staff,
       );
       assert.equal((await asset()).code, 404);
+      if (compact) assert.equal((await asset(compact)).code, 404);
       if (format === "mp4") assert.equal((await asset(cover)).code, 404);
       await call(
         adminBase + "/" + pet.id,

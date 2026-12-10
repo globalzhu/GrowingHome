@@ -15,6 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("simulator")
+parser.add_argument("--quality", action="store_true", help="switch between two distinct video renditions")
 parser.add_argument("--album-sound", action="store_true", help="exercise album audio through horizontal and vertical swipes")
 parser.add_argument("--continuity", action="store_true", help="measure decoded frame delivery in a fresh process")
 parser.add_argument("--sound-catalog", type=Path, help="JSON list of audited local assets (asset, title, audible)")
@@ -123,6 +124,13 @@ with tempfile.TemporaryDirectory() as directory:
         movies.append(asset(sample.read_bytes(), ".mp4"))
     images = [asset((media / name).read_bytes(), ".jpg") for name in ("OpeningAquarium.jpg","BloomDusk.jpg","BloomPoster.jpg")]
     cards = [card("clip-a",movies[0]),card("album-b",pages=images[:2]),card("clip-c",movies[1]),card("album-d",pages=images[2:])]
+    if args.quality:
+        compact = tmp / "compact.mp4"
+        subprocess.run([os.environ.get("FFMPEG", "ffmpeg"), "-v", "error", "-i", str(tmp / "0.mp4"),
+                        "-vf", "scale=-2:240", "-c:v", "libx264", "-crf", "26", "-c:a", "copy",
+                        "-movflags", "+faststart", str(compact)], check=True)
+        compact_name = asset(compact.read_bytes(), ".mp4")
+        cards[0]["compactClip"] = compact_name
     if args.album_sound:
         def unique_track(preset):
             track = tmp / (preset + ".m4a")
@@ -176,8 +184,11 @@ with tempfile.TemporaryDirectory() as directory:
         config = tmp / "fixture.json"
         config.write_text(json.dumps(dict(fixture=fixture,invite="WEAK-FEED-FIXTURE")))
         config.chmod(0o600)
-        outcome = subprocess.run(["infra/ios-ui/run","sim",args.simulator,"testAlbumSoundNavigation" if args.album_sound else "testFeedSoundTracks" if args.sound_catalog else "testWeakMixedFeedRevisit"],
+        outcome = subprocess.run(["infra/ios-ui/run","sim",args.simulator,"testVideoQualitySelection" if args.quality else "testAlbumSoundNavigation" if args.album_sound else "testFeedSoundTracks" if args.sound_catalog else "testWeakMixedFeedRevisit"],
             cwd=root, env={**os.environ,"GH_UI_FIXTURE_FILE":str(config),"GH_TRIAL_LOCAL_PORT":str(server.server_port)})
+        if args.quality:
+            print("Requested master and compact:", counts.get(movies[0], 0), counts.get(compact_name, 0), flush=True)
+            sys.exit(outcome.returncode or int(not all(counts.get(t) for t in [movies[0], compact_name])))
         if args.album_sound:
             print("Two album tracks downloaded:", [counts.get(t, 0) for t in (fixture_track, other_track)], flush=True)
             sys.exit(outcome.returncode or int(any(counts.get(t, 0) != 1 for t in (fixture_track, other_track))))

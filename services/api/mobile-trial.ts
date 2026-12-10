@@ -1,3 +1,5 @@
+import { resolve } from "node:path";
+import { prepareCompact } from "./trial-rendition";
 import { readFile } from "node:fs/promises";
 import { publicationAudio, soundFile } from "./trial-sound";
 import { selectedTrack } from "../../packages/contracts/trial-sound";
@@ -70,6 +72,7 @@ export async function trialDesk(op: Op, c: Context, media: string) {
     if (revision > 0 && previous?.revision !== revision) deny(409,"TRIAL_STALE");
     const sound = c.body.sound ?? previous?.sound ?? {mode:"original"};
     const mix = await publicationAudio(media, "video", clip, sound, published);
+    if (mix) await prepareCompact(c.sql, resolve(media, "mobile-trial"), mix);
     const fields = [c.params.id, petId, title, intro, clip, poster, published, JSON.stringify(sound), mix];
     const rows =
       revision === 0
@@ -84,8 +87,11 @@ export async function trialDesk(op: Op, c: Context, media: string) {
     if (!rows.length) deny(409, "TRIAL_STALE");
     return { ok: true };
   }
-  if (op === "trialMedia")
-    return uploadTrialMedia(media, c.body.format, c.body.data);
+  if (op === "trialMedia") {
+    const result = await uploadTrialMedia(media, c.body.format, c.body.data);
+    if (c.body.format === "mp4") await prepareCompact(c.sql, resolve(media, "mobile-trial"), result.name);
+    return result;
+  }
   if (op === "trialDesk") requireCatalogSection(c);
   if (op === "trialDesk" && c.query.section !== undefined) return trialCatalog(c);
   if (op === "trialDesk")
@@ -136,6 +142,7 @@ export async function trialDesk(op: Op, c: Context, media: string) {
     content.sound = existing.content.sound;
   }
   const mix = await publicationAudio(media, content.format, content.clip, content.sound, published);
+  if (mix) await prepareCompact(c.sql, resolve(media, "mobile-trial"), mix);
   const rows = await c.sql(
     "update gh_trial_pets set content=$1,play_clip=$8,published=$2,adoptable=coalesce($5,adoptable),adopter=case when $6 then $7 else adopter end,revision=revision+1 where id=$3 and revision=$4 returning id",
     [
@@ -165,19 +172,19 @@ function capability(species: string, binding: TrialContent["binding"]) {
 }
 export async function trialCards(sql: SQL, uid: string, page?: TrialFeedSelection) {
   const pets = await sql(
-    `select p.id,p.species,p.content,p.play_clip,p.adoptable,a.id as owner,a.nickname,
+    `select p.id,p.species,p.content,p.play_clip,r.compact,p.adoptable,a.id as owner,a.nickname,
     (select count(*)::int from gh_trial_marks where pet_id=p.id and kind='heart') hearts,
     (select count(*)::int from gh_trial_marks where pet_id=p.id and kind='save') saves,
     array(select kind from gh_trial_marks where pet_id=p.id and user_id=$1) marks
-    from gh_trial_pets p left join (${activeProfiles}) a on a.id=p.adopter where published
+    from gh_trial_pets p left join gh_trial_renditions r on r.master=coalesce(p.play_clip,p.content->>'clip') left join (${activeProfiles}) a on a.id=p.adopter where published
     ${page ? "and p.id=any($2::text[])" : ""} order by sort_order,p.id`,
     page ? [uid, [...new Set(page.rows.map((row) => row.pet))]] : [uid],
   );
   const videos = await sql(
-    `select v.*, (select count(*)::int from gh_trial_video_marks where video_id=v.id and kind='heart') hearts,
+    `select v.*, r.compact, (select count(*)::int from gh_trial_video_marks where video_id=v.id and kind='heart') hearts,
       (select count(*)::int from gh_trial_video_marks where video_id=v.id and kind='save') saves,
       array(select kind from gh_trial_video_marks where video_id=v.id and user_id=$1) marks
-      from gh_trial_videos v join gh_trial_pets p on p.id=v.pet_id where v.published and p.published
+      from gh_trial_videos v join gh_trial_pets p on p.id=v.pet_id left join gh_trial_renditions r on r.master=coalesce(v.play_clip,v.clip) where v.published and p.published
       ${page ? "and v.id=any($2::text[])" : ""} order by v.created_ms,v.id`,
     page ? [uid, page.rows.filter((row) => row.section === 1).map((row) => row.id)] : [uid],
   );
@@ -187,6 +194,7 @@ export async function trialCards(sql: SQL, uid: string, page?: TrialFeedSelectio
       species,
       content,
       play_clip,
+      compact,
       hearts,
       saves,
       marks,
@@ -200,6 +208,7 @@ export async function trialCards(sql: SQL, uid: string, page?: TrialFeedSelectio
         species,
         ...fields,
         clip: play_clip ?? fields.clip,
+        compactClip: fields.format === "video" ? compact ?? undefined : undefined,
         soundMode: sound?.mode ?? "original",
         audio: fields.format === "album" ? selectedTrack(sound) : undefined,
         portrait: fields.pages[0]?.image,
@@ -227,6 +236,7 @@ export async function trialCards(sql: SQL, uid: string, page?: TrialFeedSelectio
     intro: v.intro,
     format: "video",
     clip: v.play_clip ?? v.clip,
+    compactClip: v.compact ?? undefined,
     soundMode: v.sound?.mode ?? "original",
     audio: undefined,
     pages: [{ image: v.poster, text: v.title }],
