@@ -428,6 +428,67 @@ import Vision
         XCTAssertEqual(entry.identifier, original)
     }
 
+    func testFeedSoundTracks() async throws {
+        struct Sound: Decodable { let id: String; let audible: Bool }
+        let env = ProcessInfo.processInfo.environment
+        guard let port = env["GH_TRIAL_LOCAL_PORT"], let fixture = env["GH_TRIAL_FIXTURE"],
+              let url = URL(string: "http://127.0.0.1:" + port + "/trial-check/" + fixture + "/weak/sound"),
+              let (data, response) = try? await URLSession.shared.data(from: url),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { throw XCTSkip("Requires audited films") }
+        let sounds = try JSONDecoder().decode([Sound].self, from: data)
+        XCTAssertTrue(sounds.contains(where: \.audible) && sounds.contains { !$0.audible })
+        for (index, sound) in sounds.enumerated() {
+            if index > 0 { app.collectionViews["pet.feed.pager"].swipeUp() }
+            let badge = app.staticTexts["media.status." + sound.id]
+            let label = sound.audible ? "原声" : "原片无声"
+            let shown = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@ AND value BEGINSWITH %@", label, "画面就绪"), object: badge)
+            await fulfillment(of: [shown], timeout: 15)
+        }
+    }
+
+    func testWeakMixedFeedRevisit() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let port = env["GH_TRIAL_LOCAL_PORT"], let fixture = env["GH_TRIAL_FIXTURE"] else {
+            throw XCTSkip("Requires the isolated weak feed")
+        }
+        let root = "http://127.0.0.1:" + port + "/trial-check/" + fixture + "/weak/"
+        let ready = try XCTUnwrap(URL(string: root + "ready"))
+        guard let (_, check) = try? await URLSession.shared.data(from: ready),
+              (check as? HTTPURLResponse)?.statusCode == 200 else { throw XCTSkip("Requires weak feed origin") }
+        let pager = app.collectionViews["pet.feed.pager"]
+        func movie(_ id: String) {
+            let element = app.staticTexts["media.status." + id]
+            let shown = XCTNSPredicateExpectation(predicate: NSPredicate(format:"value BEGINSWITH %@", "画面就绪"), object: element)
+            XCTAssertEqual(XCTWaiter.wait(for:[shown],timeout:15), .completed)
+        }
+        func photo(_ id: String, _ page: Int) {
+            XCTAssertTrue(app.images["album.image." + id + "." + String(page)].waitForExistence(timeout:12))
+        }
+        movie("clip-a")
+        pager.swipeUp(); photo("album-b", 0)
+        point(0.75,0.40).press(forDuration:0.06,thenDragTo:point(0.2,0.4)); photo("album-b", 1)
+        pager.swipeUp(); movie("clip-c")
+        pager.swipeUp(); photo("album-d", 0)
+        // Wait for verified full downloads. Partly received files are cold misses.
+        // Re-enter the films once to complete any transfer cancelled by fast swiping.
+        pager.swipeDown(); movie("clip-c")
+        for _ in 0..<100 {
+            if try JSONDecoder().decode([String].self, from: await URLSession.shared.data(from: ready).0).count == 5 { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        var req = URLRequest(url: try XCTUnwrap(URL(string: root + "block")))
+        req.httpMethod = "POST"
+        let (_, response) = try await URLSession.shared.data(for: req)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        pager.swipeDown(); photo("album-b", 1)
+        pager.swipeDown(); movie("clip-a")
+        pager.swipeUp(); pager.swipeUp(); pager.swipeUp(); photo("album-d",0)
+        pager.swipeDown(); movie("clip-c")
+        pager.swipeDown(); photo("album-b",1)
+        point(0.22,0.40).press(forDuration:0.06,thenDragTo:point(0.75,0.4)); photo("album-b",0)
+        pager.swipeDown(); movie("clip-a")
+    }
+
     func testUnitCameraPlayback() throws {
         guard ProcessInfo.processInfo.environment["GH_TRIAL_LOCAL_PORT"] != nil else {
             throw XCTSkip("Requires the isolated unit camera relay")
@@ -439,6 +500,15 @@ import Vision
         press("返回")
         press("直播间")
         XCTAssertTrue(app.staticTexts["直播中"].waitForExistence(timeout: 35))
+        let mute = app.switches["静音播放"]
+        XCTAssertTrue(mute.waitForExistence(timeout: 3))
+        let initial = mute.value as? String
+        let control = mute.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5))
+        control.tap()
+        let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value != %@", initial ?? ""), object: mute)
+        XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 3), .completed)
+        control.tap()
+        XCTAssertEqual(mute.value as? String, initial)
         capture("unit-camera-playing")
         // Signal the loopback relay to hold one status request until the app times out.
         // HLS segments continue throughout. The player must survive the failed poll.

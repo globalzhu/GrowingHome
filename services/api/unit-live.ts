@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { spawn } from "node:child_process";
 import express, { type Express } from "express";
 import {
   day,
@@ -9,6 +11,35 @@ import {
   type Runtime,
 } from "./base";
 import type { SQL, Store } from "./db";
+
+// Keep room audio in the ephemeral live window. Only the three daily archive
+// segments are remuxed. Copy timestamps so adjacent diary segments stay aligned.
+async function silentDiarySegment(bytes: Buffer): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const ffmpeg = process.env.FFMPEG || (existsSync("infra/ecs/bin/ffmpeg") ? "infra/ecs/bin/ffmpeg" : "ffmpeg");
+    const proc = spawn(ffmpeg, [
+      "-nostdin", "-v", "error", "-protocol_whitelist", "pipe", "-f", "mpegts", "-copyts",
+      "-i", "pipe:0", "-map", "0:v:0", "-c:v", "copy", "-an", "-mpegts_copyts", "1",
+      "-muxdelay", "0", "-f", "mpegts", "pipe:1",
+    ], { stdio: ["pipe", "pipe", "ignore"] });
+    const chunks: Buffer[] = [];
+    let size = 0;
+    const timeout = setTimeout(() => proc.kill("SIGKILL"), 4000);
+    proc.stdout.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size <= 3 * 1024 * 1024) chunks.push(chunk);
+      else proc.kill("SIGKILL");
+    });
+    proc.once("error", reject);
+    proc.stdin.on("error", () => {}); // Process exit reports rejected inputs.
+    proc.once("close", (code) => {
+      clearTimeout(timeout);
+      if (code === 0 && size && size <= 3 * 1024 * 1024) resolve(Buffer.concat(chunks));
+      else reject(new Error("Invalid diary video"));
+    });
+    proc.stdin.end(bytes);
+  });
+}
 
 // Resolve ownership on each read and ingest. A moved, faulty or removed camera
 // immediately ceases to authorize the former unit's publication.
@@ -258,6 +289,14 @@ export function mountUnitStream(app: Express, db: Store, env: Runtime) {
       map.set(channel, next.slice(-7));
       if (r.collect && next.length >= 3 && seq % 3 === 0) {
         const parts = next.slice(-3);
+        let silent: Buffer[];
+        try {
+          silent = await Promise.all(parts.map(part => silentDiarySegment(part.body)));
+        } catch {
+          // Keep serving live video. A later valid window can provide the diary.
+          res.sendStatus(204);
+          return;
+        }
         await db.tx(async (sql) => {
           const [clip] = await sql(
             `insert into gh_keeper_reels(id,kit_id,asset,day,at_ms,pets,durations)
@@ -267,11 +306,11 @@ export function mountUnitStream(app: Express, db: Store, env: Runtime) {
             [uuid(), today, parts[0].at, parts.map((p) => p.seconds), channel],
           );
           if (!clip) return;
-          for (const [index, part] of parts.entries())
+          for (const [index, media] of silent.entries())
             await sql("insert into gh_keeper_segments values($1,$2,$3)", [
               clip.id,
               index,
-              part.body,
+              media,
             ]);
           await sql(
             `insert into gh_keeper_memory select p,$2,'reel',$3,$4,$5,$6::jsonb from unnest($1::text[]) p on conflict do nothing`,

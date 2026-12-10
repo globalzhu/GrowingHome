@@ -61,6 +61,14 @@ final class TrialClipStream: NSObject, AVAssetResourceLoaderDelegate, URLSession
     }
   }
 
+  var nearlyComplete: Bool {
+    download.withLock { sample in
+      let remaining = sample.total - sample.bytes
+      return sample.total > 0 && remaining >= 0 && remaining <= 256 * 1024 &&
+        sample.bytes >= sample.total * 9 / 10
+    }
+  }
+
   private var priority = URLSessionTask.highPriority
 
   func setPrefetch(_ prefetch: Bool) {

@@ -278,7 +278,7 @@ try {
     config = join(tmp, "edge.json");
   await writeFile(
     config,
-    JSON.stringify({ key: creds.key, endpoint, ffmpeg }),
+    JSON.stringify({ key: creds.key, endpoint, ffmpeg, audio: true }),
     { mode: 0o600 },
   );
   const call = async (path: string, token?: string) =>
@@ -296,6 +296,10 @@ try {
   const status = async (pet: string) =>
     (await call("live?pet=" + pet, token)).json();
   assert.equal((await status("razor")).state, "offline");
+  const audibleCamera = join(tmp, "camera.mp4");
+  await exec(ffmpeg, ["-v", "error", "-i", resolve("apps/ios/GrowingHome/Bloom.mp4"),
+    "-f", "lavfi", "-i", "sine=frequency=660", "-map", "0:v:0", "-map", "1:a:0",
+    "-c:v", "copy", "-c:a", "aac", "-shortest", audibleCamera]);
   const start = () =>
     spawn(
       "python3",
@@ -303,7 +307,7 @@ try {
         "edge/gateway/unit_camera.py",
         config,
         "--fixture-file",
-        resolve("apps/ios/GrowingHome/Bloom.mp4"),
+        audibleCamera,
       ],
       { stdio: "inherit" },
     );
@@ -376,6 +380,10 @@ try {
   console.log(
     "PASS PC publish → local edge → authenticated HLS → decoded frames; shared unit and guest isolation",
   );
+  const audio = await exec(ffmpeg, ["-hide_banner", "-i", url, "-map", "0:a:0",
+    "-t", "0.8", "-af", "volumedetect", "-f", "null", "-"], { timeout: 25000 });
+  const peak = /max_volume: ([-.\d]+) dB/.exec(audio.stderr);
+  assert.ok(peak && Number(peak[1]) > -45, "live must deliver non-silent PCM");
   for (const [status, notice] of [
     [404, "百炼当前未提供这个模型"],
     [403, "当前百炼密钥没有这个模型的调用权限"],
@@ -524,6 +532,8 @@ try {
     ["-v", "error", "-i", recorded, "-t", "4", "-f", "null", "-"],
     { timeout: 20000 },
   );
+  await assert.rejects(exec(ffmpeg, ["-v", "error", "-i", recorded,
+    "-map", "0:a:0", "-t", "0.1", "-f", "null", "-"]), /matches no streams/);
   const siblingPage = page.getByLabel("同缸伙伴");
   await siblingPage.uncheck();
   const refreshed = page.waitForResponse(

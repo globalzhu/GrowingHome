@@ -5,6 +5,7 @@ struct PetWorkProfile: View {
   let entry: PetChannel
   let primary: PetChannel?
   let timeline: PetTimeline
+  let catalogueRevision: Int
   let token: String
   let open, busy: Bool
   let back: () -> Void
@@ -91,6 +92,18 @@ struct PetWorkProfile: View {
       if !works.contains(where: { $0.id == entry.id }) { works.append(entry) }
       if timeline.nextCursor == nil { complete = true }
       else { await loadPage() }
+    }
+    .onChange(of: catalogueRevision) {
+      guard !works.isEmpty else { return }
+      let updated = timeline.groups.filter(contains)
+      if timeline.nextCursor == nil {
+        works = updated
+        complete = true
+        cursor = nil
+      } else {
+        works = PetFeedCards.updating(works, with: updated)
+      }
+      searchResults = PetFeedCards.updating(searchResults, with: updated)
     }
     .task(id: term) {
       searchResults = []

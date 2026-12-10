@@ -137,6 +137,7 @@ struct FeedTouchSurface: UIViewRepresentable {
 struct FeedAuthorDrawer: View {
   @ObservedObject var slide: FeedAuthorSlide
   let timeline: PetTimeline?
+  let catalogueRevision: Int
   let token: String?
   let cards: PetFeedCards
   let preview: PetFeedCards?
@@ -152,7 +153,7 @@ struct FeedAuthorDrawer: View {
         let id = entry.petId ?? entry.id
         let primary = cards.exactCard(id) ?? preview?.exactCard(id)
         let latest = cards.exactCard(entry.id) ?? preview?.exactCard(entry.id) ?? entry
-        PetWorkProfile(entry: latest, primary: primary, timeline: timeline, token: token,
+        PetWorkProfile(entry: latest, primary: primary, timeline: timeline, catalogueRevision: catalogueRevision, token: token,
                        open: open, busy: busy, back: back, follow: follow, adopt: adopt,
                        keeper: keeper, select: select)
           .id(id)
@@ -164,6 +165,7 @@ struct FeedAuthorDrawer: View {
 }
 
 struct FeedPlaybackMenu: View {
+  @AppStorage(TrialMediaAudio.muteKey) private var muted = false
   let video: Bool
   let rate: Float
   let setRate: (Float) -> Void
@@ -176,6 +178,7 @@ struct FeedPlaybackMenu: View {
         Button("关闭", action: close)
       }
       if video {
+        Toggle("静音播放", isOn: $muted).accessibilityIdentifier("feed.mute")
         Label("播放速度", systemImage: "speedometer")
         HStack(spacing: 0) {
           ForEach([Float(0.75), 1, 1.25, 1.5, 2, 3], id: \.self) { speed in

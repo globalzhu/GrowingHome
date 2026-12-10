@@ -103,9 +103,33 @@ import Foundation
       precondition(p.player.currentItem === interruptedItem && p.hasCompleteClip(clip))
       try await wait("resume must advance from the interrupted position") { p.player.currentTime().seconds > stoppedAt + 0.05 }
       p.display(following, play: true, retainRecent: true)
-      p.clearPreload(keepCompleted: true)
+      p.clearPreload(keepCompleted: true, keepRecent: true)
       precondition(p.hasCompleteClip(clip))
       p.display(clip, play: true, retainRecent: true)
+      precondition(p.player.currentItem === interruptedItem && !p.player.isMuted)
+      p.setMuted(true)
+      precondition(p.player.isMuted)
+      p.setMuted(false)
+      let output = AVPlayerItemVideoOutput(pixelBufferAttributes: nil)
+      interruptedItem!.add(output)
+      let start = ProcessInfo.processInfo.systemUptime
+      var decoded: CMTime?
+      var advanced = false
+      for _ in 0..<150 {
+        let now = p.player.currentTime()
+        if output.hasNewPixelBuffer(forItemTime: now) {
+          var pts = CMTime.invalid
+          if output.copyPixelBuffer(forItemTime: now, itemTimeForDisplay: &pts) != nil {
+            if let decoded, pts > decoded { advanced = true; break }
+            decoded = pts
+          }
+        }
+        try await Task.sleep(for: .milliseconds(10))
+      }
+      let elapsed = ProcessInfo.processInfo.systemUptime - start
+      precondition(advanced && elapsed < 1.5, "retained decoder did not advance")
+      print("Cache revisit to advancing decoded frame: ", Int(elapsed * 1000), "ms")
+      interruptedItem!.remove(output)
       try await wait("revisit must play from retained bytes") { p.player.currentTime().seconds > 0.1 }
       p.release()
       p.clearPreload()

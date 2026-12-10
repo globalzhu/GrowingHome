@@ -4,6 +4,19 @@ import os
 
 private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .pointsOfInterest)
 
+enum TrialMediaAudio {
+  static let muteKey = "trial.media.muted"
+
+  static func configurePlayback() {
+    #if os(iOS)
+      let session = AVAudioSession.sharedInstance()
+      if session.category != .playback || session.mode != .moviePlayback {
+        try? session.setCategory(.playback, mode: .moviePlayback)
+      }
+    #endif
+  }
+}
+
 /// One visible player, one upcoming work and one recently viewed work.
 @MainActor final class TrialPlayback: ObservableObject {
   static let bloom = Bundle.main.url(forResource: "Bloom", withExtension: "mp4")!
@@ -22,14 +35,21 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
       stream = TrialClipStream(url: url) { [weak self] finished in
         Task { @MainActor in
           guard let self, self.source == finished else { return }
-          if let item = self.player.currentItem { self.startBufferedItemIfNeeded(item) }
+          if let item = self.player.currentItem {
+            if self.wantsPlayback && self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+              && item.status == .readyToPlay && self.hasCompleteClip(finished) {
+              self.player.playImmediately(atRate: self.playbackRate)
+            } else {
+              self.startBufferedItemIfNeeded(item)
+            }
+          }
           if let upcoming = self.deferredPreload { self.warm(upcoming.url, card: upcoming.card) }
         }
       }
     }
     clips.append(stream)
     if clips.count > 4, let index = clips.firstIndex(where: {
-      $0.url != source && $0.url != prepared?.url && $0.url != url
+      $0.url != source && $0.url != prepared?.url && $0.url != previous?.url && $0.url != url
     }) {
       clips.remove(at: index).invalidate()
     }
@@ -69,6 +89,13 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
   #endif
 
   init() { player.isMuted = true }
+  private var muted = false
+  func setMuted(_ value: Bool) {
+    guard muted != value else { return }
+    muted = value
+    if !value && wantsPlayback { TrialMediaAudio.configurePlayback() }
+    player.isMuted = value || source == nil
+  }
   private var playbackRate: Float = 1
   func setSpeed(_ rate: Float) {
     guard rate != playbackRate else { return }
@@ -113,16 +140,18 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
     return clips.contains { $0.url == url && $0.hasAllBytes }
   }
 
-  func clearPreload(keepCompleted: Bool = false) {
+  func clearPreload(keepCompleted: Bool = false, keepRecent: Bool = false) {
     deferredPreload = nil
     clips.removeAll { clip in
-      guard clip.url != source, !keepCompleted || !clip.hasAllBytes else { return false }
+      guard clip.url != source, !(keepRecent && clip.url == previous?.url), !keepCompleted || !clip.hasAllBytes else { return false }
       clip.invalidate()
       return true
     }
     discardUpcoming()
-    previous?.player.replaceCurrentItem(with: nil)
-    previous = nil
+    if !keepRecent {
+      previous?.player.replaceCurrentItem(with: nil)
+      previous = nil
+    }
   }
   private func discardUpcoming() {
     preloadStatus = nil
@@ -196,6 +225,8 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
         }
       }
     }
+    if play && !muted { TrialMediaAudio.configurePlayback() }
+    player.isMuted = muted || !play
     if sourceChanged || cardChanged { refreshSurfaces() }
     if play && player.timeControlStatus == .paused {
       if let item = player.currentItem, canStartImmediately(item) {
@@ -312,8 +343,17 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
   func release(keepCurrent: Bool = false, refreshingSurfaces: Bool = true) {
     guard let source else { return }
     deferredPreload = nil
-    if let index = clips.firstIndex(where: { $0.url == source && !$0.hasAllBytes }) {
-      clips.remove(at: index).invalidate()
+    let stream = clips.first { $0.url == source }
+    let retainPlayer = keepCurrent && player.currentItem?.status == .readyToPlay &&
+      (!TrialClipStream.supports(source) || hasCompleteClip(source) || stream?.nearlyComplete == true)
+    if let stream, !stream.hasAllBytes {
+      if retainPlayer {
+        // Finish a small tail at low priority instead of refetching the whole film on return.
+        stream.setPrefetch(true)
+      } else {
+        clips.removeAll { $0 === stream }
+        stream.invalidate()
+      }
     }
     initialBuffer = nil
     acceleratedStart = false
@@ -329,7 +369,11 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
     }
     status = nil
     player.pause()
-    if keepCurrent, !TrialClipStream.supports(source), player.currentItem?.status == .readyToPlay {
+    player.isMuted = true
+    if retainPlayer {
+      if let old = previous, let index = clips.firstIndex(where: { $0.url == old.url && !$0.hasAllBytes }) {
+        clips.remove(at: index).invalidate()
+      }
       previous?.player.replaceCurrentItem(with: nil)
       previous = (source, player)
       player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)

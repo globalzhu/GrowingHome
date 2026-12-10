@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 
 // Keep the player alive without invalidating the pager and its hosted cards on decoder callbacks.
@@ -17,6 +18,7 @@ struct PetFeed: View {
     var id: String { rawValue }
   }
   @State private var contextPet: PetChannel?
+  @AppStorage(TrialMediaAudio.muteKey) private var muted = false
   @State private var clean = false
   @State private var boosting = false
   @State private var lockArmed = false
@@ -180,7 +182,7 @@ struct PetFeed: View {
     feedContent
       .accessibilityHidden(authorOpen)
       .overlay {
-        FeedAuthorDrawer(slide: author, timeline: timeline, token: token, cards: allCards, preview: searchPreview,
+        FeedAuthorDrawer(slide: author, timeline: timeline, catalogueRevision: catalogueRevision, token: token, cards: allCards, preview: searchPreview,
                          open: authorOpen, busy: busy, back: closeAuthor,
                          follow: { act($0.following ? "unfollow" : "follow", $0) },
                          adopt: { adoptionPet = $0 }, keeper: { keeperPet = $0 }) { work, works in
@@ -200,7 +202,7 @@ struct PetFeed: View {
           playback.setSpeed(rate)
           contextPet = nil
         }, focus: { clean = true; contextPet = nil }, close: { contextPet = nil })
-        .presentationDetents([.height(265)]).presentationDragIndicator(.visible)
+        .presentationDetents([.height((c.format ?? "video") == "video" ? 320 : 265)]).presentationDragIndicator(.visible)
       }
       .sheet(item: $panel) { value in directory(value).tint(PetPalette.accent) }
       .sheet(
@@ -311,6 +313,7 @@ struct PetFeed: View {
 
   private var playbackChanges: some View {
     monitoredFeed
+      .onChange(of: muted) { playback.setMuted(muted) }
       .onChange(of: limited) { updatePlayback() }
       .onChange(of: online) { handleConnectivity() }
       .onChange(of: video) { updatePlayback() }
@@ -404,8 +407,9 @@ struct PetFeed: View {
     let canRetain = keepBytes && tab == .home && !sheet && panel == nil
       && live == nil && keeperPet == nil && adoptionPet == nil && peer == nil
     let allowPreload = canRetain && !limited && online
-    playback.display(video, play: canPlay, retainRecent: allowPreload, card: current?.id)
-    guard allowPreload else { playback.clearPreload(keepCompleted: keepBytes); return }
+    playback.setMuted(muted)
+    playback.display(video, play: canPlay, retainRecent: canRetain, card: current?.id)
+    guard allowPreload else { playback.clearPreload(keepCompleted: keepBytes, keepRecent: canRetain); return }
     guard video == nil || playback.ready,
       let i = cardList.index(of: current?.id) else { return }
     let upcoming = channels.dropFirst(i + 1).first { ($0.format ?? "video") == "video" }
@@ -1453,6 +1457,8 @@ private struct TrialAlbum: View {
 }
 
 private struct FeedMediaStatus: View {
+  @AppStorage(TrialMediaAudio.muteKey) private var muted = false
+  @State private var audio: (url: URL, present: Bool)?
   @ObservedObject var playback: TrialPlayback
   let channel: PetChannel
   let active, online: Bool
@@ -1460,9 +1466,15 @@ private struct FeedMediaStatus: View {
 
   var body: some View {
     Group {
-      Text(channel.movie == nil ? "原创动态插画" : "爱宠影像").font(.system(size: 10))
+      Text(soundLabel).font(.system(size: 10))
         .foregroundStyle(.white.opacity(0.8)).accessibilityIdentifier("media.status." + channel.id)
         .accessibilityValue(mediaStatus(channel, active: active))
+        .task(id: inspectedURL) {
+          guard let url = inspectedURL, let item = playback.player.currentItem,
+            let tracks = try? await item.asset.loadTracks(withMediaType: .audio),
+            !Task.isCancelled, playback.player.currentItem === item else { return }
+          audio = (url, !tracks.isEmpty)
+        }
       if active, let url = channel.movie, !url.isFileURL {
         if !online && !playback.ready && !playback.hasCompleteClip(url) {
           Text("等待网络").font(.caption2)
@@ -1475,6 +1487,16 @@ private struct FeedMediaStatus: View {
         }
       }
     }
+  }
+  private var inspectedURL: URL? {
+    guard active, playback.ready, playback.source == channel.movie else { return nil }
+    return channel.movie
+  }
+  private var soundLabel: String {
+    guard channel.movie != nil else { return "原创动态插画" }
+    guard let url = inspectedURL, let audio, audio.url == url else { return "爱宠影像" }
+    if !audio.present { return "原片无声" }
+    return muted ? "播放已静音" : "原声"
   }
   private func mediaStatus(_ channel: PetChannel, active: Bool) -> String {
     guard active, playback.ready, playback.source == (channel.movie ?? TrialPlayback.bloom) else { return "等待画面" }

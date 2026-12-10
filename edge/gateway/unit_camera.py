@@ -33,8 +33,10 @@ def relay(config, fixture=None):
             raise ValueError("Expected local RTSP camera")
         source = ["-rtsp_transport", "tcp", "-timeout", "8000000", "-i", camera]
     with tempfile.TemporaryDirectory(prefix="unit-camera-") as root:
+        audio = (["-map", "0:a:0?", "-c:a", "aac", "-ac", "1", "-ar", "48000", "-b:a", "80k"]
+                 if config.get("audio") is True else ["-an"])
         args = [config.get("ffmpeg", "ffmpeg"), "-nostdin", "-loglevel", "error", *source,
-                "-map", "0:v:0", "-an", "-vf", "fps=20,scale='min(1280,iw)':-2",
+                "-map", "0:v:0", *audio, "-vf", "fps=20,scale='min(1280,iw)':-2",
                 "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "veryfast",
                 "-tune", "zerolatency", "-threads", "2", "-g", "40", "-keyint_min", "40",
                 "-sc_threshold", "0", "-maxrate", "1600k", "-bufsize", "3200k",

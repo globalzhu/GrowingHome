@@ -4,9 +4,22 @@
 
 | 发布账号 | 作品 | 画面内容 |
 | --- | --- | --- |
-| 栗子 | [水族放映室｜龟甲、鱼尾和一束光](https://petgrowing.com/app/v1/assets/asset-c7770cc804d31b18f96a1b3843b75bda32c31428381e17f387444c273c1fbd77.mp4) | 约 12 秒的科普混剪。锦龟和孔雀鱼两段均为真实连续摄影，结尾的剃刀龟镜头为明确标注的图鉴照片。 |
-| 豆沙 | [水边的锦龟，轻轻抬了一下头](https://petgrowing.com/app/v1/assets/asset-c0b38f32823743cd77d38bf62a1c3f7c6c133523f47634b6814c2f2ab40b09a9.mp4) | 11 秒锦龟实拍。原始文件鉴定为锦龟，本片不作东部亚种鉴定。 |
+| 栗子 | [水族放映室｜龟甲、鱼尾和一束光](https://petgrowing.com/app/v1/assets/asset-7a4947d79627684bdb611fe7c89168df86ff2cea740ffdffbb17201ca571f5da.mp4) | 约 12 秒的科普混剪。锦龟和孔雀鱼两段均为真实连续摄影，结尾的剃刀龟镜头为明确标注的图鉴照片。 |
+| 豆沙 | [水边的锦龟，轻轻抬了一下头](https://petgrowing.com/app/v1/assets/asset-3b21162847ca3f1b79554c8389ff94083144f7fd502cbf083a95e8dead993140.mp4) | 11 秒锦龟实拍。原始文件鉴定为锦龟，本片不作东部亚种鉴定。 |
 | 星点 | [看这条橘色鱼尾游过水草](https://petgrowing.com/app/v1/assets/asset-4dee9c14d33cf5a1a449180091170e9f50f5d952df90890dfaea2170d6d3b8e5.mp4) | 12 秒水族箱孔雀鱼实拍。 |
+
+## 原声
+
+已核对全部 14 条作品所用的原始文件和剪辑时段。「水族放映室」的锦龟镜头、「水边的锦龟」、「草叶间，两只龟一前一后」、「镜头一拉远，原来有一队小龟」、「海龟迎面游来」以及「斗鱼转身」保留各自原片的环境声。调整环境声的音量后，六条成片的综合响度约为 −22 至 −19 LUFS。混剪的原声出现在前 4.8 秒，后面的孔雀鱼原片和照片段保持安静。其余八条的对应时段没有音轨或解码采样全为零。下表链接指向当前发布文件，作者和许可列在相应作品旁。
+
+| 有声作品 | 有环境声的部分 | 发布文件综合响度 |
+| --- | --- | --- |
+| 水族放映室｜龟甲、鱼尾和一束光 | 开头锦龟镜头，约 4.8 秒 | −19.5 LUFS |
+| 水边的锦龟，轻轻抬了一下头 | 全片，11 秒 | −19.5 LUFS |
+| 草叶间，两只龟一前一后 | 全片，11.5 秒 | −21.7 LUFS |
+| 镜头一拉远，原来有一队小龟 | 全片，13 秒 | −18.9 LUFS |
+| 海龟迎面游来，又拐了个弯 | 全片，9.3 秒 | −20.5 LUFS |
+| 斗鱼转身，蓝色的长尾铺开了 | 全片，12 秒 | −20.1 LUFS |
 
 ## 按爱宠管理的视频库
 
@@ -26,15 +39,15 @@ iPhone 12 Pro Max 已从「遇见」上滑逐条打开全部八条短片，每�
 
 ## 2026-12-10 新增的六条自然观察短片
 
-这批短片来自六部独立的外部实拍原作。后台将作品关联到相应的爱宠档案，客户端简介标明同类观察、摄影者、改编方式及授权链接。海龟、陆地上的龟、斗鱼和月光鱼等均按镜头中的动物描述。六条视频均经节选、静音和竖屏排版，月光鱼作品剪接了同一原片中的三个时段。每条作品使用独立卡片 ID，可在 PC 后台单独下架。
+这批短片来自六部独立的外部实拍原作。后台将作品关联到相应的爱宠档案，客户端简介标明同类观察、摄影者、改编方式及授权链接。海龟、陆地上的龟、斗鱼和月光鱼等均按镜头中的动物描述。六条视频均经节选和竖屏排版，月光鱼作品剪接了同一原片中的三个时段。每条作品使用独立卡片 ID，可在 PC 后台单独下架。
 
 | 关联爱宠 | ECS 短片 | 时长 | 卡片 ID | 作者与原片 | 原作及剪辑授权 |
 | --- | --- | --- | --- | --- | --- |
-| 小锦 | [草叶间，两只龟一前一后](https://petgrowing.com/app/v1/assets/asset-a04a26f86cd7798b5742f5a15a41ae61151f06b8a618a6d4f13e94496161edc5.mp4) | 11.5 秒 | `d8e604b6-e28e-5a26-a20c-8c829f388daf` | [David Osipov](https://commons.wikimedia.org/wiki/File:Turtle_courtship_in_National_Botanic_Garden,_Tbilisi_(Video).webm) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| 小锦 | [草叶间，两只龟一前一后](https://petgrowing.com/app/v1/assets/asset-26ec83040b6eb0e24917a8ae8ba6f0e7703026962edc33713a7f2d1ae5ab6b92.mp4) | 11.5 秒 | `d8e604b6-e28e-5a26-a20c-8c829f388daf` | [David Osipov](https://commons.wikimedia.org/wiki/File:Turtle_courtship_in_National_Botanic_Garden,_Tbilisi_(Video).webm) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 | 青团 | [小脑袋划开湖面，身后拖着两道水纹](https://petgrowing.com/app/v1/assets/asset-30611c2c1406b0be2e79cae80ebda70feceda883d3db46ebb97e3fff9aee1325.mp4) | 12 秒 | `6e9d3099-8094-5884-a480-043d996fe977` | [Benoît Prieur](https://commons.wikimedia.org/wiki/File:Turtle_swimming_Lake_Eola_(Orlando)_May_2023.webm) | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) |
-| 豆沙 | [镜头一拉远，原来有一队小龟](https://petgrowing.com/app/v1/assets/asset-2a0161321171d33de3305424660de7a5ab12c03f200c714de434077dda755729.mp4) | 13 秒 | `3caf9565-3296-5475-9a25-5822abd3c52c` | [Bennylin](https://commons.wikimedia.org/wiki/File:Baby_turtle.webm) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
-| 栗子 | [海龟迎面游来，又拐了个弯](https://petgrowing.com/app/v1/assets/asset-a648c88467340ee1d71eba49f5a0e17343bb7e9ef239857bdbac444cab926416.mp4) | 9.3 秒 | `10a41bff-0f57-589a-afb0-99f2a3074b35` | [Bebekdkuwali](https://commons.wikimedia.org/wiki/File:Penyu.webm) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
-| 星点 | [斗鱼转身，蓝色的长尾铺开了](https://petgrowing.com/app/v1/assets/asset-6546b2de0e5ba49c90cb11050f248587491c16f4479900c256281825254935ca.mp4) | 12 秒 | `0d8e26a4-b6ad-5a7e-90a0-02ac8a65f4da` | [FalkinsOG](https://commons.wikimedia.org/wiki/File:Betta_fish_in_aquarium.webm) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
+| 豆沙 | [镜头一拉远，原来有一队小龟](https://petgrowing.com/app/v1/assets/asset-6cf379e17fed0e3ca5cf3c8703d707874603046ad41d836d3f5bf5b69fac138b.mp4) | 13 秒 | `3caf9565-3296-5475-9a25-5822abd3c52c` | [Bennylin](https://commons.wikimedia.org/wiki/File:Baby_turtle.webm) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
+| 栗子 | [海龟迎面游来，又拐了个弯](https://petgrowing.com/app/v1/assets/asset-d9b865bb1e5da8a63da8f8c49692229c918975a2e5f17df1378d23aed8fae493.mp4) | 9.3 秒 | `10a41bff-0f57-589a-afb0-99f2a3074b35` | [Bebekdkuwali](https://commons.wikimedia.org/wiki/File:Penyu.webm) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| 星点 | [斗鱼转身，蓝色的长尾铺开了](https://petgrowing.com/app/v1/assets/asset-aa0077f7eb8bada0506411d0e667c2ecd616c0aa89449af306338e1fd6c61529.mp4) | 12 秒 | `0d8e26a4-b6ad-5a7e-90a0-02ac8a65f4da` | [FalkinsOG](https://commons.wikimedia.org/wiki/File:Betta_fish_in_aquarium.webm) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
 | 星点 | [红色月光鱼从草尖上游过去](https://petgrowing.com/app/v1/assets/asset-0a3b565dd6f5f612dcfd3635cad68e5c714003705658c958abec6a1287fce83b.mp4) | 10.4 秒 | `aee44ed3-118f-5290-8b3c-fe0cfd23a561` | [The Nature Box](https://commons.wikimedia.org/wiki/File:Southern_platyfish_(Xiphophorus_maculatus).webm) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 
 公开目录已核对卡片、爱宠、标题、介绍及封面。访客读取六部视频和六张封面的字节范围，ECS 均返回 HTTP 206。
@@ -59,7 +72,7 @@ iPhone 12 Pro Max 已从「遇见」上滑逐条打开全部八条短片，每�
 - 锦龟录像 [Mosquitoes vs painted turtle (Chrysemys picta)](https://commons.wikimedia.org/wiki/File:Mosquitoes_vs_painted_turtle_(Chrysemys_picta).webm) 由 Courtney Celley 拍摄，USFWS Midwest Region 发布。本片按 [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/) 标注作者。文件页亦标注 USFWS 公有领域。
 - 孔雀鱼录像 [Guppies (Poecilia reticulata) in an aquarium](https://commons.wikimedia.org/wiki/File:Guppies_(Poecilia_reticulata)_in_an_aquarium.webm) 由 The Nature Box 拍摄，采用 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。
 - 剃刀龟照片 [Sternotherus carinatus Vivarium Tournai 27122015 1](https://commons.wikimedia.org/wiki/File:Sternotherus_carinatus_Vivarium_Tournai_27122015_1.jpg) 由 Vassil 拍摄，采用 [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)。
-- 爱宠家对原始视频作节选、竖屏裁切、静音、中文标注和转码，对照片作缩放和排版。混剪不意味着这些动物来自同一处或曾在同一缸生活。作者与原发布机构未为本产品背书。
+- 爱宠家对原始视频作节选、竖屏裁切、中文标注和转码，对照片作缩放和排版。混剪不意味着这些动物来自同一处或曾在同一缸生活。作者与原发布机构未为本产品背书。
 
 ## 制作与发布
 

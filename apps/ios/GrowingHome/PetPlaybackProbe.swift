@@ -11,13 +11,29 @@
     static let inspectItem = ProcessInfo.processInfo.arguments.contains("-inspectThemePlayback")
     private static let runID: UUID? = {
       let args = ProcessInfo.processInfo.arguments
-      guard PetService.fixturePrefix.isEmpty,
-        let i = args.firstIndex(of: "-TrialPublishedPlayback"), i + 1 < args.count
+      var flag = "-TrialPublishedPlayback"
+      if !PetService.fixturePrefix.isEmpty {
+        #if targetEnvironment(simulator)
+          guard PetService.apiBase.hasPrefix("http://127.0.0.1:") else { return nil }
+          flag = "-TrialLoopbackPlayback"
+        #else
+          return nil
+        #endif
+      }
+      guard let i = args.firstIndex(of: flag), i + 1 < args.count
       else { return nil }
       return UUID(uuidString: args[i + 1])
     }()
 
     static var enabled: Bool { runID != nil }
+
+    struct GapState: Codable {
+      let rate: Float
+      let controlStatus: Int
+      let waitingReason: String?
+      let bufferEmpty: Bool
+      let completeClip: Bool
+    }
 
     struct Sample: Codable {
       let name, title, clip: String
@@ -35,6 +51,7 @@
       var longestGapPTSBefore: Double?
       var longestGapPTSAfter: Double?
       var longestGapSamplingInterval: Double?
+      var longestGapState: GapState?
       var longestSamplingInterval: Double?
       var loops: Int?
       var playbackTimes: [Double] = []
@@ -172,6 +189,7 @@
       var first: Double?, last: Double?, previousPTS: Double?
       var pauses = 0, loops = 0, longest = 0.0, maxInterval = 0.0
       var intervalSinceFrame = 0.0
+      var gapState: GapState?
       var tick = clock.systemUptime
       while clock.systemUptime - selected < 30 {
         try await Task.sleep(for: .milliseconds(35))
@@ -185,6 +203,13 @@
         if playback.player.timeControlStatus == .playing && sample.selectionToPlayingObserved == nil {
           sample.selectionToPlayingObserved = now - selected
         }
+        if let last, now - last >= 0.25, gapState == nil {
+          gapState = GapState(rate: playback.player.rate,
+            controlStatus: playback.player.timeControlStatus.rawValue,
+            waitingReason: playback.player.reasonForWaitingToPlay?.rawValue,
+            bufferEmpty: item.isPlaybackBufferEmpty,
+            completeClip: playback.source.map(playback.hasCompleteClip) ?? false)
+        }
         let time = item.currentTime()
         if playback.ready, time.seconds > 0, output.hasNewPixelBuffer(forItemTime: time) {
           var pts = CMTime.invalid
@@ -194,6 +219,7 @@
               let gap = now - last
               if gap > longest {
                 longest = gap
+                sample.longestGapState = gapState
                 sample.longestGapPTSBefore = previousPTS
                 sample.longestGapPTSAfter = pts.seconds
                 sample.longestGapSamplingInterval = intervalSinceFrame
@@ -208,11 +234,13 @@
             previousPTS = pts.seconds
             last = now
             intervalSinceFrame = 0
+            gapState = nil
           }
         }
         if let first, let last, now - first >= 6 {
           let tail = now - last
           if tail > longest {
+            sample.longestGapState = gapState
             sample.longestGapPTSBefore = previousPTS
             sample.longestGapPTSAfter = nil
             sample.longestGapSamplingInterval = intervalSinceFrame

@@ -45,7 +45,7 @@ def part(name,source,seconds,start,cropx,title,credits):
            "-c:v","libx264","-threads","3","-preset","veryfast","-crf","22","-maxrate","2.4M",
            "-bufsize","4M","-profile:v","main","-level","3.1","-g","25","-movflags","+faststart",
            "-metadata","comment="+" | ".join(credits),out/(name+".mp4"))
-credits_t=["Courtney Celley / USFWS · CC BY 2.0","节选、竖裁、静音 · creativecommons.org/licenses/by/2.0"]
+credits_t=["Courtney Celley / USFWS · CC BY 2.0","节选、竖裁、原声 · creativecommons.org/licenses/by/2.0"]
 credits_g=["The Nature Box · CC BY 4.0","节选、竖裁、静音 · creativecommons.org/licenses/by/4.0"]
 def digest(p):
     return hashlib.sha256(p.read_bytes()).hexdigest()
@@ -63,6 +63,15 @@ parts=["intro-pond","intro-fin","intro-razor"]
 (out/"concat.txt").write_text("".join(f"file '{n}.mp4'\n" for n in parts))
 ffmpeg("-f","concat","-safe","1","-i",out/"concat.txt","-c","copy","-movflags","+faststart",
        "-metadata","comment=Wildlife field-guide montage. Individual credits in picture. See docs/trial-shorts.md.",out/"neighbors.mp4")
+# Only the painted-turtle recording contains audible samples in these edits.
+# The still and the aquarium recording stay quiet at their original positions.
+for name, start, field_seconds, duration in [("pond", 6, 11, 11), ("neighbors", .35, 4.8, 12.2)]:
+    video = out / (name + ".mp4")
+    voiced = out / (name + "-sound.mp4")
+    ffmpeg("-i", video, "-ss", start, "-t", field_seconds, "-i", src/"painted.webm",
+           "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "96k",
+           "-af", "volume=19dB,apad", "-t", duration, "-movflags", "+faststart", voiced)
+    voiced.replace(video)
 for name in ("neighbors","pond","fin"):
     p=out/(name+".mp4")
     if not 16000 < p.stat().st_size <= 7*1024**2: raise ValueError("Invalid encoded size")

@@ -2,7 +2,7 @@
 
 在 PC 后台打开「饲养单元」，选中实际的缸。先从设备台账确认 C110 入库及检测结果，再在本单元硬件套装中选用该资产。单元摄像头直播可选一个本缸摄像头，并勾选可以进入这个画面的爱宠页面。启用采集且不勾选爱宠时，只供管理员分析。修改直播设置后，旧采集密钥及旧播放授权失效。
 
-缸边需有一台可持续运行 Python 3 和带 libx264 的 FFmpeg 的电脑。在 Tapo App 的高级设置中建立「摄像机账号」，确认同一局域网可读取 stream2。用权限为 600 的本地 JSON 文件保存后台显示的 endpoint、key，补充 rtsp 字段，例如 `rtsp://CAMERA_USER:CAMERA_PASSWORD@CAMERA_LAN_IP:554/stream2`。账号密码中的 URL 特殊字符须编码。运行 `python3 edge/gateway/unit_camera.py /path/to/unit-camera.json`。采集机通过 HTTPS 主动向 ECS 推视频，音轨默认关闭。建议用操作系统服务管理采集进程。断线恢复时会重新建流；密钥轮换后需更新配置并重启采集。
+缸边需有一台可持续运行 Python 3 和带 libx264 的 FFmpeg 的电脑。在 Tapo App 的高级设置中建立「摄像机账号」，确认同一局域网可读取 stream2。用权限为 600 的本地 JSON 文件保存后台显示的 endpoint、key，补充 rtsp 字段，例如 `rtsp://CAMERA_USER:CAMERA_PASSWORD@CAMERA_LAN_IP:554/stream2`。账号密码中的 URL 特殊字符须编码。运行 `python3 edge/gateway/unit_camera.py /path/to/unit-camera.json`。采集机通过 HTTPS 主动向 ECS 推视频，如需推送现场声音，在该单元的采集配置中加入 `"audio": true` 并重启采集。旧配置继续仅推画面。开启后，有声摄像头使用 AAC 音轨，无音轨的摄像头仍可推画面。客户端可在直播间切换静音，日记仅保存视频。ECS 服务使用 FFmpeg 从每日三段直播切片中保留视频轨。建议用操作系统服务管理采集进程。断线恢复时会重新建流；密钥轮换后需更新配置并重启采集。
 
 手机登录后，在已开放的爱宠作品上点直播间。停播、资产移出套装、摄像头故障时服务端拒绝新的媒体请求。终端可能播完已缓冲的片段。同一饲养单元的爱宠共用现场画面。
 

@@ -2,6 +2,7 @@ import AVKit
 import SwiftUI
 
 struct UnitLivePlayer: View {
+  @AppStorage(TrialMediaAudio.muteKey) private var muted = false
   let pet: String
   let token: String
   let note: String?
@@ -21,6 +22,7 @@ struct UnitLivePlayer: View {
             status = playback == .playing ? "直播中" : "正在缓冲实时画面…"
           }
           .accessibilityLabel("饲养单元实时画面")
+        Toggle("静音播放", isOn: $muted).padding(.horizontal)
       }
       Label(status, systemImage: status == "直播中" ? "dot.radiowaves.left.and.right" : "video").font(.headline)
         .foregroundStyle(status == "直播中" ? PetPalette.positive : PetPalette.text)
@@ -43,6 +45,8 @@ struct UnitLivePlayer: View {
               let item = AVPlayerItem(url: url)
               item.automaticallyPreservesTimeOffsetFromLive = true
               let next = AVPlayer(playerItem: item)
+              if !muted { TrialMediaAudio.configurePlayback() }
+              next.isMuted = muted
               player = next
               channel = room.channel
               expires = leaseEnd
@@ -72,6 +76,10 @@ struct UnitLivePlayer: View {
       guard player != nil else { return }
       do { try await Task.sleep(for: .seconds(max(0, leaseEnd.timeIntervalSinceNow))) } catch { return }
       if expires == leaseEnd { stop(); status = "正在重新连接直播间…" }
+    }
+    .onChange(of: muted) {
+      if !muted { TrialMediaAudio.configurePlayback() }
+      player?.isMuted = muted
     }
     .onDisappear { stop() }
   }
