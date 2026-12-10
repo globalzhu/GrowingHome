@@ -1,0 +1,317 @@
+import SwiftUI
+
+/// The feed owns playback and member actions. This page only requests still images and public works.
+struct PetWorkProfile: View {
+  let entry: PetChannel
+  let primary: PetChannel?
+  let timeline: PetTimeline
+  let token: String
+  let open, busy: Bool
+  let back: () -> Void
+  let follow, adopt, keeper: (PetChannel) -> Void
+  let select: (PetChannel, [PetChannel]) -> Void
+
+  @State private var works: [PetChannel] = []
+  @State private var lastViewedID: String?
+  @State private var fetchedPet: PetChannel?
+  @State private var cursor: String?
+  @State private var complete = false
+  @State private var loading = false
+  @State private var failed = false
+  @State private var retry = 0
+  @State private var filter = "全部"
+  @State private var searching = false
+  @State private var query = ""
+  @FocusState private var editing: Bool
+  @State private var searchTerm = ""
+  @State private var searchResults: [PetChannel] = []
+  @State private var searchCursor: String?
+  @State private var searchLoading = false
+  @State private var searchFailed = false
+  @State private var searchMore = 0
+  private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+  private var remoteSearch: Bool { !complete && !term.isEmpty }
+
+  private var petID: String { entry.petId ?? entry.id }
+  private var pet: PetChannel { primary ?? fetchedPet ?? entry }
+  private var cover: TrialPage? {
+    let first = pet.pages?.first
+    if first?.url != nil { return first }
+    return works.lazy.compactMap { $0.pages?.first }.first { $0.url != nil } ?? first
+  }
+  private func contains(_ card: PetChannel) -> Bool { (card.petId ?? card.id) == petID }
+  private func kind(_ card: PetChannel) -> String {
+    switch card.format { case "album": "图文"; case "live": "直播"; default: "视频" }
+  }
+  private var matches: [PetChannel] {
+    var available = works
+    if remoteSearch && searchTerm == term {
+      let known = Set(works.map(\.id))
+      available.append(contentsOf: searchResults.filter { !known.contains($0.id) })
+    }
+    return available.filter { card in
+      (filter == "全部" || kind(card) == filter) &&
+        (term.isEmpty || (card.title ?? "").localizedCaseInsensitiveContains(term) ||
+          (card.intro ?? "").localizedCaseInsensitiveContains(term))
+    }
+  }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      HStack {
+        Button(action: back) { Image(systemName: "chevron.backward") }
+          .accessibilityLabel("返回").accessibilityIdentifier("profile.back")
+        Spacer()
+        Text("爱宠主页").font(.headline)
+        Spacer()
+        Button {
+          searching.toggle()
+          if searching { editing = true } else { query = "" }
+        } label: { Image(systemName: searching ? "xmark" : "magnifyingglass") }
+          .accessibilityLabel(searching ? "关闭作品搜索" : "搜索这只爱宠的作品")
+          .accessibilityIdentifier("profile.search")
+      }.buttonStyle(ProfileToolbarButton()).padding(.horizontal, 8)
+      if searching {
+        TextField("搜索作品标题或简介", text: $query).focused($editing)
+          .textFieldStyle(.roundedBorder).submitLabel(.search).padding(.horizontal).padding(.bottom, 8)
+          .accessibilityIdentifier("profile.query")
+      }
+      ScrollView {
+        VStack(alignment: .leading, spacing: 0) {
+          hero
+          details
+          gallery
+        }
+      }.scrollDismissesKeyboard(.interactively)
+    }
+    .background(PetPalette.canvas.ignoresSafeArea()).foregroundStyle(PetPalette.text).tint(PetPalette.accent)
+    .task(id: open) {
+      guard open, works.isEmpty else { return }
+      works = timeline.groups.filter(contains)
+      if !works.contains(where: { $0.id == entry.id }) { works.append(entry) }
+      if timeline.nextCursor == nil { complete = true }
+      else { await loadPage() }
+    }
+    .task(id: term) {
+      searchResults = []
+      searchCursor = nil
+      searchFailed = false
+      searchTerm = term
+      guard remoteSearch else { searchLoading = false; return }
+      searchLoading = true
+      do { try await Task.sleep(for: .milliseconds(220)) } catch { return }
+      await searchPage()
+    }
+    .task(id: searchMore) { if searchMore > 0 && remoteSearch { await searchPage() } }
+    .task(id: retry) { if retry > 0 && open { await loadPage() } }
+  }
+
+  private var hero: some View {
+    ZStack(alignment: .bottomLeading) {
+      Rectangle().fill(PetPalette.mediaBackdrop)
+        .overlay { ProfilePhoto(page: cover, species: pet.species, decorative: true) }
+        .clipped()
+      LinearGradient(colors: [.black.opacity(0.06), .black.opacity(0.78)],
+                     startPoint: .top, endPoint: .bottom)
+      HStack(alignment: .bottom, spacing: 14) {
+        Circle().fill(PetPalette.mediaBackdrop)
+          .overlay { ProfilePhoto(page: cover, species: pet.species) }
+          .clipShape(Circle()).overlay { Circle().strokeBorder(.white, lineWidth: 3) }
+          .frame(width: 76, height: 76)
+        VStack(alignment: .leading, spacing: 5) {
+          Text(pet.displayName).font(.largeTitle.bold())
+          Text(pet.species).font(.subheadline.weight(.medium))
+        }.foregroundStyle(.white)
+      }.padding(18)
+    }.frame(height: 192).clipped()
+  }
+
+  private var details: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      HStack(spacing: 26) {
+        metric(works.count, "作品")
+        metric(works.reduce(0) { $0 + $1.hearts }, "获赞")
+        metric(works.reduce(0) { $0 + ($1.saves ?? 0) }, "被收藏")
+      }
+      if let intro = (primary ?? fetchedPet)?.intro, !intro.isEmpty {
+        Text(intro).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+      }
+      HStack(spacing: 10) {
+        Button { adopt(pet) } label: {
+          Label(pet.owner.map { "认养人 · " + $0.nickname } ?? pet.adoption ?? "认养信息",
+                systemImage: "person.crop.circle").lineLimit(2)
+        }.accessibilityIdentifier("profile.adoption")
+        Button { keeper(pet) } label: { Label("小比兜", systemImage: "sun.max") }
+          .accessibilityIdentifier("profile.keeper")
+      }.font(.subheadline.weight(.medium)).buttonStyle(.bordered)
+      Button { follow(primary ?? entry) } label: {
+        Label((primary ?? entry).following ? "已关注" : "关注爱宠", systemImage: (primary ?? entry).following ? "checkmark" : "plus")
+          .frame(maxWidth: .infinity)
+      }.buttonStyle(PetActionStyle()).disabled(busy).accessibilityIdentifier("profile.follow")
+    }.padding(16).frame(maxWidth: .infinity, alignment: .leading).background(PetPalette.surface)
+  }
+
+  private func metric(_ count: Int, _ label: String) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+      Text(count.formatted() + (complete ? "" : "+")).font(.title3.bold()).monospacedDigit()
+      Text(label).font(.caption).foregroundStyle(PetPalette.secondary)
+    }.accessibilityElement(children: .combine)
+  }
+
+  private var gallery: some View {
+    let items = matches
+    return VStack(alignment: .leading, spacing: 8) {
+      HStack {
+        Text("作品").font(.headline)
+        Spacer()
+        Menu {
+          Picker("作品类型", selection: $filter) {
+            ForEach(["全部", "视频", "图文", "直播"], id: \.self) { Text($0) }
+          }
+        } label: { Label(filter, systemImage: "line.3.horizontal.decrease") }
+          .frame(minHeight: 44).accessibilityIdentifier("profile.filter")
+      }.padding(.horizontal, 16)
+      if items.isEmpty && !loading && !searchLoading {
+        Text(complete || (remoteSearch && searchCursor == nil && !searchFailed) ? "没有匹配的作品" : "已加载的作品中没有匹配项").font(.subheadline).foregroundStyle(PetPalette.secondary)
+          .frame(maxWidth: .infinity).padding()
+      }
+      LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 2), count: 3), spacing: 2) {
+        ForEach(items) { work in
+          Button {
+            lastViewedID = work.id
+            select(work, items)
+          } label: {
+            tile(work)
+          }.buttonStyle(.plain).accessibilityLabel(kind(work) + "，" + (work.title ?? pet.displayName))
+            .accessibilityIdentifier("profile.work." + work.id)
+        }
+      }
+      if remoteSearch {
+        if searchLoading { ProgressView("正在搜索作品").frame(maxWidth: .infinity).padding() }
+        else if searchCursor != nil || searchFailed {
+          Button(searchFailed ? "搜索失败，点此重试" : "更多搜索结果") { searchMore += 1 }
+            .frame(maxWidth: .infinity, minHeight: 44)
+        }
+      } else if loading { ProgressView("正在加载作品").frame(maxWidth: .infinity).padding() }
+      else if !complete {
+        Button(failed ? "加载失败，点此重试" : "加载更多作品") { retry += 1 }
+          .frame(maxWidth: .infinity, minHeight: 44)
+      }
+    }.padding(.bottom, 16)
+  }
+
+  private func tile(_ work: PetChannel) -> some View {
+    Rectangle().fill(PetPalette.mediaBackdrop).aspectRatio(0.74, contentMode: .fit)
+      .overlay { ProfilePhoto(page: work.pages?.first, species: work.species) }
+      .overlay { LinearGradient(colors: [.clear, .clear, .black.opacity(0.86)],
+                                startPoint: .top, endPoint: .bottom) }
+      .overlay(alignment: .topLeading) {
+        Text(kind(work)).font(.caption2.bold()).padding(.horizontal, 6).padding(.vertical, 3)
+          .background(.black.opacity(0.66), in: Capsule()).padding(6)
+      }
+      .overlay(alignment: .bottomLeading) {
+        VStack(alignment: .leading, spacing: 3) {
+          Text(work.title ?? work.displayName).font(.caption.bold()).lineLimit(2)
+          HStack(spacing: 4) {
+            Label(work.hearts.formatted(), systemImage: "heart")
+            if work.id == (lastViewedID ?? entry.id) { Text("刚刚看过") }
+          }.font(.caption2)
+        }.padding(6)
+      }.foregroundStyle(.white).clipped().contentShape(Rectangle())
+  }
+
+  private func searchPage() async {
+    let keyword = term
+    searchLoading = true
+    defer { if !Task.isCancelled && term == keyword { searchLoading = false } }
+    do {
+      let page = try await PetService.shared.search(keyword, after: searchCursor, token: token)
+      guard !Task.isCancelled, term == keyword else { return }
+      var known = Set(searchResults.map(\.id))
+      searchResults.append(contentsOf: page.works.filter { contains($0) && known.insert($0.id).inserted })
+      searchCursor = page.nextCursor
+      searchFailed = false
+    } catch { if !Task.isCancelled && term == keyword { searchFailed = true } }
+  }
+
+  private func loadPage() async {
+    guard !loading, !complete else { return }
+    loading = true
+    defer { loading = false }
+    do {
+      let page = try await PetService.shared.search(pet.displayName, after: cursor, token: token)
+      try Task.checkCancellation()
+      fetchedPet = page.pets.first { $0.id == petID } ?? fetchedPet
+      var ids = Set(works.map(\.id))
+      works.append(contentsOf: page.works.filter { contains($0) && ids.insert($0.id).inserted })
+      cursor = page.nextCursor
+      complete = cursor == nil
+      failed = false
+    } catch { if !Task.isCancelled { failed = true } }
+  }
+}
+
+private struct ProfileToolbarButton: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label.font(.body.weight(.semibold)).frame(width: 44, height: 44)
+      .opacity(configuration.isPressed ? 0.6 : 1)
+  }
+}
+
+private struct ProfilePhoto: View {
+  let page: TrialPage?
+  let species: String
+  var decorative = false
+  @State private var image: UIImage?
+  var body: some View {
+    GeometryReader { box in
+      Group {
+        if let image {
+          Image(uiImage: image).resizable().scaledToFill()
+        } else if page?.image == "dawn" || page?.image == "dusk" {
+          Image(page?.image == "dusk" ? "BloomDusk.jpg" : "BloomPoster.jpg").resizable().scaledToFill()
+        } else {
+          ZStack {
+            LinearGradient(colors: [PetPalette.ember, PetPalette.mediaBackdrop],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+            if !decorative {
+              Image(systemName: species.contains("鱼") ? "fish.fill" : species.contains("龟") ? "tortoise.fill" : "pawprint.fill")
+                .font(.title).foregroundStyle(PetPalette.sun)
+            }
+          }
+        }
+      }.frame(width: box.size.width, height: box.size.height).clipped()
+    }.accessibilityHidden(true)
+    .task(id: page?.url) {
+      image = nil
+      guard let page, let url = page.url else { return }
+      let result = await ProfileThumbnails.shared.image(page, url: url)
+      if !Task.isCancelled { image = result }
+    }
+  }
+}
+
+// A cover may appear in the header, portrait and several visible tiles at once.
+private actor ProfileThumbnails {
+  static let shared = ProfileThumbnails()
+  private let cache = NSCache<NSURL, UIImage>()
+  private var pending: [URL: Task<UIImage?, Never>] = [:]
+
+  init() { cache.totalCostLimit = 12 * 1024 * 1024 }
+
+  func image(_ page: TrialPage, url: URL) async -> UIImage? {
+    if let cached = cache.object(forKey: url as NSURL) { return cached }
+    if let task = pending[url] { return await task.value }
+    let task = Task.detached(priority: .utility) { () -> UIImage? in
+      guard let data = try? await PetService.shared.poster(page) else { return nil }
+      return TrialPoster.decode(data, maxPixelSize: 580)
+    }
+    pending[url] = task
+    let image = await task.value
+    pending[url] = nil
+    if let image {
+      cache.setObject(image, forKey: url as NSURL, cost: Int(image.size.width * image.size.height * 4))
+    }
+    return image
+  }
+}

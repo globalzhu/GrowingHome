@@ -64,7 +64,7 @@ import Vision
         options.iterationCount = 3
         measure(metrics: [XCTOSSignpostMetric(subsystem: "org.growinghome.trial", category: "PointsOfInterest", name: "VideoFirstFrame")], options: options) {
             app.launch()
-            XCTAssertTrue(app.staticTexts["栗子"].waitForExistence(timeout: 12))
+            XCTAssertTrue(app.buttons["pet.profile.razor"].waitForExistence(timeout: 12))
             // Remain on the same video until rendered; a navigation cancellation is not a valid sample.
             Thread.sleep(forTimeInterval: 3)
         }
@@ -253,7 +253,7 @@ import Vision
             if guest && label != "首页" { closeAccountSheet() }
         }
         let feed = app.collectionViews["pet.feed.pager"]
-        XCTAssertTrue(app.staticTexts["栗子"].waitForExistence(timeout: 12))
+        XCTAssertTrue(app.buttons["pet.profile.razor"].waitForExistence(timeout: 12))
         capture("03-video")
         feed.swipeUp()
         XCTAssertTrue(app.staticTexts["1 / 2 · 图文"].waitForExistence(timeout: 6))
@@ -304,6 +304,62 @@ import Vision
         app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y))
     }
 
+    func testPetWorkProfile() throws {
+        try fixtureHome()
+        let name = app.buttons["pet.profile.razor"]
+        tapInViewport(name)
+        XCTAssertTrue(app.buttons["account.submit"].waitForExistence(timeout: 6))
+        try fixtureLogin("NEUTRAL", fromSheet: true)
+        tapInViewport(name)
+        let follow = app.buttons["profile.follow"]
+        XCTAssertTrue(follow.waitForExistence(timeout: 6))
+        let wasFollowing = follow.label
+        follow.tap()
+        let changed = NSPredicate { _, _ in follow.exists && follow.label != wasFollowing && follow.isEnabled }
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: changed, evaluatedWith: nil)], timeout: 8), .completed)
+        follow.tap()
+        capture("pet-profile")
+        app.buttons["profile.filter"].tap()
+        press("图文")
+        XCTAssertFalse(app.buttons["profile.work.razor"].exists)
+        app.buttons["profile.filter"].tap()
+        press("全部")
+        if ProcessInfo.processInfo.environment["GH_TRIAL_SCALE_NEXT"] != nil {
+            app.buttons["profile.search"].tap()
+            let field = app.textFields["profile.query"]
+            enter(field, "005995")
+            field.typeText("\n")
+            let id = "00000000-0000-4000-8000-000000005995"
+            let deepWork = app.buttons["profile.work." + id]
+            XCTAssertTrue(deepWork.waitForExistence(timeout: 8))
+            tapInViewport(deepWork)
+            XCTAssertTrue(app.buttons["keeper.open." + id].waitForExistence(timeout: 6))
+            app.buttons["profile.works.back"].tap()
+            XCTAssertTrue(deepWork.waitForExistence(timeout: 6))
+            app.buttons["profile.search"].tap()
+        }
+        app.buttons["profile.adoption"].tap()
+        XCTAssertTrue(app.buttons["adoption.owner"].waitForExistence(timeout: 8))
+        press("关闭")
+        app.buttons["profile.search"].tap()
+        let query = app.textFields["profile.query"]
+        enter(query, "NoSuchPetWork")
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "没有匹配")).firstMatch.waitForExistence(timeout: 6))
+        app.buttons["profile.search"].tap()
+        let work = app.buttons["profile.work.razor"]
+        XCTAssertTrue(work.waitForExistence(timeout: 6))
+        tapInViewport(work)
+        XCTAssertTrue(app.buttons["profile.works.back"].waitForExistence(timeout: 6))
+        app.buttons["profile.works.back"].tap()
+        XCTAssertTrue(work.waitForExistence(timeout: 6))
+        tapInViewport(app.buttons["profile.back"])
+        XCTAssertTrue(name.waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["profile.follow"].exists)
+        tapInViewport(app.buttons["pet.avatar.razor"])
+        XCTAssertTrue(app.buttons["profile.follow"].waitForExistence(timeout: 6))
+        tapInViewport(app.buttons["profile.back"])
+    }
+
     func testDiscoverPlaybackGestures() throws {
         let entry = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "keeper.open.")).firstMatch
         XCTAssertTrue(entry.waitForExistence(timeout: 18))
@@ -350,7 +406,7 @@ import Vision
         try fixtureHome()
         try fixtureLogin("NEUTRAL")
         point(0.8, 0.40).press(forDuration: 0.06, thenDragTo: point(0.2, 0.41))
-        XCTAssertTrue(app.navigationBars["公开主页"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["profile.follow"].waitForExistence(timeout: 6))
         press("返回")
         press("直播间")
         XCTAssertTrue(app.staticTexts["直播中"].waitForExistence(timeout: 35))

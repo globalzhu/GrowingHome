@@ -112,7 +112,8 @@ struct PetFeedCards {
     positions = Dictionary(ids.enumerated().lazy.map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
   }
   func index(of id: String?) -> Int? { id.flatMap { positions[$0] } }
-  func card(_ id: String?) -> PetChannel? { index(of: id).map { channels[$0] } ?? channels.first }
+  func exactCard(_ id: String?) -> PetChannel? { index(of: id).map { channels[$0] } }
+  func card(_ id: String?) -> PetChannel? { exactCard(id) ?? channels.first }
   static func updating(_ groups: [PetChannel], with patch: [PetChannel]) -> [PetChannel] {
     guard !patch.isEmpty else { return groups }
     let changed = Dictionary(patch.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })

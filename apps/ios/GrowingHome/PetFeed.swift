@@ -33,6 +33,12 @@ struct PetFeed: View {
     let mine: Bool
     let id: String?
   }
+  private struct ProfileOrigin {
+    let entry: PetChannel
+    let mine: Bool
+    let preview: PetFeedCards?
+  }
+  @State private var profileOrigin: ProfileOrigin?
   @State private var searchOrigin: SearchOrigin?
   @State private var searchPreview: PetFeedCards?
   @State private var libraryQuery = ""
@@ -79,7 +85,7 @@ struct PetFeed: View {
   private let api = PetService.shared
   private var signedIn: Bool { token != nil && timeline?.signedIn == true }
   private var needsFullCatalogue: Bool {
-    signedIn && (mine || tab == .friends || tab == .profile || panel == .library || authorOpen || adoptionPet != nil)
+    signedIn && (mine || tab == .friends || tab == .profile || panel == .library || adoptionPet != nil)
   }
   private var cardList: PetFeedCards { mine ? followedCards : searchPreview ?? allCards }
   private var channels: [PetChannel] { cardList.channels }
@@ -170,10 +176,18 @@ struct PetFeed: View {
   }
   private var feedScreen: some View {
     feedContent
+      .accessibilityHidden(authorOpen)
       .overlay {
-        FeedAuthorDrawer(slide: author, timeline: timeline, token: token, back: closeAuthor) { work in
-          closeAuthor()
-          searchPreview = nil
+        FeedAuthorDrawer(slide: author, timeline: timeline, token: token, cards: allCards, preview: searchPreview,
+                         open: authorOpen, busy: busy, back: closeAuthor,
+                         follow: { act($0.following ? "unfollow" : "follow", $0) },
+                         adopt: { adoptionPet = $0 }, keeper: { keeperPet = $0 }) { work, works in
+          if profileOrigin == nil, let entry = author.item {
+            profileOrigin = ProfileOrigin(entry: entry, mine: mine, preview: searchPreview)
+          }
+          author.fraction = 0
+          authorOpen = false
+          searchPreview = PetFeedCards(works)
           reveal(work)
         }
       }
@@ -482,6 +496,12 @@ struct PetFeed: View {
       } else if finished && commit { account() }
     })
   }
+  private func openProfile(_ channel: PetChannel) {
+    guard signedIn else { account(); return }
+    author.drag(channel, -1)
+    author.settle(open: true)
+    authorOpen = true
+  }
   private func closeAuthor() {
     author.settle(open: false)
     authorOpen = false
@@ -528,7 +548,21 @@ struct PetFeed: View {
           .padding(.trailing, 8)
       }
       .overlay(alignment: .leading) {
-        if let origin = searchOrigin {
+        if let origin = profileOrigin {
+          Button {
+            searchPreview = origin.preview
+            mine = origin.mine
+            selected = origin.entry.id
+            restoreScroll += 1
+            profileOrigin = nil
+            author.drag(origin.entry, -1)
+            author.settle(open: true)
+            authorOpen = true
+          } label: {
+            Image(systemName: "chevron.backward").frame(width: 44, height: 44)
+          }.accessibilityLabel("返回爱宠作品").accessibilityIdentifier("profile.works.back")
+            .padding(.leading, 8)
+        } else if let origin = searchOrigin {
           Button {
             searchOrigin = nil
             searchPreview = nil
@@ -548,6 +582,7 @@ struct PetFeed: View {
       account()
       return
     }
+    if profileOrigin != nil { closeAuthor(); profileOrigin = nil }
     searchOrigin = nil
     searchPreview = nil
     if mine == value { Task { await load() } }
@@ -561,6 +596,7 @@ struct PetFeed: View {
       account()
       return
     }
+    if profileOrigin != nil { closeAuthor(); profileOrigin = nil }
     libraryQuery = ""
     panel = value
   }
@@ -576,6 +612,7 @@ struct PetFeed: View {
       return
     }
     if item != tab {
+      if profileOrigin != nil { closeAuthor(); profileOrigin = nil }
       if searchPreview != nil { selected = searchOrigin?.id }
       searchOrigin = nil
       searchPreview = nil
@@ -671,8 +708,10 @@ struct PetFeed: View {
   private func caption(_ c: PetChannel) -> some View {
     VStack(alignment: .leading, spacing: 5) {
       HStack(spacing: 6) {
-        Text("@" + c.displayName).font(.system(size: 17, weight: .bold)).accessibilityLabel(
-          c.displayName)
+        Button { openProfile(c) } label: {
+          Text("@" + c.displayName).font(.system(size: 17, weight: .bold))
+        }.buttonStyle(.plain).accessibilityLabel(c.displayName)
+          .accessibilityIdentifier("pet.profile." + c.id)
         Button { if signedIn { keeperPet = c } else { account() } } label: {
           Label("小比兜", systemImage: "sun.max.fill").font(.caption.weight(.semibold)).padding(.vertical, 5)
         }.accessibilityIdentifier("keeper.open." + c.id)
@@ -702,24 +741,26 @@ struct PetFeed: View {
     let hearts = max(0, c.hearts + (loved ? 1 : 0) - (c.loved ? 1 : 0))
     let saves = c.saves.map { max(0, $0 + (saved ? 1 : 0) - (c.saved == true ? 1 : 0)) }
     return ZStack(alignment: .topLeading) {
-      Button {
-        if signedIn { adoptionPet = c } else { account() }
-      } label: {
-        ZStack(alignment: .top) {
+      ZStack(alignment: .top) {
+        Button { openProfile(c) } label: {
           TrialPosterPhoto(shelf: posters, url: c.pages?.first?.url) {
             ZStack {
-              Color(red: 0.21, green: 0.41, blue: 0.42)
-              Image(systemName: c.species == "孔雀鱼" ? "fish.fill" : "tortoise.fill")
+              PetPalette.mediaBackdrop
+              Image(systemName: c.species.contains("鱼") ? "fish.fill" : c.species.contains("龟") ? "tortoise.fill" : "pawprint.fill")
                 .font(.system(size: 24))
             }
           }.frame(width: 46, height: 46).clipShape(Circle())
             .overlay(Circle().stroke(.white, lineWidth: 1.5))
-          Text(c.adoption ?? "暂不开放").font(.system(size: 9, weight: .bold)).padding(.horizontal, 4)
-            .padding(.vertical, 1).background(.black.opacity(0.76), in: Capsule()).offset(
-              x: 0, y: -5)
-        }.frame(width: 54, height: 50).contentShape(Rectangle())
-      }.accessibilityLabel(c.adoption ?? "暂不开放").accessibilityIdentifier("pet.adoption." + c.id)
-        .position(x: x, y: h * 0.425)
+        }.accessibilityLabel(c.displayName + "的主页").accessibilityIdentifier("pet.avatar." + c.id)
+        Button {
+          if signedIn { adoptionPet = c } else { account() }
+        } label: {
+          Text(c.adoption ?? "暂不开放").font(.system(size: 9, weight: .bold)).padding(.horizontal, 5)
+            .padding(.vertical, 2).background(.black.opacity(0.78), in: Capsule())
+            .frame(minWidth: 44, minHeight: 25).contentShape(Rectangle())
+        }.offset(y: -12)
+          .accessibilityLabel(c.adoption ?? "暂不开放").accessibilityIdentifier("pet.adoption." + c.id)
+      }.buttonStyle(.plain).position(x: x, y: h * 0.425)
       Button {
         act(c.following ? "unfollow" : "follow", c)
       } label: {
@@ -1092,6 +1133,7 @@ struct PetFeed: View {
     adoptionPet = nil
     live = nil
     panel = nil
+    profileOrigin = nil
     searchOrigin = nil
     searchPreview = nil
     searchAfterLogin = false

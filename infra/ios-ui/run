@@ -32,6 +32,7 @@ if [[ "${3:-}" != testPublishedAlbumsReadOnly ]]; then
 fi
 if [[ -z "${GH_UI_FIXTURE_FILE:-}" ]]; then
   skip+=(
+    -skip-testing:Acceptance/Acceptance/testPetWorkProfile
     -skip-testing:Acceptance/Acceptance/testAdopterPrivateConversation
     -skip-testing:Acceptance/Acceptance/testGuestCanOnlyBrowseDiscover
     -skip-testing:Acceptance/Acceptance/testEmptyFollowingAppearance

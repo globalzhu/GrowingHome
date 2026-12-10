@@ -138,39 +138,26 @@ struct FeedAuthorDrawer: View {
   @ObservedObject var slide: FeedAuthorSlide
   let timeline: PetTimeline?
   let token: String?
+  let cards: PetFeedCards
+  let preview: PetFeedCards?
+  let open: Bool
+  let busy: Bool
   let back: () -> Void
-  let select: (PetChannel) -> Void
+  let follow, adopt, keeper: (PetChannel) -> Void
+  let select: (PetChannel, [PetChannel]) -> Void
+
   var body: some View {
     GeometryReader { geo in
-      if let pet = slide.item, let token, let timeline {
-        NavigationStack {
-          Group {
-            if let owner = pet.owner {
-              PublicCompanion(person: owner, timeline: timeline, token: token)
-            } else {
-              List {
-                Section {
-                  Label(pet.displayName, systemImage: "pawprint.fill").font(.title2.bold())
-                  Text(pet.species)
-                }
-                Section("作品") {
-                  if timeline.nextCursor != nil { ProgressView("正在加载完整目录") }
-                  ForEach(timeline.groups.filter { ($0.petId ?? $0.id) == (pet.petId ?? pet.id) }) {
-                    work in
-                    Button {
-                      select(work)
-                    } label: {
-                      Label(work.title ?? work.displayName, systemImage: "play.rectangle")
-                    }
-                  }
-                }
-              }.scrollContentBackground(.hidden).background(PetPalette.canvas).navigationTitle("爱宠主页")
-            }
-          }.navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .topBarLeading) { Button("返回", action: back) } }
-        }.background(PetPalette.canvas)
+      if let entry = slide.item, let token, let timeline {
+        let id = entry.petId ?? entry.id
+        let primary = cards.exactCard(id) ?? preview?.exactCard(id)
+        let latest = cards.exactCard(entry.id) ?? preview?.exactCard(entry.id) ?? entry
+        PetWorkProfile(entry: latest, primary: primary, timeline: timeline, token: token,
+                       open: open, busy: busy, back: back, follow: follow, adopt: adopt,
+                       keeper: keeper, select: select)
+          .id(id)
           .offset(x: slide.side * geo.size.width * (1 - slide.fraction))
-          .accessibilityHidden(slide.fraction < 1)
+          .accessibilityHidden(!open)
       }
     }.allowsHitTesting(slide.item != nil && slide.fraction > 0.99)
   }
