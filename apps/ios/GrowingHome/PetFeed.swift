@@ -1,5 +1,10 @@
 import SwiftUI
 
+// Keep the player alive without invalidating the pager and its hosted cards on decoder callbacks.
+@MainActor private final class FeedPlaybackSession: ObservableObject {
+  let playback = TrialPlayback()
+}
+
 struct PetFeed: View {
   private enum Tab: String, CaseIterable {
     case home = "首页"
@@ -23,7 +28,8 @@ struct PetFeed: View {
   @State private var expandedID: String?
   @State private var posters = TrialPosterShelf<UIImage>()
   @Environment(\.scenePhase) private var scene
-  @StateObject private var playback = TrialPlayback()
+  @StateObject private var session = FeedPlaybackSession()
+  private var playback: TrialPlayback { session.playback }
   @State private var timeline: PetTimeline?
   @State private var token: String?
   @State private var restored = false
@@ -231,7 +237,9 @@ struct PetFeed: View {
       .onChange(of: limited) { updatePlayback() }
       .onChange(of: online) { handleConnectivity() }
       .onChange(of: video) { updatePlayback() }
-      .onChange(of: playback.ready) { updatePlayback() }
+      .onReceive(playback.$ready.removeDuplicates().filter { $0 }.receive(on: RunLoop.main)) { _ in
+        updatePlayback()
+      }
       .onChange(of: current?.id) {
         paused = false
         updatePlayback()
@@ -272,7 +280,7 @@ struct PetFeed: View {
     guard video == nil || playback.ready,
       let i = channels.firstIndex(where: { $0.id == current?.id }) else { return }
     let upcoming = channels.dropFirst(i + 1).first { ($0.format ?? "video") == "video" }
-    playback.warm(upcoming.map { $0.movie ?? TrialPlayback.bloom })
+    playback.warm(upcoming.map { $0.movie ?? TrialPlayback.bloom }, card: upcoming?.id)
   }
   private func pager(footerHeight: CGFloat) -> some View {
     GeometryReader { geo in
@@ -291,7 +299,7 @@ struct PetFeed: View {
     ZStack {
       art("dawn", size)
       if timeline == nil {
-        PetMovie(playback: playback, url: TrialPlayback.bloom).opacity(playback.ready ? 1 : 0).allowsHitTesting(
+        PetMovie(playback: playback, url: TrialPlayback.bloom).allowsHitTesting(
           false)
       }
       VStack(spacing: 14) {
@@ -318,8 +326,7 @@ struct PetFeed: View {
         }
         if (c.format ?? "video") == "video" {
           let url = c.movie ?? TrialPlayback.bloom
-          PetMovie(playback: playback, url: url, card: c.id).id(url).allowsHitTesting(false).opacity(
-            current?.id == c.id && playback.source == url && playback.ready ? 1 : 0)
+          PetMovie(playback: playback, url: url, card: c.id).id(url).allowsHitTesting(false)
         }
         Color.clear.contentShape(Rectangle()).onTapGesture(count: 2) { act("heart", c) }
           .onTapGesture {
@@ -507,20 +514,9 @@ struct PetFeed: View {
           c.displayName)
         Text("内测素材").font(.system(size: 10, weight: .medium)).foregroundStyle(.white.opacity(0.85))
         if c.format == "video" {
-          let active = current?.id == c.id
-          Text(c.movie == nil ? "原创动态插画" : "爱宠影像").font(.system(size: 10))
-            .foregroundStyle(.white.opacity(0.8)).accessibilityIdentifier("media.status." + c.id)
-            .accessibilityValue(mediaStatus(c, active: active))
-          if active, let url = c.movie, !url.isFileURL {
-            if !online && !playback.ready && !playback.hasCompleteClip(url) {
-              Text("等待网络").font(.caption2)
-            } else if playback.source == url && (playback.hint == .failed || playback.hint == .stalled) {
-              Button("重试播放") { paused = false; playback.retry(url, play: !sheet) }
-                .font(.footnote.bold()).frame(minHeight: 44)
-                .accessibilityIdentifier("media.retry." + c.id)
-            } else if playback.source == url && playback.hint == .slow {
-              Text("视频加载中…").font(.caption2)
-            }
+          FeedMediaStatus(playback: playback, channel: c, active: current?.id == c.id, online: online) { url in
+            paused = false
+            playback.retry(url, play: !sheet)
           }
         }
       }
@@ -532,13 +528,6 @@ struct PetFeed: View {
       }
       if expandedID == c.id { Text(c.species + " · " + (c.adoption ?? "暂不开放")).font(.caption) }
     }.font(.system(size: 14)).shadow(color: .black.opacity(0.85), radius: 2, y: 1)
-  }
-  private func mediaStatus(_ channel: PetChannel, active: Bool) -> String {
-    guard active, playback.ready, playback.source == (channel.movie ?? TrialPlayback.bloom) else { return "等待画面" }
-    #if DEBUG
-      if PetPlaybackProbe.inspectItem { return playback.itemStamp }
-    #endif
-    return "画面就绪"
   }
   private func controls(_ c: PetChannel, size: CGSize) -> some View {
     let x: CGFloat = 27
@@ -1008,5 +997,38 @@ private struct TrialAlbum: View {
         }
       }.tabViewStyle(.page(indexDisplayMode: .never))
     }
+  }
+}
+
+private struct FeedMediaStatus: View {
+  @ObservedObject var playback: TrialPlayback
+  let channel: PetChannel
+  let active, online: Bool
+  let retry: (URL) -> Void
+
+  var body: some View {
+    Group {
+      Text(channel.movie == nil ? "原创动态插画" : "爱宠影像").font(.system(size: 10))
+        .foregroundStyle(.white.opacity(0.8)).accessibilityIdentifier("media.status." + channel.id)
+        .accessibilityValue(mediaStatus(channel, active: active))
+      if active, let url = channel.movie, !url.isFileURL {
+        if !online && !playback.ready && !playback.hasCompleteClip(url) {
+          Text("等待网络").font(.caption2)
+        } else if playback.source == url && (playback.hint == .failed || playback.hint == .stalled) {
+          Button("重试播放") { retry(url) }
+            .font(.footnote.bold()).frame(minHeight: 44)
+            .accessibilityIdentifier("media.retry." + channel.id)
+        } else if playback.source == url && playback.hint == .slow {
+          Text("视频加载中…").font(.caption2)
+        }
+      }
+    }
+  }
+  private func mediaStatus(_ channel: PetChannel, active: Bool) -> String {
+    guard active, playback.ready, playback.source == (channel.movie ?? TrialPlayback.bloom) else { return "等待画面" }
+    #if DEBUG
+      if PetPlaybackProbe.inspectItem { return playback.itemStamp }
+    #endif
+    return "画面就绪"
   }
 }

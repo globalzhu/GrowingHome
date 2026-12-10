@@ -7,8 +7,8 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
 /// One visible player, one upcoming work and one recently viewed work.
 @MainActor final class TrialPlayback: ObservableObject {
   static let bloom = Bundle.main.url(forResource: "Bloom", withExtension: "mp4")!
-  @Published private(set) var player = AVPlayer()
-  private var prepared: (url: URL, player: AVPlayer)?
+  private(set) var player = AVPlayer()
+  fileprivate var prepared: (url: URL, player: AVPlayer, card: String?)?
   private var previous: (url: URL, player: AVPlayer)?
   private var clips: [TrialClipStream] = []
   private func item(for url: URL) -> AVPlayerItem {
@@ -19,9 +19,9 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
     } else {
       stream = TrialClipStream(url: url) { [weak self] finished in
         Task { @MainActor in
-          if let self, self.source == finished, let upcoming = self.deferredPreload {
-            self.warm(upcoming)
-          }
+          guard let self, self.source == finished else { return }
+          if let item = self.player.currentItem { self.startBufferedItemIfNeeded(item) }
+          if let upcoming = self.deferredPreload { self.warm(upcoming.url, card: upcoming.card) }
         }
       }
     }
@@ -37,7 +37,7 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
     fileprivate let surfaces = NSHashTable<TrialSurface>.weakObjects()
   #endif
   private(set) var activeCard: String?
-  private var deferredPreload: URL?
+  private var deferredPreload: (url: URL, card: String?)?
   private var wantsPlayback = false
   private var acceleratedStart = false
   private var preloadStatus: NSKeyValueObservation?
@@ -66,20 +66,27 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
   #endif
 
   init() { player.isMuted = true }
-  func warm(_ url: URL?) {
+  func warm(_ url: URL?, card: String? = nil) {
     deferredPreload = nil
-    guard prepared?.url != url else { return }
+    if prepared?.url == url {
+      if prepared?.card != card {
+        prepared?.card = card
+        refreshSurfaces()
+      }
+      return
+    }
     discardUpcoming()
     guard let url, url != source, url != previous?.url else { return }
     if let source, TrialClipStream.supports(source), !hasCompleteClip(source), !hasCompleteClip(url) {
-      deferredPreload = url
+      deferredPreload = (url, card)
       return
     }
     let item = item(for: url)
-    item.preferredForwardBufferDuration = 1
+    item.preferredForwardBufferDuration = 3
     let next = AVPlayer(playerItem: item)
     next.isMuted = true
-    prepared = (url, next)
+    prepared = (url, next, card)
+    refreshSurfaces()
     preloadStatus = next.observe(\.status, options: [.initial, .new]) { [weak self] next, _ in
       Task { @MainActor in
         guard let self, self.prepared?.player === next else { return }
@@ -111,6 +118,7 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
     prepared = nil
     next.cancelPendingPrerolls()
     next.replaceCurrentItem(with: nil)
+    refreshSurfaces()
   }
   #if DEBUG || TRIAL_PLAYBACK_CHECK
     var pendingBufferedSeconds: Double {
@@ -145,7 +153,7 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
         bytesAtSelection = progress?.bytes
         fullyReceivedAtSelection = progress?.complete == true
       #endif
-      release(keepCurrent: retainRecent)
+      release(keepCurrent: retainRecent, refreshingSurfaces: false)
       if let next { player = next }
       let item = next?.currentItem ?? item(for: url)
       source = url
@@ -168,11 +176,7 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
         }
       }
     }
-    #if canImport(UIKit)
-      if sourceChanged || cardChanged {
-        for surface in surfaces.allObjects { surface.refresh() }
-      }
-    #endif
+    if sourceChanged || cardChanged { refreshSurfaces() }
     if play && player.timeControlStatus == .paused {
       if let item = player.currentItem, canStartImmediately(item) {
         acceleratedStart = true
@@ -245,8 +249,9 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
 
   private func canStartImmediately(_ item: AVPlayerItem) -> Bool {
     guard item.status == .readyToPlay else { return false }
-    return source?.isFileURL == true || source.map(hasCompleteClip) == true
-      || (item.isPlaybackLikelyToKeepUp && Self.bufferedAhead(item) >= 1.5)
+    if source?.isFileURL == true || source.map(hasCompleteClip) == true { return true }
+    let buffered = Self.bufferedAhead(item)
+    return buffered >= 3 || (item.isPlaybackLikelyToKeepUp && buffered >= 1.5)
   }
 
   private func startBufferedItemIfNeeded(_ item: AVPlayerItem) {
@@ -261,7 +266,13 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
     player.playImmediately(atRate: 1)
   }
 
-  func release(keepCurrent: Bool = false) {
+  private func refreshSurfaces() {
+    #if canImport(UIKit)
+      for surface in surfaces.allObjects { surface.refresh() }
+    #endif
+  }
+
+  func release(keepCurrent: Bool = false, refreshingSurfaces: Bool = true) {
     guard let source else { return }
     deferredPreload = nil
     if let index = clips.firstIndex(where: { $0.url == source && !$0.hasAllBytes }) {
@@ -291,9 +302,7 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
       player.replaceCurrentItem(with: nil)
     }
     self.source = nil
-    #if canImport(UIKit)
-      for surface in surfaces.allObjects { surface.refresh() }
-    #endif
+    if refreshingSurfaces { refreshSurfaces() }
     if ready { ready = false }
     if hint != .none { hint = .none }
   }
@@ -324,8 +333,18 @@ fileprivate final class TrialSurface: UIView {
 
   // Reconcile both readiness signals, in either order, against this exact card and item.
   func refresh() {
-    guard let playback, let expected, playback.source == expected, playback.activeCard == card,
-      let item = playback.player.currentItem, TrialClipStream.matches(item, expected) else {
+    guard let playback, let expected else { return }
+    let active = playback.source == expected && playback.activeCard == card
+    let target: AVPlayer?
+    if active {
+      target = playback.player
+    } else if let card, let upcoming = playback.prepared, upcoming.card == card, upcoming.url == expected {
+      target = upcoming.player
+    } else {
+      target = nil
+    }
+    guard let target, let item = target.currentItem, TrialClipStream.matches(item, expected) else {
+      alpha = 0
       itemObserver = nil
       boundItem = nil
       if screen.player != nil { screen.player = nil }
@@ -335,12 +354,14 @@ fileprivate final class TrialSurface: UIView {
       itemObserver = nil
       screen.player = nil
       boundItem = item
-      screen.player = playback.player
+      screen.player = target
       itemObserver = item.observe(\.status, options: [.initial, .new]) {
         [weak self] _, _ in Task { @MainActor in self?.refresh() }
       }
     }
-    if item.status == .readyToPlay && screen.isReadyForDisplay {
+    let visible = item.status == .readyToPlay && screen.isReadyForDisplay
+    alpha = visible ? 1 : 0
+    if active && visible {
       playback.displayed(for: expected)
     }
   }
