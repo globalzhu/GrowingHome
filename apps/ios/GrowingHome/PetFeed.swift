@@ -43,13 +43,15 @@ struct PetFeed: View {
   @State private var searchPreview: PetFeedCards?
   @State private var libraryQuery = ""
   @State private var expandedID: String?
+  @State private var albumPosition: (card: String, page: Int)?
   @State private var posters = TrialPosterShelf<UIImage>()
   @Environment(\.scenePhase) private var scene
   @StateObject private var session = FeedPlaybackSession()
   private var playback: TrialPlayback { session.playback }
   @State private var timeline: PetTimeline?
   @State private var allCards = PetFeedCards()
-  @State private var followedCards = PetFeedCards()
+  @State private var memberPets = MemberPetFeeds()
+  @State private var selectedPetID: String?
   @State private var pageTask: Task<Void, Never>?
   @State private var failedPageCursor: String?
   @State private var catalogueRevision = 0
@@ -87,7 +89,7 @@ struct PetFeed: View {
   private var needsFullCatalogue: Bool {
     signedIn && (mine || tab == .friends || tab == .profile || panel == .library || adoptionPet != nil)
   }
-  private var cardList: PetFeedCards { mine ? followedCards : searchPreview ?? allCards }
+  private var cardList: PetFeedCards { mine ? memberPets.cards(for: selectedPetID) : searchPreview ?? allCards }
   private var channels: [PetChannel] { cardList.channels }
   private var overMedia: Bool { tab == .home && (timeline == nil || !channels.isEmpty) }
   private var current: PetChannel? { cardList.card(selected) }
@@ -259,17 +261,7 @@ struct PetFeed: View {
 
   private var monitoredFeed: some View {
     petSheets
-      .task(id: coverPages.compactMap(\.url)) {
-        posters.update(coverPages.compactMap { page in
-          guard let url = page.url else { return nil }
-          return .init(url: url) { [api] in
-            guard let data = try? await api.poster(page), !Task.isCancelled else { return nil }
-            let image = await Task.detached(priority: .utility) { TrialPoster.decode(data) }.value
-            guard let image, let cg = image.cgImage else { return nil }
-            return (image, cg.bytesPerRow * cg.height)
-          }
-        })
-      }
+      .task(id: coverPages.compactMap(\.url)) { updateCovers() }
       #if DEBUG
         .onAppear {
           if PetPlaybackProbe.enabled && PetPlaybackProbe.appeared == nil {
@@ -355,7 +347,7 @@ struct PetFeed: View {
         NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)
       ) { _ in
         pressured = true
-        posters.trim(keeping: current?.pages?.first?.url)
+        posters.trim(keeping: coverPages.first?.url)
         playback.clearPreload()
       }
       .onDisappear(perform: releaseFeed)
@@ -370,7 +362,27 @@ struct PetFeed: View {
     guard tab == .home, scene == .active, online, !sheet, panel == nil, live == nil, keeperPet == nil, peer == nil, adoptionPet == nil,
       let i = cardList.index(of: current?.id) else { return [] }
     let prefetch = !limited && !pressured && !lowPower
-    return channels[i...].prefix(prefetch ? 2 : 1).compactMap { $0.pages?.first }
+    let card = channels[i]
+    let pages = card.pages ?? []
+    let index = albumPosition.flatMap { $0.card == card.id ? $0.page : nil } ?? 0
+    let visible = pages.indices.contains(index) ? index : 0
+    var plan = Array(pages.dropFirst(visible).prefix(prefetch && card.format == "album" ? 2 : 1))
+    if prefetch, channels.indices.contains(i + 1), let next = channels[i + 1].pages?.first {
+      plan.append(next)
+    }
+    return plan.filter { $0.url != nil }
+  }
+  private func updateCovers() {
+    let requests: [TrialPosterShelf<UIImage>.Request] = coverPages.compactMap { page in
+      guard let url = page.url else { return nil }
+      return .init(url: url) { [api] in
+        guard let data = try? await api.poster(page), !Task.isCancelled else { return nil }
+        let image = await Task.detached(priority: .utility) { TrialPoster.decode(data) }.value
+        guard let image, let cg = image.cgImage else { return nil }
+        return (image, cg.bytesPerRow * cg.height)
+      }
+    }
+    posters.update(requests, afterVisible: requests.dropFirst(2).first)
   }
   private func updatePlayback() {
     guard scene == .active else {
@@ -445,7 +457,11 @@ struct PetFeed: View {
   private func card(_ c: PetChannel, size: CGSize, footerHeight: CGFloat) -> some View {
     ZStack(alignment: .bottomLeading) {
       if c.format == "album" {
-        TrialAlbum(channel: c)
+        TrialAlbum(channel: c, shelf: posters, online: online, selection: Binding(
+          get: { albumPosition?.card == c.id ? albumPosition?.page ?? 0 : 0 },
+          set: { page in
+            if current?.id == c.id { albumPosition = (c.id, page) }
+          }), retry: updateCovers)
       } else {
         if c.pages?.first?.url != nil {
           TrialPosterPhoto(shelf: posters, url: c.pages?.first?.url) {
@@ -574,6 +590,23 @@ struct PetFeed: View {
             Image(systemName: "chevron.backward").frame(width: 44, height: 44)
           }.accessibilityLabel("返回搜索前的位置").accessibilityIdentifier("feed.search.back")
             .padding(.leading, 8)
+        } else if mine && memberPets.pets.count > 1 {
+          Menu {
+            ForEach(memberPets.pets) { pet in
+              Button {
+                selectedPetID = pet.petIdentity
+                selected = memberPets.cards(for: pet.petIdentity).ids.first
+                restoreScroll += 1
+              } label: {
+                if pet.petIdentity == current?.petIdentity { Label(pet.displayName, systemImage: "checkmark") }
+                else { Text(pet.displayName) }
+              }
+            }
+          } label: {
+            Image(systemName: "arrow.triangle.2.circlepath").frame(width: 44, height: 44)
+          }.accessibilityLabel("切换爱宠").accessibilityValue(current?.displayName ?? "")
+            .accessibilityIdentifier("feed.pet.switch").padding(.leading, 8)
+
         }
       }
   }
@@ -586,6 +619,9 @@ struct PetFeed: View {
     searchOrigin = nil
     searchPreview = nil
     if mine == value { Task { await load() } }
+    if value, selectedPetID.flatMap({ memberPets.works[$0] }) == nil {
+      selectedPetID = memberPets.cards(for: current?.petIdentity).channels.first?.petIdentity
+    }
     mine = value
     selected = channels.first?.id
     restoreScroll += 1
@@ -743,15 +779,11 @@ struct PetFeed: View {
     return ZStack(alignment: .topLeading) {
       ZStack(alignment: .top) {
         Button { openProfile(c) } label: {
-          TrialPosterPhoto(shelf: posters, url: c.pages?.first?.url) {
-            ZStack {
-              PetPalette.mediaBackdrop
-              Image(systemName: c.species.contains("鱼") ? "fish.fill" : c.species.contains("龟") ? "tortoise.fill" : "pawprint.fill")
-                .font(.system(size: 24))
-            }
-          }.frame(width: 46, height: 46).clipShape(Circle())
+          PetPortrait(card: c, primary: allCards.exactCard(c.petIdentity))
+            .frame(width: 46, height: 46).clipShape(Circle())
             .overlay(Circle().stroke(.white, lineWidth: 1.5))
         }.accessibilityLabel(c.displayName + "的主页").accessibilityIdentifier("pet.avatar." + c.id)
+          .accessibilityValue(c.petIdentity + "/" + (PetPortrait.page(c, primary: allCards.exactCard(c.petIdentity))?.image ?? c.species))
         Button {
           if signedIn { adoptionPet = c } else { account() }
         } label: {
@@ -967,7 +999,8 @@ struct PetFeed: View {
     OpeningClips.select(data.groups.first?.movie)
     timeline = data
     allCards = PetFeedCards(data.groups)
-    followedCards = PetFeedCards(data.favorites)
+    memberPets = MemberPetFeeds(data)
+    if mine { selectedPetID = memberPets.cards(for: selectedPetID).channels.first?.petIdentity }
     if let preview = searchPreview {
       if response.catalogMode == "patch" {
         searchPreview = PetFeedCards(PetFeedCards.updating(preview.channels, with: response.groups))
@@ -1003,7 +1036,7 @@ struct PetFeed: View {
         guard !Task.isCancelled, token == requestedToken, timeline?.nextCursor == cursor else { return }
         timeline?.appendPage(page, after: cursor)
         allCards = PetFeedCards(timeline?.groups ?? [])
-        followedCards = PetFeedCards(timeline?.favorites ?? [])
+        memberPets = MemberPetFeeds(timeline)
         catalogueRevision += 1
         errorText = nil
         updatePlayback()
@@ -1117,7 +1150,8 @@ struct PetFeed: View {
     token = nil
     timeline = nil
     allCards = PetFeedCards()
-    followedCards = PetFeedCards()
+    memberPets = MemberPetFeeds()
+    selectedPetID = nil
     contextPet = nil
     keeperPet = nil
     author = FeedAuthorSlide()
@@ -1370,26 +1404,29 @@ private struct PetSearch: View {
 
 private struct TrialAlbum: View {
   let channel: PetChannel
-  @State private var index = 0
-  @State private var attempts: [URL: Int] = [:]
+  @ObservedObject var shelf: TrialPosterShelf<UIImage>
+  let online: Bool
+  @Binding var selection: Int
+  let retry: () -> Void
   var body: some View {
     GeometryReader { geo in
       let pages = channel.pages ?? []
-      TabView(selection: $index) {
+      TabView(selection: $selection) {
         ForEach(Array(pages.enumerated()), id: \.offset) { i, p in
           ZStack {
             PetPalette.mediaBackdrop
             if let url = p.url {
-              AsyncImage(url: url) { phase in
-                switch phase {
-                case .success(let image): image.resizable().scaledToFill()
-                case .failure:
-                  Button("重新加载图片") { attempts[url, default: 0] += 1 }
-                    .buttonStyle(.bordered).offset(y: -70)
-                default: ProgressView().tint(.white).offset(y: -70)
-                }
-              }.id(attempts[url, default: 0])
-                .frame(width: geo.size.width, height: geo.size.height).clipped()
+              if let image = shelf.image(url) {
+                Image(uiImage: image).resizable().scaledToFill()
+                  .frame(width: geo.size.width, height: geo.size.height).clipped()
+                  .accessibilityLabel("第 \(i+1) 张图片").accessibilityIdentifier("album.image.\(channel.id).\(i)")
+              } else if !online {
+                Text("等待网络").foregroundStyle(.white).offset(y: -70)
+              } else if shelf.failed.contains(url) {
+                Button("重新加载图片", action: retry).buttonStyle(.bordered).offset(y: -70)
+              } else {
+                ProgressView().tint(.white).offset(y: -70)
+              }
             } else if p.image == "dawn" || p.image == "dusk" {
               Image(p.image == "dusk" ? "BloomDusk.jpg" : "BloomPoster.jpg").resizable()
                 .scaledToFill().frame(width: geo.size.width, height: geo.size.height).clipped()

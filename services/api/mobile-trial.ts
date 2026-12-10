@@ -174,6 +174,7 @@ export async function trialCards(sql: SQL, uid: string, page?: TrialFeedSelectio
         id,
         species,
         ...fields,
+        portrait: fields.pages[0]?.image,
         adoption: owner ? "已认养" : adoptable ? "可认养" : "暂不开放",
         owner: uid && owner ? { id: owner, nickname } : null,
         capability: capability(species, binding),

@@ -115,7 +115,7 @@ struct PetWorkProfile: View {
                      startPoint: .top, endPoint: .bottom)
       HStack(alignment: .bottom, spacing: 14) {
         Circle().fill(PetPalette.mediaBackdrop)
-          .overlay { ProfilePhoto(page: cover, species: pet.species) }
+          .overlay { PetPortrait(card: entry, primary: primary ?? fetchedPet) }
           .clipShape(Circle()).overlay { Circle().strokeBorder(.white, lineWidth: 3) }
           .frame(width: 76, height: 76)
         VStack(alignment: .leading, spacing: 5) {
@@ -258,11 +258,30 @@ private struct ProfileToolbarButton: ButtonStyle {
   }
 }
 
+struct PetPortrait: View {
+  let card: PetChannel
+  let primary: PetChannel?
+
+  static func page(_ card: PetChannel, primary: PetChannel?) -> TrialPage? {
+    let asset = primary?.pages?.first?.image ?? card.portrait ?? (card.petId == nil ? card.pages?.first?.image : nil)
+    guard let asset else { return nil }
+    let page = TrialPage(image: asset, text: "")
+    return page.url == nil ? nil : page
+  }
+  var body: some View {
+    ProfilePhoto(page: Self.page(card, primary: primary), species: primary?.species ?? card.species)
+  }
+}
+
 private struct ProfilePhoto: View {
   let page: TrialPage?
   let species: String
   var decorative = false
-  @State private var image: UIImage?
+  @State private var loaded: (url: URL, image: UIImage)?
+  private var image: UIImage? {
+    guard let url = page?.url else { return nil }
+    return loaded?.url == url ? loaded?.image : ProfileThumbnails.shared.cached(url)
+  }
   var body: some View {
     GeometryReader { box in
       Group {
@@ -283,21 +302,22 @@ private struct ProfilePhoto: View {
       }.frame(width: box.size.width, height: box.size.height).clipped()
     }.accessibilityHidden(true)
     .task(id: page?.url) {
-      image = nil
-      guard let page, let url = page.url else { return }
+      guard let page, let url = page.url else { loaded = nil; return }
       let result = await ProfileThumbnails.shared.image(page, url: url)
-      if !Task.isCancelled { image = result }
+      if !Task.isCancelled { loaded = result.map { (url, $0) } }
     }
   }
 }
 
 // A cover may appear in the header, portrait and several visible tiles at once.
-private actor ProfileThumbnails {
+@MainActor private final class ProfileThumbnails {
   static let shared = ProfileThumbnails()
   private let cache = NSCache<NSURL, UIImage>()
   private var pending: [URL: Task<UIImage?, Never>] = [:]
 
   init() { cache.totalCostLimit = 12 * 1024 * 1024 }
+
+  func cached(_ url: URL) -> UIImage? { cache.object(forKey: url as NSURL) }
 
   func image(_ page: TrialPage, url: URL) async -> UIImage? {
     if let cached = cache.object(forKey: url as NSURL) { return cached }

@@ -14,6 +14,7 @@ const origin = "https://petgrowing.com",
   password = nonce();
 assert.match(fixture, /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
 const checkOnly = process.argv.includes("--check");
+const remoteAlbums = process.argv.includes("--albums");
 const scaled = process.argv.includes("--scale");
 const requests = {
   first: 0,
@@ -331,7 +332,7 @@ try {
     );
   }
   let scale: { last: string; next: string } | undefined;
-  if (scaled) {
+  if (scaled || remoteAlbums) {
     const headers = { Host: "petgrowing.com", Origin: origin };
     const login = await page.request.post(base + "/admin/v1/auth/login", {
       headers,
@@ -352,25 +353,43 @@ try {
       assert.equal(res.status(), 200);
       return (await res.json()).name as string;
     }
-    const clip = await asset("mp4", "Bloom.mp4"),
-      poster = await asset("jpg", "BloomDusk.jpg");
-    await db.tx((sql) => seedScaleCatalog(sql, clip, poster, Date.now()));
-    const read = async (after?: string) => {
-      const resp = await page.request.get(
-        base +
-          "/app/v1/feed?limit=24" +
-          (after ? "&after=" + encodeURIComponent(after) : ""),
-        { headers },
+    if (remoteAlbums) {
+      const pages = await Promise.all(
+        ["OpeningAquarium.jpg", "BloomDusk.jpg", "BloomPoster.jpg"].map(
+          async (file, i) => ({
+            image: await asset("jpg", file),
+            text: `水边观察 ${i + 1}`,
+          }),
+        ),
       );
-      assert.equal(resp.status(), 200);
-      const batch = await resp.json();
-      assert.equal(batch.groups.length, 24);
-      assert.ok(batch.nextCursor);
-      return batch;
-    };
-    const first = await read(),
-      second = await read(first.nextCursor);
-    scale = { last: first.groups.at(-1).id, next: second.groups[0].id };
+      await db.tx((sql) =>
+        sql(
+          "update gh_trial_pets set content = content || jsonb_build_object('format','album','pages',$1::jsonb) where id in ('painted-1','painted-2')",
+          [JSON.stringify(pages)],
+        ),
+      );
+    }
+    if (scaled) {
+      const clip = await asset("mp4", "Bloom.mp4"),
+        poster = await asset("jpg", "BloomDusk.jpg");
+      await db.tx((sql) => seedScaleCatalog(sql, clip, poster, Date.now()));
+      const read = async (after?: string) => {
+        const resp = await page.request.get(
+          base +
+            "/app/v1/feed?limit=24" +
+            (after ? "&after=" + encodeURIComponent(after) : ""),
+          { headers },
+        );
+        assert.equal(resp.status(), 200);
+        const batch = await resp.json();
+        assert.equal(batch.groups.length, 24);
+        assert.ok(batch.nextCursor);
+        return batch;
+      };
+      const first = await read(),
+        second = await read(first.nextCursor);
+      scale = { last: first.groups.at(-1).id, next: second.groups[0].id };
+    }
   }
   const phoneInvites = codes.splice(Math.floor(codes.length / 2));
   for (const [index, invite] of codes.entries()) {

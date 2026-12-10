@@ -198,11 +198,37 @@ import Vision
     }
     private func nav(_ label: String) { press(label) }
 
+    // Run explicitly with a member who follows a pet with several published works.
+    func testFollowedPetPortraitReadOnly() throws {
+        continueAfterFailure = false
+        let mine = app.buttons["feed.mine"]
+        XCTAssertTrue(mine.waitForExistence(timeout: 10))
+        mine.tap()
+        try XCTSkipIf(app.buttons["account.submit"].exists, "Requires a signed-in member")
+        let portraits = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'pet.avatar.'"))
+        func visible() -> XCUIElement? {
+            portraits.allElementsBoundByIndex.first { $0.isHittable }
+        }
+        let pager = app.collectionViews["pet.feed.pager"]
+        let first = try XCTUnwrap(visible())
+        let identity = try XCTUnwrap(first.value as? String)
+        XCTAssertFalse(identity.isEmpty)
+        let start = first.identifier
+        pager.swipeUp()
+        let second = try XCTUnwrap(visible())
+        try XCTSkipIf(second.identifier == start, "Selected pet needs multiple works")
+        XCTAssertEqual(second.value as? String, identity)
+        pager.swipeDown()
+        let returned = try XCTUnwrap(visible())
+        XCTAssertEqual(returned.identifier, start)
+        XCTAssertEqual(returned.value as? String, identity)
+    }
+
     func testPublishedAlbumsReadOnly() async throws {
         try XCTSkipUnless(guestEntry.waitForExistence(timeout: 10), "Requires a guest session")
         struct Feed: Decodable {
             struct Card: Decodable {
-                struct Page: Decodable { let text: String }
+                struct Page: Decodable { let text, image: String }
                 let id: String
                 let format: String
                 let pages: [Page]
@@ -236,6 +262,9 @@ import Vision
                     if n > 0 { point(0.77, 0.42).press(forDuration: 0.1, thenDragTo: point(0.22, 0.42)) }
                     XCTAssertTrue(app.staticTexts["\(n + 1) / \(card.pages.count) · 图文"].waitForExistence(timeout: 6))
                     XCTAssertTrue(app.staticTexts[page.text].firstMatch.isHittable)
+                    if page.image.hasPrefix("asset-") {
+                        XCTAssertTrue(app.images["album.image.\(card.id).\(n)"].waitForExistence(timeout: 6))
+                    }
                     capture("published-\(card.id)-\(n + 1)")
                 }
                 opened += 1

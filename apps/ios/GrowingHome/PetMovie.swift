@@ -86,7 +86,8 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
     }
     discardUpcoming()
     guard let url, url != source, url != previous?.url else { return }
-    if let source, TrialClipStream.supports(source), !hasCompleteClip(source), !hasCompleteClip(url) {
+    if let source, TrialClipStream.supports(source), !hasCompleteClip(source), !hasCompleteClip(url),
+      !url.isFileURL, OpeningClips.localCopy(url) == nil {
       deferredPreload = (url, card)
       return
     }

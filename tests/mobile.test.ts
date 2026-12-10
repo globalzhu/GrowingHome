@@ -205,6 +205,8 @@ test("Mobile trial invitations, publishing, account isolation, reversible marks 
         );
         assert.equal(group.petId, pet.id);
         assert.equal(group.title, work.title);
+        assert.equal(group.portrait, pet.content.pages[0].image);
+        assert.equal(group.pages[0].image, work.poster);
         assert.equal((await asset()).code, 206);
         const other = editor.items[1];
         await call(

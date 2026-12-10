@@ -118,6 +118,20 @@ private final class ScaleFeedFixture: URLProtocol {
             _ = try await service.interact("heart",group:"one",token:token)
             try await service.logout(token:token)
         }
+        let family = try JSONDecoder().decode(PetTimeline.self, from: JSONSerialization.data(withJSONObject: [
+            "username": "member", "today": "", "me": ["id": "member", "nickname": "member"],
+            "groups": [("a", "a"), ("b", "b"), ("b1", "b"), ("a1", "a"), ("other", "other")].map { id, petID -> [String: Any] in
+                var row: [String: Any] = ["id": id, "species": "鱼", "age": "", "count": 1, "hearts": 0, "days": 0,
+                                          "following": petID == "a", "loved": false, "greeted": false]
+                if id != petID { row["petId"] = petID }
+                if petID == "b" { row["owner"] = ["id": "member", "nickname": "member"] }
+                return row
+            }
+        ]))
+        let feeds = MemberPetFeeds(family)
+        precondition(feeds.pets.map(\.id) == ["a", "b"])
+        precondition(feeds.cards(for: nil).ids == ["a", "a1"] && feeds.cards(for: "b").ids == ["b", "b1"])
+        precondition(feeds.cards(for: "removed").ids == ["a", "a1"])
         var refresh = PetFeedRefresh()
         precondition(!refresh.network(true) && !refresh.pending, "initial Wi-Fi must not duplicate launch loading")
         precondition(!refresh.network(false))

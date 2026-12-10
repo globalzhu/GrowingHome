@@ -40,6 +40,16 @@ import Foundation
     shelf.update([.init(url: c) { ("oversize", 64 << 20) }])
     try await Task.sleep(for: .milliseconds(50))
     precondition(shelf.image(c) == nil)
+    precondition(shelf.failed.contains(c))
+    shelf.trim(keeping: nil)
+    calls.removeAll()
+    shelf.update([request(a, delay: 80), request(b, delay: 80)], afterVisible: request(c))
+    try await wait { calls.count == 2 }
+    precondition(calls[c] == nil)
+    try await wait { shelf.image(c) != nil }
+    shelf.update([request(c), request(b)], afterVisible: request(a))
+    try await Task.sleep(for: .milliseconds(30))
+    precondition(calls == [a: 1, b: 1, c: 1])
     print("PASS · two covers at most, reuse while swiping, cancellation, size limit and memory pressure")
   }
 }

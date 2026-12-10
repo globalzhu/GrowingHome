@@ -3,6 +3,7 @@ import { mkdir, rename, rm, writeFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { Express } from "express";
 import type { Store } from "./db";
+import { optimizeTrialUpload } from "./trial-media-optimize";
 import { deny } from "./base";
 
 const asset = /^asset-[0-9a-f]{64}\.(?:jpg|mp4)$/;
@@ -34,18 +35,29 @@ export async function uploadTrialMedia(
     try {
       const { default: sharp } = await import("sharp");
       const picture = sharp(bytes, { limitInputPixels: 24000000 });
-      if ((await picture.metadata()).format !== "jpeg")
-        deny(422, "TRIAL_MEDIA");
-      bytes = await picture
-        .rotate()
-        .resize({
-          width: 1440,
-          height: 1920,
-          fit: "inside",
-          withoutEnlargement: true,
-        })
-        .jpeg({ quality: 85 })
-        .toBuffer();
+      const meta = await picture.metadata();
+      if (meta.format !== "jpeg") deny(422, "TRIAL_MEDIA");
+      const fits = meta.width <= 1440 && meta.height <= 1920;
+      const simpleColor =
+        meta.space === "srgb" &&
+        !meta.hasProfile &&
+        (!meta.orientation || meta.orientation === 1);
+      const lossless =
+        fits && simpleColor
+          ? await optimizeTrialUpload(bytes, "jpg")
+          : undefined;
+      bytes =
+        lossless ??
+        (await picture
+          .rotate()
+          .resize({
+            width: 1440,
+            height: 1920,
+            fit: "inside",
+            withoutEnlargement: true,
+          })
+          .jpeg({ quality: 85 })
+          .toBuffer());
     } catch {
       deny(422, "TRIAL_MEDIA");
     }
@@ -56,6 +68,8 @@ export async function uploadTrialMedia(
     !bytes.includes(Buffer.from("mdat"))
   )
     deny(422, "TRIAL_MEDIA");
+  if (format === "mp4")
+    bytes = (await optimizeTrialUpload(bytes, "mp4")) ?? bytes;
   const name =
     "asset-" + createHash("sha256").update(bytes).digest("hex") + "." + format;
   const dir = directory(media);

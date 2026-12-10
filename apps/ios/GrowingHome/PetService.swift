@@ -57,6 +57,8 @@ struct PetChannel: Codable, Identifiable {
   let count, hearts, days: Int
   var following: Bool
   let loved, greeted: Bool
+  var portrait: String? = nil
+  var petIdentity: String { petId ?? id }
   let petId: String?
   let clip: String?
   let name, title, intro, format, liveNote, capability: String?
@@ -99,6 +101,29 @@ struct PetTimeline: Codable {
     result.groups = groups
     if !metadataOnly { result.groups = PetFeedCards.updating(groups, with: patch.groups) }
     return result
+  }
+}
+
+// Index once per catalogue update; vertical paging never filters the catalogue on a frame.
+struct MemberPetFeeds {
+  let pets: [PetChannel]
+  let works: [String: PetFeedCards]
+
+  init(_ timeline: PetTimeline? = nil) {
+    let cards = timeline?.groups.filter { card in
+      card.following || (card.owner != nil && card.owner?.id == timeline?.me?.id)
+    } ?? []
+    var seen = Set<String>()
+    let ids = cards.map(\.petIdentity).filter { seen.insert($0).inserted }
+    let grouped = Dictionary(grouping: cards, by: \.petIdentity)
+    pets = ids.compactMap { id in
+      grouped[id]?.first { $0.id == id } ?? grouped[id]?.first
+    }
+    works = grouped.mapValues { PetFeedCards($0) }
+  }
+  func cards(for selected: String?) -> PetFeedCards {
+    if let selected, let list = works[selected] { return list }
+    return pets.first.flatMap { works[$0.petIdentity] } ?? PetFeedCards()
   }
 }
 
