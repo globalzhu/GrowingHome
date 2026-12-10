@@ -1,3 +1,5 @@
+import { unitAdvice, finishAdvice } from "./unit-advice";
+import { mountUnitStream } from "./unit-live";
 import { mountMobile } from "./mobile";
 import {mountTrialMedia} from "./trial-media";
 import {trialDesk} from "./mobile-trial";
@@ -109,9 +111,10 @@ export async function server(
             req.path.startsWith("/staff/")))
       ))
         return reject(404, "NOT_FOUND");
+      const ingest = options.mobile && req.method === "PUT" && /^\/app\/v1\/camera-ingest\/[0-9a-f-]{36}\/\d{1,16}$/.test(req.path);
       if (
         req.method === "OPTIONS" ||
-        ((!read || req.headers.origin !== undefined) &&
+        (((!read && !ingest) || req.headers.origin !== undefined) &&
           req.headers.origin !== origin.origin)
       )
         return reject(403, "FORBIDDEN");
@@ -119,7 +122,7 @@ export async function server(
         !read &&
         (req.headersDistinct["content-type"]?.length !== 1 ||
           req.headers["content-type"]?.split(";", 1)[0].trim().toLowerCase() !==
-            "application/json")
+            (ingest ? (req.is("image/jpeg") ? "image/jpeg" : "video/mp2t") : "application/json"))
       )
         return reject(415, "JSON_REQUIRED");
       next();
@@ -150,6 +153,7 @@ export async function server(
     }),
   );
   if (options?.mobile) {
+    mountUnitStream(app, db, env);
     mountTrialMedia(app,db,mediaDir);
     mountMobile(app, db, env);
   }
@@ -186,6 +190,7 @@ export async function server(
             raw: (req as any).raw ?? "",
             ip: req.socket.remoteAddress ?? "",
           } as Context;
+          let adviceJob:object|undefined;
           const result = await db.tx(async (sql) => {
             c.sql = sql;
             c.now = env.now(); // Use transaction time after waiting for other device actions.
@@ -253,6 +258,7 @@ export async function server(
                   deny(403, "COMMUNITY_MUTED", { until_ms: mute.until_ms });
               }
               const data =
+                (await unitAdvice(op,c)) ??
                 (await trialDesk(op, c, mediaDir)) ??
                 (await unitKits(op, c)) ??
                 (await equipment(op, c)) ??
@@ -307,6 +313,7 @@ export async function server(
                 (await snapshots(op, c)) ??
                 (await voice(op, c)) ??
                 (await interactions(op, c));
+              if(op==="unitAdviceRun") adviceJob=(data as {job:object}).job;
               const valid = spec.response.parse(data);
               if (
                 spec.auth === "staff" &&
@@ -584,6 +591,7 @@ export async function server(
             }
           });
           if (result instanceof Failure) throw result;
+          if (adviceJob) await finishAdvice(db,(result as {id:string}).id,adviceJob);
           if (c.cookie) res.setHeader("Set-Cookie", c.cookie);
           res.set(
             "Cache-Control",

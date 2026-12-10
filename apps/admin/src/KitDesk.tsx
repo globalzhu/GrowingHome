@@ -1,3 +1,5 @@
+import { UnitAdvice } from "./UnitAdvice";
+import { UnitLive } from "./UnitLive";
 import React, { useState } from "react";
 import type { Kit } from "../../../packages/contracts/kits";
 import type { EquipmentSnapshot as Stock } from "../../../packages/contracts/equipment";
@@ -263,6 +265,8 @@ export function KitDesk({
               </button>
             ))}
           </div>
+          <UnitAdvice key={"advice-"+k.id} desk={desk} unit={k.id} />
+          <UnitLive key={k.id} desk={desk} unit={k.id} />
           <div className="kit-banner">
             <div>
               <small>

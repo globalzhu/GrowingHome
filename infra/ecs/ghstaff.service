@@ -9,6 +9,7 @@ ExecStart=/usr/bin/flock -n -F /var/lib/ghstaff/writer.lock /opt/growinghome/sta
 User=ghstaff
 Group=ghstaff
 Environment=NODE_ENV=production
+EnvironmentFile=-/etc/ghstaff/bailian.env
 UMask=0077
 Restart=on-failure
 RestartSec=5

@@ -1,3 +1,4 @@
+import { liveRoom } from "./unit-live";
 import type { Express } from "express";
 import { z } from "zod";
 import {
@@ -160,6 +161,7 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
       if (
         ![
           "GET /home",
+          "GET /live",
           "POST /chat",
           "POST /send",
           "POST /interact",
@@ -180,6 +182,7 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
           [digest(token), now],
         );
         if (!u) deny(401, "SIGN_IN");
+        if (route === "GET /live") return liveRoom(sql, env, z.string().max(40).parse(req.query.pet), u.id);
         if (route === "POST /logout") {
           await sql("delete from sessions where id=$1", [u.id]);
           return { ok: true };

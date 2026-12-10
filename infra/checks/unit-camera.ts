@@ -1,0 +1,384 @@
+// End-to-end with an isolated database, real PC form, edge process and H.264 HLS.
+import assert from "node:assert/strict";
+import { createServer, request } from "node:http";
+import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { spawn, execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { chromium } from "playwright-core";
+import { database } from "../../services/api/db";
+import {
+  nonce,
+  uuid,
+  type Runtime,
+  type Context,
+} from "../../services/api/base";
+import { equipment } from "../../services/api/equipment";
+import { unitKits } from "../../services/api/unit-kits";
+import { server } from "../../services/api/server";
+import { inviteDigest } from "../../services/api/mobile-trial";
+
+const origin = "https://petgrowing.com",
+  fixture = uuid(),
+  unit = uuid(),
+  admin = nonce(),
+  asset = "GH-005-0001";
+const tmp = await mkdtemp(join(tmpdir(), "unit-live-"));
+const db = await database(),
+  env: Runtime = {
+    local: false,
+    singleRoom: true,
+    now: Date.now,
+    secret: nonce(),
+    staffKeys: { admin },
+    mediaBase: "",
+    mail: async () => {},
+  };
+const invite = nonce().slice(0, 16).toUpperCase(),
+  email = "viewer@example.invalid",
+  password = "View-" + nonce() + "2";
+await db.tx(async (sql) => {
+  const c = {
+    sql,
+    env,
+    now: Date.now(),
+    staff: { actor: "admin" },
+    params: {},
+    query: {},
+  } as Context;
+  for (const [plan, model] of [
+    ["GH-002", "玻璃缸"],
+    ["GH-005", "Tapo C110"],
+    ["GH-003", "ESP32"],
+  ]) {
+    for (const [revision, fields] of [
+      [0, { kind: "register", model }],
+      [
+        1,
+        {
+          kind: "inventory",
+          asset_id: plan + "-0001",
+          inventory: {
+            condition: "normal",
+            in_stock: true,
+            start_day: null,
+            treatment: "linear36",
+          },
+        },
+      ],
+    ] as const) {
+      await equipment("equipmentChange", {
+        ...c,
+        body: {
+          plan_id: plan,
+          revision,
+          request_id: uuid(),
+          reason: "隔离验收",
+          ...fields,
+        },
+      });
+    }
+  }
+  await unitKits("kitChange", {
+    ...c,
+    body: {
+      kind: "generate",
+      id: unit,
+      request_id: uuid(),
+      revision: 0,
+      unit: {
+        name: "摄像头验收缸",
+        species: "剃刀龟",
+        age: "成年",
+        count: 2,
+        container: "GH-002-0001",
+        length: 160,
+        width: 90,
+        height: 70,
+        purpose: "occupied",
+        habitat: "water",
+      },
+    },
+  });
+  await unitKits("kitChange", {
+    ...c,
+    body: {
+      kind: "revise",
+      id: unit,
+      request_id: uuid(),
+      revision: 1,
+      parts: [
+        { asset, role: "use" },
+        { asset: "GH-003-0001", role: "use" },
+      ],
+      pending: [],
+      needs: [],
+    },
+  });
+  await sql(
+    "insert into gh_trial_pets(id,species,sort_order,content) select 'sibling',species,8,jsonb_set(content,'{name}',to_jsonb('同缸伙伴'::text)) from gh_trial_pets where id='razor'",
+  );
+  await sql(
+    "update gh_trial_pets set content=jsonb_set(content,'{intro}',to_jsonb($1::text)) where id='razor'",
+    ["验收夹具-" + fixture.slice(0, 8)],
+  );
+  await sql(
+    "insert into gh_trial_invites(digest,expires_ms,remaining,code_id) values($1,$2,1,$3)",
+    [inviteDigest(invite), Date.now() + 3600000, uuid()],
+  );
+});
+const app = await server(db, env, tmp, { staffOrigin: origin, mobile: true });
+await app.listen(0, "127.0.0.1");
+const backend = await app.getUrl();
+const bridge = createServer((req, res) => {
+  const path = (req.url ?? "/").replace("/trial-check/" + fixture, "");
+  const f = request(
+    backend + path,
+    { method: req.method, headers: { ...req.headers, host: "petgrowing.com" } },
+    (r) => {
+      res.writeHead(r.statusCode!, {
+        ...r.headers,
+        "x-trial-fixture": fixture,
+      });
+      r.pipe(res);
+    },
+  );
+  f.on("error", () => res.writeHead(502).end());
+  req.pipe(f);
+});
+await new Promise<void>((r) => bridge.listen(0, "127.0.0.1", r));
+const port = (bridge.address() as { port: number }).port,
+  base = "http://127.0.0.1:" + port;
+let checkedModel = false;
+const model = createServer(async (req, res) => {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  const body = JSON.parse(Buffer.concat(chunks).toString()),
+    content = body.messages[1].content;
+  checkedModel =
+    req.url === "/compatible-mode/v1/chat/completions" &&
+    req.headers.authorization === "Bearer fixture-key" &&
+    body.model === "qwen3-vl-plus" &&
+    Array.isArray(content) &&
+    content.some((v) =>
+      v.image_url?.url.startsWith("data:image/jpeg;base64,"),
+    ) &&
+    content[0].text.includes("24.25") &&
+    !content[0].text.includes("outside-unit");
+  const finding = {
+    feeding: { decision: "沿用计划", reason: "请先核对上次投喂记录。" },
+    health: { decision: "建议巡查", reason: "需要现场确认个体。" },
+    basking: { decision: "信息不足", reason: "缺少晒台表面温度。" },
+    tasks: ["现场复核晒台温度"],
+  };
+  res
+    .writeHead(200, { "content-type": "application/json" })
+    .end(
+      JSON.stringify({
+        choices: [{ message: { content: JSON.stringify(finding) } }],
+      }),
+    );
+});
+await new Promise<void>((r) => model.listen(0, "127.0.0.1", r));
+Object.assign(process.env, {
+  GH_CARE_TEST: "1",
+  DASHSCOPE_API_KEY: "fixture-key",
+  GH_CARE_PROVIDER: "bailian",
+  GH_CARE_MODEL: "qwen3-vl-plus",
+  GH_CARE_BASE_URL:
+    "http://127.0.0.1:" +
+    (model.address() as { port: number }).port +
+    "/compatible-mode/v1",
+});
+const browser = await chromium.launch({ channel: "chrome", headless: true });
+let edge: ReturnType<typeof spawn> | undefined;
+const exec = promisify(execFile),
+  ffmpeg = process.env.FFMPEG ?? "ffmpeg";
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+try {
+  const page = await browser.newPage();
+  await page.route("**/*", async (route) => {
+    const u = new URL(route.request().url());
+    if (u.origin !== origin) return route.abort();
+    const r = await route.fetch({
+      url: base + u.pathname + u.search,
+      headers: { ...(await route.request().allHeaders()), origin },
+      maxRedirects: 0,
+    });
+    await route.fulfill({ response: r });
+  });
+  page.on("response", (r) => {
+    if (r.url().includes("/unit-live/"))
+      console.log("PC unit publication", r.status());
+  });
+  await page.goto(origin + "/staff/#equipment/kits");
+  await page.locator("input[type=password]").fill(admin);
+  await page.getByRole("button", { name: "进入工作台", exact: true }).click();
+  await page.getByText("单元摄像头直播", { exact: true }).click();
+  await page.getByLabel("单元摄像头", { exact: true }).selectOption(asset);
+  await page.getByLabel("栗子", { exact: true }).check();
+  await page.getByLabel("同缸伙伴").check();
+  await page.getByLabel("启用单元摄像头采集").check();
+  await page.getByRole("button", { name: "保存直播设置" }).click();
+  const creds = JSON.parse(
+    await page.getByLabel("采集机配置", { exact: false }).inputValue(),
+  );
+  const endpoint = creds.endpoint.replace(origin, base),
+    config = join(tmp, "edge.json");
+  await writeFile(
+    config,
+    JSON.stringify({ key: creds.key, endpoint, ffmpeg }),
+    { mode: 0o600 },
+  );
+  const call = async (path: string, token?: string) =>
+    fetch(base + "/app/v1/" + path, {
+      headers: token ? { authorization: "Bearer " + token } : {},
+    });
+  assert.equal((await call("live?pet=razor")).status, 401);
+  const reg = await fetch(base + "/app/v1/register", {
+    method: "POST",
+    headers: { origin, "content-type": "application/json" },
+    body: JSON.stringify({ username: email, password, invite }),
+  });
+  assert.equal(reg.status, 200);
+  const { token, home } = await reg.json();
+  const status = async (pet: string) =>
+    (await call("live?pet=" + pet, token)).json();
+  assert.equal((await status("razor")).state, "offline");
+  const start = () =>
+    spawn(
+      "python3",
+      [
+        "edge/gateway/unit_camera.py",
+        config,
+        "--fixture-file",
+        resolve("apps/ios/GrowingHome/Bloom.mp4"),
+      ],
+      { stdio: "inherit" },
+    );
+  await page.getByText("智能养殖", { exact: true }).click();
+  await page
+    .getByLabel("当前饲养计划及最近一次投喂")
+    .fill("早间已人工投喂，请复核。");
+  await page.getByRole("button", { name: "分析本单元" }).click();
+  await page.getByText(/暂无本单元的近期实测数据/).waitFor();
+  await db.tx(async (sql) => {
+    await sql(
+      "insert into pets(id,habitat,name,species,zone,policy) values('unit-probe','unit-probe','夹具','剃刀龟','water','{}')",
+    );
+    await sql(
+      `update equipment_assets set data=data||'{"device_id":"probe-fixture","gateway_id":"gw-fixture"}'::jsonb where id='GH-003-0001'`,
+    );
+    for (const [device, value] of [
+      ["probe-fixture", 24.25],
+      ["outside-unit", 99],
+    ]) {
+      await sql(
+        "insert into care_telemetry_raw(pet,device,gateway,at_ms,readings,origin,recorded_ms,trusted_field) values('unit-probe',$1,'gw-fixture',$2,$3,'telemetry',$2,true)",
+        [
+          device,
+          Date.now(),
+          JSON.stringify({ temperature_c: value, humidity_percent: 65 }),
+        ],
+      );
+    }
+  });
+  edge = start();
+  async function onAir() {
+    for (let i = 0; i < 35; i++) {
+      const r = await status("razor");
+      if (r.state === "live") return r;
+      await pause(500);
+    }
+    throw Error("No live stream");
+  }
+  const room = await onAir();
+  assert.equal((await status("sibling")).channel, room.channel);
+  assert.equal((await status("guppy")).state, "closed");
+  assert.equal(
+    (await call(room.path.replace("/razor/", "/guppy/"))).status,
+    403,
+  );
+  const url = base + "/app/v1/" + room.path;
+  await exec(
+    ffmpeg,
+    ["-loglevel", "error", "-i", url, "-frames:v", "8", "-f", "null", "-"],
+    { timeout: 25000 },
+  );
+  console.log(
+    "PASS PC publish → local edge → authenticated HLS → decoded frames; shared unit and guest isolation",
+  );
+  await pause(6500);
+  await page.getByRole("button", { name: "分析本单元" }).click();
+  await page.getByText("现场复核晒台温度", { exact: true }).waitFor();
+  assert.equal(
+    checkedModel,
+    true,
+    "model received scoped temperature and JPEG",
+  );
+  await page.getByRole("button", { name: "纳入本单元照护计划" }).click();
+  await page.getByText(/· 已纳入计划/).waitFor();
+  console.log(
+    "PASS unit telemetry and real camera frame → Bailian-compatible HTTP fixture → administrator accepts care plan",
+  );
+  if (process.argv.includes("--ios")) {
+    const file = join(tmp, "ui.json");
+    await writeFile(
+      file,
+      JSON.stringify({
+        fixture,
+        invite,
+        neutral: { email, password, id: home.me.id },
+      }),
+      { mode: 0o600 },
+    );
+    const sim = process.env.GH_CAMERA_SIM!;
+    assert.ok(sim);
+    const run = spawn(
+      "infra/ios-ui/run",
+      ["sim", sim, "testUnitCameraPlayback"],
+      {
+        stdio: "inherit",
+        env: {
+          ...process.env,
+          GH_UI_FIXTURE_FILE: file,
+          GH_TRIAL_LOCAL_PORT: String(port),
+        },
+      },
+    );
+    assert.equal(await new Promise((r) => run.once("exit", r)), 0);
+  }
+  edge.kill();
+  await pause(19000);
+  assert.equal((await status("razor")).state, "offline");
+  assert.equal((await fetch(url)).status, 503);
+  edge = start();
+  await onAir();
+  await page.getByRole("button", { name: "刷新状态" }).click();
+  await page.getByText("当前状态 · 有实时画面").waitFor();
+  await db.tx((sql) =>
+    sql(
+      "update gh_unit_kits set data=jsonb_set(data,'{parts}','[]') where id=$1",
+      [unit],
+    ),
+  );
+  assert.equal((await status("razor")).state, "closed");
+  assert.equal((await fetch(url)).status, 403);
+  await page.getByLabel("启用单元摄像头采集").uncheck();
+  await page.getByRole("button", { name: "保存直播设置" }).click();
+  await page.getByText("直播已关闭。").waitFor();
+  assert.equal((await call(room.path)).status, 403);
+  console.log(
+    "PASS disconnect, reconnect, asset removal, PC stop and revoked viewer ticket",
+  );
+} finally {
+  edge?.kill();
+  model.close();
+  await browser.close();
+  bridge.closeAllConnections();
+  bridge.close();
+  await app.close();
+  await db.close();
+  await rm(tmp, { recursive: true, force: true });
+}

@@ -1,0 +1,15 @@
+# 缸边摄像头和智能养殖
+
+在 PC 后台打开「饲养单元」，选中实际的缸。先从设备台账确认 C110 入库及检测结果，再在本单元硬件套装中选用该资产。单元摄像头直播可选一个本缸摄像头，并勾选可以进入这个画面的爱宠页面。启用采集且不勾选爱宠时，只供管理员分析。修改直播设置后，旧采集密钥及旧播放授权失效。
+
+缸边需有一台可持续运行 Python 3 和带 libx264 的 FFmpeg 的电脑。在 Tapo App 的高级设置中建立「摄像机账号」，确认同一局域网可读取 stream2。用权限为 600 的本地 JSON 文件保存后台显示的 endpoint、key，补充 rtsp 字段，例如 `rtsp://CAMERA_USER:CAMERA_PASSWORD@CAMERA_LAN_IP:554/stream2`。账号密码中的 URL 特殊字符须编码。运行 `python3 edge/gateway/unit_camera.py /path/to/unit-camera.json`。采集机通过 HTTPS 主动向 ECS 推视频，音轨默认关闭。建议用操作系统服务管理采集进程。断线恢复时会重新建流；密钥轮换后需更新配置并重启采集。
+
+手机登录后，在已开放的爱宠作品上点直播间。停播、资产移出套装、摄像头故障时服务端拒绝新的媒体请求。终端可能播完已缓冲的片段。同一饲养单元的爱宠共用现场画面。
+
+## 服务端模型配置
+
+由 ECS 管理员执行 `sudoedit /etc/ghstaff/bailian.env`，在 `DASHSCOPE_API_KEY=` 后填写百炼模型 API Key。文件由 root 管理并设为 600，保存后执行 `sudo systemctl restart ghstaff`。当前部署在杭州 ECS，调用华北 2（北京）的百炼业务空间及 qwen3-vl-plus。API Key 也需在北京地域创建。其他地域设置同地域业务空间的 `GH_CARE_BASE_URL` 和有权限调用的 `GH_CARE_MODEL`。其他兼容视觉平台可设 `GH_CARE_PROVIDER=openai_compat`、`GH_CARE_BASE_URL`、`GH_CARE_MODEL` 和 `OPENAI_COMPAT_API_KEY`。URL 填到 API 版本目录，省略 chat/completions。密钥只保存在服务端。
+
+在所选饲养单元打开「智能养殖」，填写饲养安排、上次进食等已知事实并提交。只取选用设备、同网关近十分钟可信实测值和近期摄像头抽帧，审核记录保存采集时间和资产编号。模型不可用或无新证据时提示原因。管理员可复核投喂、健康观察、晒背灯三项建议，把待办纳入本单元计划。采纳只登记人工照护任务。未获取水温、晒台温度或个体行为时，管理员应补测或现场检查。
+
+[百炼 API Key 配置](https://help.aliyun.com/zh/model-studio/get-api-key/) · [百炼服务地域](https://help.aliyun.com/zh/model-studio/regions/) · [Tapo 摄像机 RTSP 设置](https://www.tapo.com/us/faq/34/)

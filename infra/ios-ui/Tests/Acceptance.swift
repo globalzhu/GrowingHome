@@ -214,7 +214,7 @@ import Vision
         XCTAssertTrue(app.staticTexts["2 / 2 · 图文"].waitForExistence(timeout: 6))
         capture("04-album-page-2")
         feed.swipeUp()
-        press("进入直播间 · 未开播")
+        press("进入直播间")
         if guest {
             XCTAssertTrue(app.buttons["account.submit"].waitForExistence(timeout: 5))
             closeAccountSheet()
@@ -251,6 +251,18 @@ import Vision
         app.buttons["account.submit"].tap()
         XCTAssertTrue(memberEntry.waitForExistence(timeout: 10))
         dismissPasswordSaveOffer()
+    }
+    func testUnitCameraPlayback() throws {
+        guard ProcessInfo.processInfo.environment["GH_TRIAL_LOCAL_PORT"] != nil else {
+            throw XCTSkip("Requires the isolated unit camera relay")
+        }
+        try fixtureHome()
+        try fixtureLogin("NEUTRAL")
+        press("直播间")
+        XCTAssertTrue(app.staticTexts["直播中"].waitForExistence(timeout: 35))
+        capture("unit-camera-playing")
+        press("返回")
+        XCTAssertTrue(app.buttons["遇见"].waitForExistence(timeout: 5))
     }
     func testGuestCanOnlyBrowseDiscover() throws {
         try fixtureHome()

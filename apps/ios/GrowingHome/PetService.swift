@@ -142,6 +142,11 @@ final class PetService: NSObject, URLSessionTaskDelegate {
     }
     return data
   }
+  struct LiveRoom: Decodable { let state: String; let channel, path: String?; let expires: Double? }
+  func liveRoom(pet: String, token: String) async throws -> LiveRoom {
+    guard pet.wholeMatch(of: #/[A-Za-z0-9-]{1,40}/#) != nil else { throw Issue.api("INPUT") }
+    return try JSONDecoder().decode(LiveRoom.self, from: await send("live?pet=" + pet, token: token))
+  }
   func poster(_ page: TrialPage) async throws -> Data {
     guard page.url != nil else { throw Issue.api("INPUT") }
     return try await send("assets/" + page.image)

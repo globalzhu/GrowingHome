@@ -1,3 +1,4 @@
+import { unitLiveAdmin } from "./unit-live";
 import { activeProfiles, peopleHome } from "./trial-people";
 import { uploadTrialMedia, requireTrialAssets } from "./trial-media";
 import { randomBytes } from "node:crypto";
@@ -9,6 +10,7 @@ import type { SQL } from "./db";
 export const inviteDigest = (code: string) =>
   sha("mobile-invite:" + code.trim().toUpperCase());
 export async function trialDesk(op: Op, c: Context, media: string) {
+  if (op === "unitLiveRead" || op === "unitLiveSave") return unitLiveAdmin(op, c);
   if (
     op !== "trialDesk" &&
     op !== "trialEdit" &&

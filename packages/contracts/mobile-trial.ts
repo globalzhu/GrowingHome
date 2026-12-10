@@ -42,6 +42,70 @@ const video = videoFields.extend({ id: z.uuid() });
 export type TrialVideo = z.infer<typeof video>;
 export function trialRoutes(route: typeof import("./registry").route) {
   return {
+    unitAdviceRead: route(
+      "get",
+      "/admin/v1/unit-advice/{id}",
+      "staff",
+      z.strictObject({}),
+      z.object({
+        configured: z.boolean(),
+        provider: z.string(),
+        model: z.string(),
+        reviews: z.array(
+          z.object({
+            id: z.uuid(),
+            created: z.number(),
+            state: z.string(),
+            baseline: z.string(),
+            provider: z.string(),
+            model: z.string(),
+            evidence: z.record(z.string(), z.unknown()),
+            result: z.record(z.string(), z.unknown()).nullable(),
+          }),
+        ),
+      }),
+    ),
+    unitAdviceRun: route(
+      "post",
+      "/admin/v1/unit-advice/{id}/run",
+      "staff",
+      z.strictObject({ baseline: short(1000) }),
+      z.object({ id: z.uuid() }),
+    ),
+    unitAdviceDecide: route(
+      "post",
+      "/admin/v1/unit-advice/{id}/decide",
+      "staff",
+      z.strictObject({ review: z.uuid(), accept: z.boolean() }),
+      z.object({ ok: z.boolean() }),
+    ),
+    unitLiveRead: route(
+      "get",
+      "/admin/v1/unit-live/{id}",
+      "staff",
+      z.strictObject({}),
+      z.object({
+        revision: z.int(),
+        asset: z.string().nullable(),
+        enabled: z.boolean(),
+        pets: z.array(z.string()),
+        choices: z.array(z.object({ id: z.string(), name: z.string() })),
+        cameras: z.array(z.object({ id: z.string(), name: z.string() })),
+        online: z.boolean(),
+      }),
+    ),
+    unitLiveSave: route(
+      "post",
+      "/admin/v1/unit-live/{id}",
+      "staff",
+      z.strictObject({
+        revision: z.int().min(0),
+        asset: z.string().max(100).nullable(),
+        enabled: z.boolean(),
+        pets: z.array(short(40)).max(100),
+      }),
+      z.object({ channel: z.string(), key: z.string().nullable() }),
+    ),
     trialDesk: route(
       "get",
       "/admin/v1/mobile-trial",

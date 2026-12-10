@@ -153,11 +153,8 @@ struct PetFeed: View {
       }
       .sheet(item: $live) { c in
         VStack(spacing: 22) {
-          Image(systemName: "video.slash").font(.largeTitle)
           Text(c.displayName + "的直播间").font(.title.bold())
-          Text("尚未开播")
-          Text(c.liveNote ?? "时间待公布")
-          Button("现场设备 · 未开播") {}.disabled(true)
+          if let token { UnitLivePlayer(pet: c.petId ?? c.id, token: token, note: c.liveNote) }
           if let cap = c.capability {
             Button(cap == "feed" ? "演示喂食" : "演示灯光互动") { act(cap, c) }.buttonStyle(
               .borderedProminent
@@ -636,7 +633,7 @@ struct PetFeed: View {
             .frame(width: 30, height: 30).background(.black.opacity(0.65), in: Circle())
           Text("直播间").font(.system(size: 10, weight: .semibold))
         }.frame(width: 50, height: 44)
-      }.accessibilityLabel(c.format == "live" ? "进入直播间 · 未开播" : "直播间")
+      }.accessibilityLabel(c.format == "live" ? "进入直播间" : "直播间")
         .position(x: x, y: h * 0.857)
     }.frame(width: 2 * x, height: size.height).buttonStyle(.plain).foregroundStyle(.white).shadow(
       color: .black.opacity(0.42), radius: 2, y: 1)
@@ -960,7 +957,7 @@ private struct PetSearch: View {
             }
             if !works.isEmpty {
               Section("作品") { ForEach(works) { c in
-                let format = c.format == "live" ? "直播预告" : c.format == "album" ? "图文" : "短视频"
+                let format = c.format == "live" ? "直播间" : c.format == "album" ? "图文" : "短视频"
                 row(c, title: c.title ?? c.displayName, subtitle: c.displayName + " · " + format, kind: "work")
               } }
             }

@@ -1,0 +1,283 @@
+import express, { type Express } from "express";
+import { deny, equal, sign, uuid, type Context, type Runtime } from "./base";
+import type { SQL, Store } from "./db";
+
+// Resolve ownership on each read and ingest. A moved, faulty or removed camera
+// immediately ceases to authorize the former unit's publication.
+const eligible = `select k.id kit, a.id asset, coalesce(a.data->>'model',p.data->>'name') name
+ from gh_unit_kits k cross join lateral jsonb_array_elements(k.data->'parts') part
+ join equipment_assets a on a.id=part->>'asset' join equipment_plans p on p.id=a.plan_id
+ where part->>'role'='use' and k.data->>'phase'<>'paused'
+ and (p.id='GH-005' or p.data->>'name' ilike '%C110%' or a.data->>'model' ilike '%C110%')
+ and a.data#>>'{inventory,in_stock}'='true' and a.data#>>'{inventory,condition}'='normal'
+ and a.data->>'state' not in ('disabled','retired','returned','maintenance')`;
+const active = `select l.* from gh_unit_live l join (${eligible}) e on e.kit=l.kit_id and e.asset=l.asset_id where l.enabled`;
+const published = `select l.* from (${active}) l join gh_unit_live_pages m using(kit_id)
+ join gh_trial_pets p on p.id=m.pet_id where p.published and p.id=$1`;
+const ingressKey = (env: Runtime, channel: string) =>
+  sign(env.secret, "unit-ingest:" + channel);
+type Segment = {
+  jpeg?: Buffer;
+  seq: number;
+  seconds: number;
+  body: Buffer;
+  at: number;
+};
+const buffers = new WeakMap<Runtime, Map<string, Segment[]>>();
+const stale = 18000;
+function ring(env: Runtime) {
+  let map = buffers.get(env);
+  if (!map) {
+    map = new Map();
+    buffers.set(env, map);
+  }
+  for (const [key, items] of map)
+    if (items.at(-1)!.at + stale <= env.now()) map.delete(key);
+  return map;
+}
+export async function unitLiveAdmin(
+  op: "unitLiveRead" | "unitLiveSave",
+  c: Context,
+) {
+  if (c.staff?.actor !== "admin") deny(403, "FORBIDDEN");
+  const kit = c.params.id;
+  const [unit] = await c.sql(
+    "select data from gh_unit_kits where id=$1 for update",
+    [kit],
+  );
+  if (!unit) deny(404, "NOT_FOUND");
+  const [old] = await c.sql("select * from gh_unit_live where kit_id=$1", [
+    kit,
+  ]);
+  const cameras = await c.sql(
+    `select asset id,name from (${eligible}) e where kit=$1 order by asset`,
+    [kit],
+  );
+  const choices = await c.sql(
+    `select p.id,p.content->>'name' name from gh_trial_pets p left join gh_unit_live_pages m on m.pet_id=p.id where p.species=$1 and (m.kit_id is null or m.kit_id=$2) order by p.sort_order`,
+    [unit.data.unit.species, kit],
+  );
+  if (op === "unitLiveRead")
+    return {
+      revision: old?.revision ?? 0,
+      asset: old?.asset_id ?? null,
+      enabled: old?.enabled ?? false,
+      pets: (
+        await c.sql("select pet_id from gh_unit_live_pages where kit_id=$1", [
+          kit,
+        ])
+      ).map((r) => r.pet_id),
+      choices,
+      cameras,
+      online:
+        !!old?.enabled &&
+        cameras.some((a) => a.id === old.asset_id) &&
+        (ring(c.env).get(old.channel)?.length ?? 0) >= 2,
+    };
+  const { revision, asset, enabled, pets } = c.body as {
+    revision: number;
+    asset: string | null;
+    enabled: boolean;
+    pets: string[];
+  };
+  if ((old?.revision ?? 0) !== revision) deny(409, "KIT_STALE");
+  if (enabled && !cameras.some((a) => a.id === asset)) deny(422, "LIVE_CAMERA");
+  if (asset && asset !== old?.asset_id && !cameras.some((a) => a.id === asset))
+    deny(422, "LIVE_CAMERA");
+  if (
+    new Set(pets).size !== pets.length ||
+    pets.some((id) => !choices.some((p) => p.id === id))
+  )
+    deny(422, "LIVE_PAGES");
+  const channel = uuid();
+  await c.sql(
+    `insert into gh_unit_live values($1,$2,$3,$4,1) on conflict(kit_id) do update set asset_id=excluded.asset_id,channel=excluded.channel,enabled=excluded.enabled,revision=gh_unit_live.revision+1`,
+    [kit, asset, channel, enabled],
+  );
+  await c.sql("delete from gh_unit_live_pages where kit_id=$1", [kit]);
+  for (const id of pets) {
+    const r = await c.sql(
+      "insert into gh_unit_live_pages values($1,$2) on conflict do nothing returning pet_id",
+      [id, kit],
+    );
+    if (!r.length) deny(409, "KIT_STALE");
+  }
+  return { channel, key: enabled ? ingressKey(c.env, channel) : null };
+}
+const ticket = (
+  env: Runtime,
+  channel: string,
+  pet: string,
+  sid: string,
+  exp: number,
+) => sign(env.secret, ["unit-view", channel, pet, sid, exp].join(":"));
+export async function liveRoom(
+  sql: SQL,
+  env: Runtime,
+  pet: string,
+  sid: string,
+) {
+  const [r] = await sql(published, [pet]);
+  if (!r) return { state: "closed" };
+  if ((ring(env).get(r.channel)?.length ?? 0) < 2) return { state: "offline" };
+  const exp = env.now() + 15 * 60000;
+  return {
+    state: "live",
+    channel: r.channel,
+    expires: exp,
+    path: `live-stream/${pet}/${sid}/${exp}/${ticket(env, r.channel, pet, sid, exp)}/index.m3u8`,
+  };
+}
+export async function unitFrame(sql: SQL, env: Runtime, kit: string) {
+  const [r] = await sql(
+    `select channel,asset_id from (${active}) l where kit_id=$1`,
+    [kit],
+  );
+  const frame =
+    r &&
+    ring(env)
+      .get(r.channel)
+      ?.slice()
+      .reverse()
+      .find((s) => s.jpeg && s.at + stale > env.now());
+  return frame?.jpeg
+    ? { jpeg: frame.jpeg, at: frame.at, asset: r.asset_id }
+    : null;
+}
+export function mountUnitStream(app: Express, db: Store, env: Runtime) {
+  app.put(
+    "/app/v1/camera-ingest/:channel/:seq",
+    async (req, res, next) => {
+      const { channel, seq } = req.params,
+        seconds = Number(req.query.duration);
+      if (
+        !/^[a-f0-9-]{36}$/.test(channel) ||
+        !/^\d{1,16}$/.test(seq) ||
+        !Number.isSafeInteger(Number(seq)) ||
+        !(seconds > 0 && seconds <= 2.49)
+      ) {
+        res.sendStatus(400);
+        return;
+      }
+      if (
+        !equal(
+          req.get("authorization") ?? "",
+          "Bearer " + ingressKey(env, channel),
+        )
+      ) {
+        res.sendStatus(403);
+        return;
+      }
+      next();
+    },
+    express.raw({ type: ["video/mp2t", "image/jpeg"], limit: "3mb" }),
+    async (req, res) => {
+      const channel = String(req.params.channel),
+        seq = Number(req.params.seq),
+        body = req.body;
+      if (req.is("image/jpeg")) {
+        const part = ring(env)
+          .get(channel)
+          ?.find((s) => s.seq === seq);
+        if (
+          !part ||
+          !Buffer.isBuffer(body) ||
+          body.length > 192000 ||
+          body[0] !== 255 ||
+          body[1] !== 216
+        ) {
+          res.sendStatus(422);
+          return;
+        }
+        part.jpeg = body;
+        res.sendStatus(204);
+        return;
+      }
+      if (
+        !Buffer.isBuffer(body) ||
+        body.length < 188 ||
+        body.length % 188 !== 0 ||
+        body[0] !== 0x47
+      ) {
+        res.sendStatus(422);
+        return;
+      }
+      const [r] = await db.tx((sql) =>
+        sql(`select 1 from (${active}) l where channel::text=$1`, [channel]),
+      );
+      if (!r) {
+        res.sendStatus(403);
+        return;
+      }
+      const map = ring(env),
+        items = map.get(channel) ?? [],
+        last = items.at(-1);
+      if (last && seq <= last.seq) {
+        res.sendStatus(seq === last.seq ? 204 : 409);
+        return;
+      }
+      const next = last?.seq === seq - 1 ? items : [];
+      next.push({
+        seq,
+        seconds: Number(req.query.duration),
+        body,
+        at: env.now(),
+      });
+      map.set(channel, next.slice(-7));
+      res.sendStatus(204);
+    },
+  );
+  app.get("/app/v1/live-stream/:pet/:sid/:exp/:mac/:file", async (req, res) => {
+    res.set("Cache-Control", "private, no-store");
+    const { pet, sid, exp, mac, file } = req.params;
+    if (
+      !/^\d{13}$/.test(exp) ||
+      Number(exp) <= env.now() ||
+      !/^([\da-f]{64})$/.test(mac)
+    ) {
+      res.sendStatus(403);
+      return;
+    }
+    const [r] = await db.tx((sql) =>
+      sql(
+        `select l.channel from (${published}) l where exists(
+     select 1 from sessions s join gh_app_accounts a on a.user_id=s.user_id join users u on u.id=s.user_id
+     where s.id=$2 and s.access_until>$3 and u.deletion_ms is null and not exists(select 1 from customer_bans where user_id=u.id))`,
+        [pet, sid, env.now()],
+      ),
+    );
+    if (!r || !equal(mac, ticket(env, r.channel, pet, sid, Number(exp)))) {
+      res.sendStatus(403);
+      return;
+    }
+    const items = ring(env).get(r.channel);
+    if (!items || items.length < 2) {
+      res.sendStatus(503);
+      return;
+    }
+    if (file === "index.m3u8") {
+      res
+        .type("application/vnd.apple.mpegurl")
+        .send(
+          [
+            "#EXTM3U",
+            "#EXT-X-VERSION:3",
+            "#EXT-X-TARGETDURATION:2",
+            "#EXT-X-MEDIA-SEQUENCE:" + items[0].seq,
+            ...items.flatMap((x) => [
+              "#EXTINF:" + x.seconds.toFixed(3) + ",",
+              x.seq + ".ts",
+            ]),
+            "",
+          ].join("\n"),
+        );
+      return;
+    }
+    const seg = items.find((x) => x.seq + ".ts" === file);
+    if (!seg) {
+      res.sendStatus(404);
+      return;
+    }
+    res.type("video/mp2t").send(seg.body);
+  });
+}
