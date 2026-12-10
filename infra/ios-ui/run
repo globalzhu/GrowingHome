@@ -26,7 +26,16 @@ echo "XCTest evidence: $run/Acceptance.xcresult"
 common=(-project infra/ios-ui/Acceptance.xcodeproj -scheme Acceptance -configuration Debug
   -destination "$dest" -parallel-testing-enabled NO -derivedDataPath "$out/build-$sdk"
   "GH_APP_BUNDLE=$app" "${opt[@]}")
-if [[ -n "${GH_UI_FIXTURE_FILE:-}" ]]; then
+skip=()
+if [[ -z "${GH_UI_FIXTURE_FILE:-}" ]]; then
+  skip+=(
+    -skip-testing:Acceptance/Acceptance/testAdopterPrivateConversation
+    -skip-testing:Acceptance/Acceptance/testGuestCanOnlyBrowseDiscover
+    -skip-testing:Acceptance/Acceptance/testInvitedMemberJourney
+    -skip-testing:Acceptance/Acceptance/testRecoverAfterNetworkTimeout
+  )
+fi
+if [[ $sdk == iphonesimulator || -n "${GH_UI_FIXTURE_FILE:-}" ]]; then
   xcodebuild build-for-testing "${common[@]}"
   product="$out/build-$sdk/Build/Products"
   if [[ $sdk == iphonesimulator ]]; then
@@ -44,13 +53,21 @@ if [[ -n "${GH_UI_FIXTURE_FILE:-}" ]]; then
   fi
   set -- "$product"/Acceptance_"$sdk"*.xctestrun
   [[ $# == 1 && -f "$1" ]] || { echo 'Cannot identify the test manifest'; exit 1; }
-  # __TESTROOT__ in this manifest is relative to its own directory.
-  manifest="$product/.$(basename "$run").xctestrun"
-  trap 'rm -f "$manifest"' EXIT
-  python3 infra/ios-ui/fixture-run.py "$1" "$manifest" "$GH_UI_FIXTURE_FILE"
+  manifest=$1
+  if [[ -n "${GH_UI_FIXTURE_FILE:-}" ]]; then
+    # __TESTROOT__ in this manifest is relative to its own directory.
+    manifest="$product/.$(basename "$run").xctestrun"
+    trap 'rm -f "$manifest"' EXIT
+    python3 infra/ios-ui/fixture-run.py "$1" "$manifest" "$GH_UI_FIXTURE_FILE"
+  fi
   xcodebuild test-without-building -xctestrun "$manifest" -destination "$dest" \
-    -parallel-testing-enabled NO -only-testing:"$scope" -resultBundlePath "$run/Acceptance.xcresult"
+    -parallel-testing-enabled NO ${skip[@]+"${skip[@]}"} -only-testing:"$scope" -resultBundlePath "$run/Acceptance.xcresult"
 else
-  skip=(); if [[ -z "${GH_UI_FIXTURE_FILE:-}" ]]; then skip+=(-skip-testing:Acceptance/Acceptance/testAdopterPrivateConversation -skip-testing:Acceptance/Acceptance/testGuestCanOnlyBrowseDiscover -skip-testing:Acceptance/Acceptance/testInvitedMemberJourney -skip-testing:Acceptance/Acceptance/testRecoverAfterNetworkTimeout); fi
-  xcodebuild test "${common[@]}" "${skip[@]}" -only-testing:"$scope" -resultBundlePath "$run/Acceptance.xcresult"
+  xcodebuild test "${common[@]}" ${skip[@]+"${skip[@]}"} -only-testing:"$scope" -resultBundlePath "$run/Acceptance.xcresult"
 fi
+
+xcrun xcresulttool get test-results summary --path "$run/Acceptance.xcresult" | python3 -c '
+import json, sys
+if json.load(sys.stdin)["passedTests"] == 0:
+    sys.exit("No test passed for the requested selection")
+'
