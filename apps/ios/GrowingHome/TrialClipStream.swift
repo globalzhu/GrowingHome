@@ -49,6 +49,27 @@ final class TrialClipStream: NSObject, AVAssetResourceLoaderDelegate, URLSession
   private let completedTransfer: @Sendable (URL) -> Void
   private let queue = DispatchQueue(label: "org.growinghome.short-clip", qos: .userInitiated)
   private var session: URLSession?
+  private var transfer: URLSessionDataTask?
+  private let download = OSAllocatedUnfairLock(initialState: (start: 0.0, bytes: 0, total: 0))
+
+  var estimatedSecondsRemaining: Double? {
+    download.withLock { sample in
+      guard sample.start > 0, sample.bytes > 0, sample.total >= sample.bytes else { return nil }
+      let elapsed = ProcessInfo.processInfo.systemUptime - sample.start
+      guard elapsed >= 0.25 else { return nil }
+      return elapsed * Double(sample.total - sample.bytes) / Double(sample.bytes)
+    }
+  }
+
+  private var priority = URLSessionTask.highPriority
+
+  func setPrefetch(_ prefetch: Bool) {
+    queue.async {
+      self.priority = prefetch ? URLSessionTask.lowPriority : URLSessionTask.highPriority
+      self.transfer?.priority = self.priority
+    }
+  }
+
   private var bytes = Data()
   private let completed = OSAllocatedUnfairLock(initialState: false)
   var hasAllBytes: Bool { completed.withLock { $0 } }
@@ -85,9 +106,8 @@ final class TrialClipStream: NSObject, AVAssetResourceLoaderDelegate, URLSession
   }
 
   #if DEBUG
-    private let received = OSAllocatedUnfairLock(initialState: 0)
     var progress: (bytes: Int, complete: Bool) {
-      (received.withLock { $0 }, hasAllBytes)
+      (download.withLock { $0.bytes }, hasAllBytes)
     }
   #endif
 
@@ -117,7 +137,11 @@ final class TrialClipStream: NSObject, AVAssetResourceLoaderDelegate, URLSession
       callbacks.underlyingQueue = queue
       let transport = URLSession(configuration: config, delegate: self, delegateQueue: callbacks)
       session = transport
-      transport.dataTask(with: url).resume()
+      let task = transport.dataTask(with: url)
+      task.priority = priority
+      transfer = task
+      download.withLock { $0.start = ProcessInfo.processInfo.systemUptime }
+      task.resume()
     }
     serve()
     return true
@@ -149,9 +173,7 @@ final class TrialClipStream: NSObject, AVAssetResourceLoaderDelegate, URLSession
       return
     }
     bytes.append(data)
-    #if DEBUG
-      received.withLock { $0 = bytes.count }
-    #endif
+    download.withLock { $0.bytes = bytes.count; $0.total = length ?? 0 }
     serve()
   }
 
@@ -168,6 +190,7 @@ final class TrialClipStream: NSObject, AVAssetResourceLoaderDelegate, URLSession
       OpeningClips.retain(bytes, for: url)
       completedTransfer(url)
     }
+    transfer = nil
     session.finishTasksAndInvalidate()
     self.session = nil
   }

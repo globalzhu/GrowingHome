@@ -440,6 +440,21 @@ import Vision
         press("直播间")
         XCTAssertTrue(app.staticTexts["直播中"].waitForExistence(timeout: 35))
         capture("unit-camera-playing")
+        // Signal the loopback relay to hold one status request until the app times out.
+        // HLS segments continue throughout. The player must survive the failed poll.
+        let env = ProcessInfo.processInfo.environment
+        let port = try XCTUnwrap(env["GH_TRIAL_LOCAL_PORT"])
+        let fixtureID = try XCTUnwrap(env["GH_TRIAL_FIXTURE"])
+        let signalURL = try XCTUnwrap(URL(string: "http://127.0.0.1:" + port + "/trial-check/" + fixtureID + "/test/room-timeout"))
+        var signalRequest = URLRequest(url: signalURL, timeoutInterval: 20)
+        signalRequest.httpMethod = "POST"
+        let interrupted = expectation(description: "one status poll timed out")
+        URLSession.shared.dataTask(with: signalRequest) { _, response, _ in
+            if (response as? HTTPURLResponse)?.statusCode == 204 { interrupted.fulfill() }
+        }.resume()
+        wait(for: [interrupted], timeout: 22)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+        XCTAssertTrue(app.staticTexts["直播中"].exists, "Room polling interrupted a valid media stream")
         press("返回")
         XCTAssertTrue(app.buttons["遇见"].waitForExistence(timeout: 5))
         let keeper = app.buttons["keeper.open.razor"]

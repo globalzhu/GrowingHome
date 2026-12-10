@@ -43,7 +43,7 @@ struct PetFeed: View {
   @State private var searchPreview: PetFeedCards?
   @State private var libraryQuery = ""
   @State private var expandedID: String?
-  @State private var albumPosition: (card: String, page: Int)?
+  @State private var albumPosition: (card: String, page: Int, direction: Int)?
   @State private var posters = TrialPosterShelf<UIImage>()
   @Environment(\.scenePhase) private var scene
   @StateObject private var session = FeedPlaybackSession()
@@ -366,7 +366,12 @@ struct PetFeed: View {
     let pages = card.pages ?? []
     let index = albumPosition.flatMap { $0.card == card.id ? $0.page : nil } ?? 0
     let visible = pages.indices.contains(index) ? index : 0
-    var plan = Array(pages.dropFirst(visible).prefix(prefetch && card.format == "album" ? 2 : 1))
+    var plan = Array(pages.dropFirst(visible).prefix(1))
+    if prefetch, card.format == "album" {
+      let direction = albumPosition.flatMap { $0.card == card.id ? $0.direction : nil } ?? 1
+      let adjacent = pages.indices.contains(visible + direction) ? visible + direction : visible - direction
+      if pages.indices.contains(adjacent) { plan.append(pages[adjacent]) }
+    }
     if prefetch, channels.indices.contains(i + 1), let next = channels[i + 1].pages?.first {
       plan.append(next)
     }
@@ -377,7 +382,8 @@ struct PetFeed: View {
       guard let url = page.url else { return nil }
       return .init(url: url) { [api] in
         guard let data = try? await api.poster(page), !Task.isCancelled else { return nil }
-        let image = await Task.detached(priority: .utility) { TrialPoster.decode(data) }.value
+        let decode = Task.detached(priority: .utility) { Task.isCancelled ? nil : TrialPoster.decode(data) }
+        let image = await withTaskCancellationHandler { await decode.value } onCancel: { decode.cancel() }
         guard let image, let cg = image.cgImage else { return nil }
         return (image, cg.bytesPerRow * cg.height)
       }
@@ -460,7 +466,9 @@ struct PetFeed: View {
         TrialAlbum(channel: c, shelf: posters, online: online, selection: Binding(
           get: { albumPosition?.card == c.id ? albumPosition?.page ?? 0 : 0 },
           set: { page in
-            if current?.id == c.id { albumPosition = (c.id, page) }
+            guard current?.id == c.id else { return }
+            let previous = albumPosition.flatMap { $0.card == c.id ? $0.page : nil } ?? 0
+            if previous != page { albumPosition = (c.id, page, page > previous ? 1 : -1) }
           }), retry: updateCovers)
       } else {
         if c.pages?.first?.url != nil {

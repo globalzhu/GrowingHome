@@ -16,6 +16,10 @@ struct UnitLivePlayer: View {
       if let player {
         VideoPlayer(player: player)
           .aspectRatio(16 / 9, contentMode: .fit)
+          .onReceive(player.publisher(for: \.timeControlStatus)) { playback in
+            guard self.player === player else { return }
+            status = playback == .playing ? "直播中" : "正在缓冲实时画面…"
+          }
           .accessibilityLabel("饲养单元实时画面")
       }
       Label(status, systemImage: status == "直播中" ? "dot.radiowaves.left.and.right" : "video").font(.headline)
@@ -34,10 +38,14 @@ struct UnitLivePlayer: View {
             if channel != room.channel || expires.timeIntervalSinceNow < 20 ||
               player?.currentItem?.status == .failed || player == nil {
               stop()
-              let next = AVPlayer(url: url)
+              let leaseEnd = Date(timeIntervalSince1970: (room.expires ?? 0) / 1000)
+              guard leaseEnd > Date() else { throw URLError(.userAuthenticationRequired) }
+              let item = AVPlayerItem(url: url)
+              item.automaticallyPreservesTimeOffsetFromLive = true
+              let next = AVPlayer(playerItem: item)
               player = next
               channel = room.channel
-              expires = Date(timeIntervalSince1970: (room.expires ?? 0) / 1000)
+              expires = leaseEnd
               next.play()
             }
             status = player?.timeControlStatus == .playing ? "直播中" : "正在缓冲实时画面…"
@@ -47,11 +55,23 @@ struct UnitLivePlayer: View {
           }
         } catch {
           guard !Task.isCancelled else { return }
-          stop()
-          status = "连接中断，正在重试…"
+          let transient: Set<URLError.Code> = [.timedOut, .networkConnectionLost, .notConnectedToInternet, .cannotConnectToHost, .dnsLookupFailed, .cannotFindHost]
+          if let error = error as? URLError, transient.contains(error.code), expires > Date(),
+            let item = player?.currentItem, item.status != .failed {
+            if player?.timeControlStatus != .playing { status = "正在重连直播…" }
+          } else {
+            stop()
+            status = "连接中断，正在重试…"
+          }
         }
         try? await Task.sleep(for: .seconds(3))
       }
+    }
+    .task(id: expires) {
+      let leaseEnd = expires
+      guard player != nil else { return }
+      do { try await Task.sleep(for: .seconds(max(0, leaseEnd.timeIntervalSinceNow))) } catch { return }
+      if expires == leaseEnd { stop(); status = "正在重新连接直播间…" }
     }
     .onDisappear { stop() }
   }
@@ -61,5 +81,6 @@ struct UnitLivePlayer: View {
     player?.replaceCurrentItem(with: nil)
     player = nil
     channel = nil
+    expires = .distantPast
   }
 }

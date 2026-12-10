@@ -85,6 +85,15 @@ python3 infra/media/verify-playing-frames.py first.png second.png
 
 在 macOS 运行 `infra/checks/trial-playback` 可复测实际使用的 AVPlayer 播放状态。测试在回环网络上模拟 5.3 秒没有任何视频数据、失效素材恢复后重试，以及连续换片时上一条的显示回调迟到。检查覆盖保留同一播放项、继续播放、暂停和释放。它不依赖 ECS 和 iPhone，真机手势及屏幕首次显示时间单独验收。
 
-「遇见」的背景和头像共用已解码的作品封面，按素材 URL 区分。普通网络只预取紧邻的下一张封面，快速滑动会取消不再需要的请求。省电、低数据模式或按流量计费的网络只加载当前卡。切出首页会取消在途请求，收到系统内存警告后释放其他封面。图片缓存的目标上限为 4 张、12 MiB。运行 `infra/checks/trial-poster-cache` 可复测请求复用、快速换卡取消、内存警告与超大图片处理。
+「遇见」的背景和头像共用已解码的作品封面，按素材 URL 区分。普通网络按当前的横滑方向预取相邻图页，并可准备下一条作品的封面，快速滑动会取消不再需要的请求。省电、低数据模式或按流量计费的网络只加载当前卡。切出首页会取消在途请求，收到系统内存警告后释放其他封面。图片缓存的目标上限为 4 张、12 MiB。运行 `infra/checks/trial-poster-cache` 可复测请求复用、快速换卡取消、内存警告与超大图片处理。
 
 iOS 首屏在等待目录时展示孔雀鱼自然观察片段（The Nature Box，CC BY 4.0），随包的短片由已署名的素材节选缩放，静音，保留片中署名。首张静态画面来自同一片段。当前首条完整作品采用上表「水族放映室」的原文件，只有 ECS 目录返回同一内容哈希才使用随包副本。今后更换首条时，客户端可在完整下载并验过哈希后，在可清理缓存中保留一条公开首片供下次启动使用。
+
+
+### iOS Build 14 的媒体调度
+
+播放器沿用原生 AVPlayer、有界预加载和内容哈希缓存。下一条短片以低优先级下载，进入可视区域后提升原下载任务的优先级并复用已准备的播放器。用户改滑其他作品时取消已错过且尚未下载完的预加载。未下载完的短片还会用已接收字节、耗时、影片剩余时长和用户倍速估算余量。余量充足才主动提前起播，否则由 AVPlayer 决定缓冲时机。本地和完整缓存命中继续直接起播。下载优先级是给系统的提示。用 `infra/checks/trial-playback` 检查慢网、反向回看和取消下载。[火山引擎短视频实践](https://docs.volcengine.com/docs/video_on_demand/BestpracticesforDouyin-styleshortvideos?lang=zh) · [Apple URLSessionTask](https://developer.apple.com/documentation/foundation/urlsessiontask/priority)
+
+图集根据最近一次横滑方向选择相邻页。取消已离屏的请求时也通知后台解码任务，解码开始前检查取消状态。保留当前图片并复用已解码的回看页，省电和受限网络下只取当前页。[Apple 异步图片加载](https://developer.apple.com/documentation/uikit/asynchronously-loading-images-into-table-and-collection-views)
+
+直播间按饲养单元授权。房间状态请求短暂断网时，只要现有播放授权仍有效且媒体没有失败，继续使用现有播放器。切入后台、明确停播、撤权或授权到期会释放播放器。HLS 播放器在缓冲恢复后追上原先距直播末端的位置。端到端的低延迟 HLS 还需要边缘端产生部分分片并由服务端支持相应的播放列表请求。[Apple 直播时间偏移](https://developer.apple.com/documentation/avfoundation/avplayeritem/automaticallypreservestimeoffsetfromlive) · [Apple 低延迟 HLS](https://developer.apple.com/documentation/http-live-streaming/enabling-low-latency-http-live-streaming-hls)

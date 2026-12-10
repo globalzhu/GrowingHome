@@ -12,7 +12,7 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
   fileprivate var prepared: (url: URL, player: AVPlayer, card: String?)?
   private var previous: (url: URL, player: AVPlayer)?
   private var clips: [TrialClipStream] = []
-  private func item(for url: URL) -> AVPlayerItem {
+  private func item(for url: URL, prefetch: Bool = false) -> AVPlayerItem {
     if let file = OpeningClips.localCopy(url) { return AVPlayerItem(url: file) }
     guard TrialClipStream.supports(url) else { return AVPlayerItem(url: url) }
     let stream: TrialClipStream
@@ -33,6 +33,7 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
     }) {
       clips.remove(at: index).invalidate()
     }
+    stream.setPrefetch(prefetch)
     return stream.item()
   }
   #if canImport(UIKit)
@@ -91,7 +92,7 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
       deferredPreload = (url, card)
       return
     }
-    let item = item(for: url)
+    let item = item(for: url, prefetch: true)
     item.preferredForwardBufferDuration = 3
     let next = AVPlayer(playerItem: item)
     next.isMuted = true
@@ -125,7 +126,11 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
   }
   private func discardUpcoming() {
     preloadStatus = nil
-    guard let next = prepared?.player else { return }
+    guard let upcoming = prepared else { return }
+    let next = upcoming.player
+    if upcoming.url != source, let index = clips.firstIndex(where: { $0.url == upcoming.url && !$0.hasAllBytes }) {
+      clips.remove(at: index).invalidate()
+    }
     prepared = nil
     next.cancelPendingPrerolls()
     next.replaceCurrentItem(with: nil)
@@ -165,7 +170,10 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
         fullyReceivedAtSelection = progress?.complete == true
       #endif
       release(keepCurrent: retainRecent, refreshingSurfaces: false)
-      if let next { player = next }
+      if let next {
+        player = next
+        clips.first { $0.url == url }?.setPrefetch(false)
+      }
       player.defaultRate = playbackRate
       let item = next?.currentItem ?? item(for: url)
       source = url
@@ -267,6 +275,12 @@ private let movieLog = OSLog(subsystem: "org.growinghome.trial", category: .poin
   private func canStartImmediately(_ item: AVPlayerItem) -> Bool {
     guard item.status == .readyToPlay else { return false }
     if source?.isFileURL == true || source.map(hasCompleteClip) == true { return true }
+    if let clip = clips.first(where: { $0.url == source }) {
+      // For an incomplete transfer, only override AVPlayer's stall protection if the
+      // remaining bytes should arrive with headroom at the requested playback speed.
+      let remaining = (item.duration.seconds - item.currentTime().seconds) / Double(playbackRate)
+      guard remaining.isFinite, let eta = clip.estimatedSecondsRemaining, eta < remaining * 0.8 else { return false }
+    }
     let buffered = Self.bufferedAhead(item)
     return buffered >= 3 || (item.isPlaybackLikelyToKeepUp && buffered >= 1.5)
   }

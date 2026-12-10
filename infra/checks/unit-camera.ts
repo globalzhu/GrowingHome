@@ -131,8 +131,21 @@ await db.tx(async (sql) => {
 const app = await server(db, env, tmp, { staffOrigin: origin, mobile: true });
 await app.listen(0, "127.0.0.1");
 const backend = await app.getUrl();
+// The simulator can time out one room-status request while HLS keeps delivering.
+let pendingTimeout: (() => void) | undefined;
 const bridge = createServer((req, res) => {
   const path = (req.url ?? "/").replace("/trial-check/" + fixture, "");
+  if (req.url === "/trial-check/" + fixture + "/test/room-timeout" && req.method === "POST") {
+    pendingTimeout = () => res.writeHead(204).end();
+    res.once("close", () => { pendingTimeout = undefined; });
+    return;
+  }
+  if (pendingTimeout && path === "/app/v1/live?pet=razor") {
+    const signal = pendingTimeout;
+    pendingTimeout = undefined;
+    res.once("close", signal);
+    return;
+  }
   const f = request(
     backend + path,
     { method: req.method, headers: { ...req.headers, host: "petgrowing.com" } },
