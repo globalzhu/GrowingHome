@@ -37,6 +37,7 @@
 
     struct Sample: Codable {
       let name, title, clip: String
+      var selectedRendition: String?
       var selectionPath: String?
       var bytesAtSelection: Int?
       var fullyReceivedAtSelection: Bool?
@@ -88,8 +89,8 @@
           do {
             var active: AVPlayerItem?
             for _ in 0..<100 {
-              if let item = playback.player.currentItem, playback.source == url, !playback.fallback,
-                TrialClipStream.matches(item, url)
+              if let item = playback.player.currentItem, let actual = playback.source, playback.activeCard == pet.id,
+                (actual == url || actual == pet.compactMovie), !playback.fallback, TrialClipStream.matches(item, actual)
               {
                 active = item
                 break
@@ -97,6 +98,7 @@
               try await Task.sleep(for: .milliseconds(80))
             }
             guard let item = active else { throw ProbeError.itemUnavailable }
+            result.selectedRendition = playback.source?.lastPathComponent
             result.selectionPath = playback.selectionPath
             result.bytesAtSelection = playback.bytesAtSelection
             result.fullyReceivedAtSelection = playback.fullyReceivedAtSelection

@@ -8,7 +8,7 @@ import SwiftUI
 }
 
 struct PetFeed: View {
-  private enum Tab: String, CaseIterable {
+  enum Tab: String, CaseIterable {
     case home = "首页"
     case friends = "朋友"
     case messages = "消息"
@@ -76,6 +76,7 @@ struct PetFeed: View {
   @State private var keeperPet: PetChannel?
   @State private var live: PetChannel?
   @State private var adoptionPet: PetChannel?
+  @State private var composingMessage = false
   @State private var peer: TrialPerson?
   @State private var errorText: String?
   @State private var notice: String?
@@ -90,7 +91,7 @@ struct PetFeed: View {
   private let api = PetService.shared
   private var signedIn: Bool { token != nil && timeline?.signedIn == true }
   private var needsFullCatalogue: Bool {
-    signedIn && (mine || tab == .friends || tab == .profile || panel == .library || adoptionPet != nil)
+    signedIn && (mine || composingMessage || tab == .friends || tab == .profile || panel == .library || adoptionPet != nil)
   }
   private var cardList: PetFeedCards { mine ? memberPets.cards(for: selectedPetID) : searchPreview ?? allCards }
   private var channels: [PetChannel] { cardList.channels }
@@ -103,8 +104,8 @@ struct PetFeed: View {
       if playback.source == master || playback.hasCompleteClip(master) { return master }
       if playback.source == compact || playback.hasCompleteClip(compact) { return compact }
     }
-    if quality == "auto" && limited && playback.hasCompleteClip(master) { return master }
-    return quality == "compact" || (quality == "auto" && limited) ? compact : master
+    if quality == "auto" { return playback.automaticMovie(master: master, compact: compact, limited: limited) }
+    return quality == "compact" ? compact : master
   }
   private var video: URL? {
     guard tab == .home, scene == .active, live == nil, keeperPet == nil, adoptionPet == nil, peer == nil
@@ -507,9 +508,9 @@ struct PetFeed: View {
         .background(PetPalette.mediaBackdrop)
       } else {
         if c.pages?.first?.url != nil {
-          TrialPosterPhoto(shelf: posters, url: c.pages?.first?.url) {
+          TrialPosterPhoto(shelf: posters, url: c.pages?.first?.url, mode: c.format == "video" ? .fit : .fill) {
             PetPalette.mediaBackdrop
-          }.frame(width: size.width, height: size.height).clipped()
+          }.frame(width: size.width, height: size.height).background(c.format == "video" ? Color.black : PetPalette.mediaBackdrop).clipped()
         } else {
           art("dawn", size)
         }
@@ -633,7 +634,7 @@ struct PetFeed: View {
             restoreScroll += 1
           } label: {
             Image(systemName: "chevron.backward").frame(width: 44, height: 44)
-          }.accessibilityLabel("返回搜索前的位置").accessibilityIdentifier("feed.search.back")
+          }.accessibilityLabel(origin.tab == .profile ? "返回我的内容" : origin.tab == .friends ? "返回朋友" : "返回搜索前的位置").accessibilityIdentifier("feed.search.back")
             .padding(.leading, 8)
         } else if mine && memberPets.pets.count > 1 {
           Menu {
@@ -947,99 +948,22 @@ struct PetFeed: View {
     ).clipped().accessibilityHidden(true)
   }
   private var secondary: some View {
-    ScrollView {
-      LazyVStack(alignment: .leading, spacing: 18) {
-        Text(tab.rawValue).font(.largeTitle.bold()).foregroundStyle(PetPalette.text)
-          .accessibilityAddTraits(.isHeader)
-        if signedIn && tab == .friends {
-          HStack {
-            Button { showDirectory(.search) } label: { Label("搜索爱宠", systemImage: "magnifyingglass") }
-            Button { showDirectory(.library) } label: { Label("关注爱宠", systemImage: "heart") }
-          }.buttonStyle(.bordered)
-        }
-        if !signedIn {
-          Text(
-            tab == .friends
-              ? "关注后，就能在这里再次遇见它。" : tab == .messages ? "登录后查看关注通知与演示回执。" : "登录后查看你的点赞与收藏。")
-          Button("登录 / 注册") { account() }.buttonStyle(.bordered)
-        } else if tab == .messages {
-          ForEach((timeline?.groups ?? []).filter { $0.petId == nil && $0.owner != nil && $0.owner?.id == timeline?.me?.id }) { pet in
-            Button { keeperPet = pet } label: { Label(pet.displayName + "的小比兜", systemImage: "sun.max.fill") }
-          }
-          let messages = timeline?.messages ?? []
-          let threads = timeline?.threads ?? []
-          if messages.isEmpty && threads.isEmpty { Label("还没有消息", systemImage: "bubble.left").foregroundStyle(PetPalette.secondary) }
-          ForEach(threads) { t in
-            Button {
-              peer = t.person
-            } label: {
-              VStack(alignment: .leading) {
-                Text(t.nickname).font(.headline).foregroundStyle(PetPalette.text)
-                Text(t.body).lineLimit(2).foregroundStyle(PetPalette.text)
-                Text(t.seen ? "已读" : "未读私信").font(.footnote).foregroundStyle(t.seen ? PetPalette.secondary : PetPalette.accent)
-              }.frame(maxWidth: .infinity, alignment: .leading).petPanel()
-            }.accessibilityIdentifier("dm.thread." + t.id)
-          }
-          ForEach(messages) { m in
-            Button {
-              Task { await read(m) }
-            } label: {
-              VStack(alignment: .leading, spacing: 6) {
-                Text(m.body).foregroundStyle(PetPalette.text)
-                Text(m.seen ? "已读" : "未读 · 点按标记").font(.caption).foregroundStyle(.secondary)
-              }
-              .frame(maxWidth: .infinity, alignment: .leading).petPanel()
-            }.disabled(busy)
-          }
-        } else {
-          if tab == .profile {
-            HStack(spacing: 12) {
-              PetSymbol(name: "person.fill")
-              VStack(alignment: .leading, spacing: 4) {
-                Text(timeline?.me?.nickname ?? "内测用户").font(.title3.bold())
-                if let me = timeline?.me {
-                  Text("公开 ID " + me.id).font(.footnote).foregroundStyle(PetPalette.secondary).textSelection(.enabled)
-                }
-              }
-              Spacer()
-            }.petPanel()
-            PetAppearanceOptions(compact: false)
-            Picker("我的内容", selection: $filter) {
-              Text("收藏").tag("收藏")
-              Text("点赞").tag("点赞")
-            }.pickerStyle(.segmented)
-          }
-          let pets =
-            tab == .friends
-            ? (timeline?.favorites ?? []).filter { $0.petId == nil }
-            : (timeline?.groups ?? []).filter { filter == "收藏" ? $0.saved == true : $0.loved }
-          if timeline?.nextCursor != nil { catalogueStatus }
-          else if pets.isEmpty {
-            Label(tab == .friends ? "还没有关注的爱宠" : "暂无" + filter, systemImage: tab == .friends ? "heart" : "bookmark").foregroundStyle(PetPalette.secondary)
-          }
-          ForEach(pets) { c in
-            Button {
-              reveal(c)
-            } label: {
-              HStack {
-                VStack(alignment: .leading) {
-                  Text(c.displayName).font(.headline)
-                  Text(c.title ?? c.species).font(.subheadline).foregroundStyle(PetPalette.secondary)
-                }
-                Spacer()
-                Image(systemName: "chevron.right")
-              }.foregroundStyle(PetPalette.text).petPanel()
-            }
-          }
-          if tab == .profile {
-            Button(role: .destructive) { Task { await logout() } } label: {
-              Text("退出登录").frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-          }
-        }
-      }.padding(22).frame(maxWidth: .infinity, alignment: .leading)
-    }.refreshable { await load() }
+    Group {
+      if let timeline, let token, signedIn {
+        PetSocialPages(tab: tab, timeline: timeline, revision: catalogueRevision, busy: busy, token: token,
+                       composing: $composingMessage, filter: $filter, search: { showDirectory(.search) }, discover: { showDirectory(.library) },
+                       open: { work, items in
+                         searchOrigin = SearchOrigin(tab: tab, mine: mine, id: selected)
+                         searchPreview = PetFeedCards(items)
+                         reveal(work)
+                       }, follow: { act("follow", $0) }, adoption: { adoptionPet = $0 }, keeper: { keeperPet = $0 },
+                       chat: { peer = $0 }, read: { message in Task { await read(message) } },
+                       logout: { Task { await logout() } }, refresh: { await load() },
+                       retry: { Task { await load() } }, failed: errorText != nil)
+      } else {
+        Button("登录 / 注册") { account() }.buttonStyle(PetActionStyle())
+      }
+    }.frame(maxWidth: .infinity, maxHeight: .infinity)
   }
   private func openLive(_ c: PetChannel) {
     guard signedIn else {
@@ -1234,6 +1158,7 @@ struct PetFeed: View {
     playback.clearPreload()
     posters.update([])
     peer = nil
+    composingMessage = false
     adoptionPet = nil
     live = nil
     panel = nil

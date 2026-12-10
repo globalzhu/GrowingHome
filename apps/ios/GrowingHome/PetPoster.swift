@@ -22,11 +22,12 @@ import SwiftUI
 struct TrialPosterPhoto<Placeholder: View>: View {
   @ObservedObject var shelf: TrialPosterShelf<UIImage>
   let url: URL?
+  var mode: ContentMode = .fill
   @ViewBuilder let placeholder: () -> Placeholder
 
   var body: some View {
     if let bitmap = shelf.image(url) {
-      Image(uiImage: bitmap).resizable().scaledToFill()
+      Image(uiImage: bitmap).resizable().aspectRatio(contentMode: mode)
     } else {
       placeholder()
     }

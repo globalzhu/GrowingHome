@@ -36,7 +36,7 @@ import Vision
             let profile = app.buttons["nav.profile"]
             XCTAssertTrue(profile.waitForExistence(timeout: 4))
             profile.tap()
-            XCTAssertTrue(app.buttons["退出登录"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["设置"].waitForExistence(timeout: 5))
             capture("02-existing-session")
             return
         }
@@ -100,6 +100,7 @@ import Vision
         app.buttons.matching(NSPredicate(format: "label == %@",label)).allElementsBoundByIndex.first(where: { $0.isHittable }) ?? app.buttons[label].firstMatch
     }
     private func press(_ label: String, file: StaticString = #filePath, line: UInt = #line) {
+        if label == "退出登录", !app.buttons["退出登录"].exists { qr("设置").tap() }
         let button = qr(label)
         XCTAssertTrue(button.waitForExistence(timeout: 7), "Missing button: \(label)", file: file, line: line)
         button.tap()
@@ -698,6 +699,7 @@ import Vision
         XCTAssertTrue(app.buttons["search.pet.razor"].waitForExistence(timeout: 6))
         press("关闭")
         nav("我")
+        press("设置")
         let cocoa = app.buttons["theme.cocoa"]
         let apricot = app.buttons["theme.apricot"]
         XCTAssertTrue(cocoa.waitForExistence(timeout: 5))
@@ -705,7 +707,7 @@ import Vision
         XCTAssertTrue(cocoa.isSelected)
         app.terminate(); app.launch()
         XCTAssertTrue(memberEntry.waitForExistence(timeout: 8))
-        nav("我")
+        nav("我"); press("设置")
         XCTAssertTrue(cocoa.waitForExistence(timeout: 5))
         XCTAssertTrue(cocoa.isSelected)
         apricot.tap()
@@ -719,10 +721,11 @@ import Vision
         capture("account-login")
         try fixtureLogin("NEUTRAL", fromSheet: true)
         for theme in ["apricot", "cocoa", "system"] {
-            nav("我")
+            nav("我"); press("设置")
             let option = app.buttons["theme." + theme]
             XCTAssertTrue(option.waitForExistence(timeout: 6))
             option.tap()
+            press("完成")
             if theme == "apricot" {
                 capture("member-profile")
                 nav("消息"); capture("member-inbox")
@@ -864,6 +867,49 @@ import Vision
         press("已收藏"); press("已关注")
         nav("我"); press("退出登录")
     }
+    func testMemberTabsAndContactPicker() throws {
+        try fixtureHome()
+        try fixtureLogin("NEUTRAL")
+        press("收藏")
+        nav("朋友")
+        let follow = app.buttons["friend.follow.razor"]
+        XCTAssertTrue(follow.waitForExistence(timeout: 8))
+        follow.tap()
+        let work = app.buttons["member.work.razor"]
+        XCTAssertTrue(work.waitForExistence(timeout: 8))
+        capture("friends-followed-works")
+        work.tap()
+        app.buttons["feed.search.back"].tap()
+        press("认养人")
+        let owner = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "内测演示认养人")).firstMatch
+        XCTAssertTrue(owner.waitForExistence(timeout: 5))
+        nav("消息")
+        capture("inbox-notifications")
+        press("发私信")
+        let id = try XCTUnwrap(ProcessInfo.processInfo.environment["GH_TRIAL_OWNER_ID"])
+        app.buttons["contact." + id].tap()
+        XCTAssertTrue(app.buttons["dm.send"].waitForExistence(timeout: 6))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        press("关闭")
+        app.segmentedControls.buttons["未读"].tap()
+        press("搜索消息")
+        enter(app.textFields["inbox.query"], "no-match-xyz")
+        XCTAssertTrue(app.staticTexts["没有匹配的消息"].waitForExistence(timeout: 6))
+        press("搜索消息")
+        nav("我")
+        XCTAssertTrue(work.waitForExistence(timeout: 6))
+        capture("profile-saved-works")
+        work.tap()
+        XCTAssertTrue(app.buttons["已收藏"].waitForExistence(timeout: 6))
+        app.buttons["feed.search.back"].tap()
+        XCTAssertTrue(work.waitForExistence(timeout: 6))
+        app.buttons["member.stat.认养"].tap()
+        XCTAssertTrue(app.staticTexts["还没有认养的爱宠"].waitForExistence(timeout: 6))
+        nav("首页")
+        press("已收藏"); press("已关注")
+        nav("我"); press("退出登录")
+    }
+
     func testAdopterPrivateConversation() throws {
         try fixtureHome()
         try fixtureLogin("NEUTRAL")

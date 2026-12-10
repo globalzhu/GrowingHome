@@ -135,6 +135,18 @@ enum TrialMediaAudio {
       }
     }
   }
+  // Choose once per visit. Reuse an active, prepared, or cached rendition before opening another transfer.
+  func automaticMovie(master: URL, compact: URL, limited: Bool) -> URL {
+    if let source, source == master || source == compact { return source }
+    if hasCompleteClip(master) || OpeningClips.isSelected(master) && OpeningClips.localCopy(master) != nil { return master }
+    if hasCompleteClip(compact) { return compact }
+    if limited { return compact }
+    if let warmed = prepared?.url, warmed == master || warmed == compact { return warmed }
+    // Current HD encodes peak at 3.5 Mbit/s. Leave headroom for concurrent cover/audio requests.
+    let latest = clips.compactMap(\.recentThroughput).max { $0.time < $1.time }
+    return (latest?.bytesPerSecond ?? 0) >= 640 * 1024 ? master : compact
+  }
+
   func hasCompleteClip(_ url: URL) -> Bool {
     if source == url, (player.currentItem?.asset as? AVURLAsset)?.url.isFileURL == true { return true }
     return clips.contains { $0.url == url && $0.hasAllBytes }
@@ -177,6 +189,13 @@ enum TrialMediaAudio {
     guard let url else {
       release(keepCurrent: retainRecent)
       return
+    }
+    // The catalogue can resolve the exact film which has already started from the app bundle.
+    // Adopt its published URL while preserving the decoder, clock and audio session.
+    if let local = source, local.isFileURL, local.lastPathComponent == url.lastPathComponent,
+      OpeningClips.localCopy(url) == local,
+      let item = player.currentItem, item.status != .failed {
+      source = url
     }
     let sourceChanged = source != url
     if sourceChanged {

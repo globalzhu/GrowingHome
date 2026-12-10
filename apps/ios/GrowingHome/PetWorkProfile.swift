@@ -194,7 +194,7 @@ struct PetWorkProfile: View {
             lastViewedID = work.id
             select(work, items)
           } label: {
-            tile(work)
+            PetWorkTile(work: work, justViewed: work.id == (lastViewedID ?? entry.id))
           }.buttonStyle(.plain).accessibilityLabel(kind(work) + "，" + (work.title ?? pet.displayName))
             .accessibilityIdentifier("profile.work." + work.id)
         }
@@ -211,26 +211,6 @@ struct PetWorkProfile: View {
           .frame(maxWidth: .infinity, minHeight: 44)
       }
     }.padding(.bottom, 16)
-  }
-
-  private func tile(_ work: PetChannel) -> some View {
-    Rectangle().fill(PetPalette.mediaBackdrop).aspectRatio(0.74, contentMode: .fit)
-      .overlay { ProfilePhoto(page: work.pages?.first, species: work.species) }
-      .overlay { LinearGradient(colors: [.clear, .clear, .black.opacity(0.86)],
-                                startPoint: .top, endPoint: .bottom) }
-      .overlay(alignment: .topLeading) {
-        Text(kind(work)).font(.caption2.bold()).padding(.horizontal, 6).padding(.vertical, 3)
-          .background(.black.opacity(0.66), in: Capsule()).padding(6)
-      }
-      .overlay(alignment: .bottomLeading) {
-        VStack(alignment: .leading, spacing: 3) {
-          Text(work.title ?? work.displayName).font(.caption.bold()).lineLimit(2)
-          HStack(spacing: 4) {
-            Label(work.hearts.formatted(), systemImage: "heart")
-            if work.id == (lastViewedID ?? entry.id) { Text("刚刚看过") }
-          }.font(.caption2)
-        }.padding(6)
-      }.foregroundStyle(.white).clipped().contentShape(Rectangle())
   }
 
   private func searchPage() async {
@@ -287,12 +267,17 @@ struct PetPortrait: View {
 }
 
 private struct ProfilePhoto: View {
+  private static let bundledPhotos = [
+    "dawn": Bundle.main.url(forResource: "BloomPoster", withExtension: "jpg"),
+    "dusk": Bundle.main.url(forResource: "BloomDusk", withExtension: "jpg")
+  ].compactMapValues { $0 }
+  private var photoURL: URL? { page.flatMap { $0.url ?? Self.bundledPhotos[$0.image] } }
   let page: TrialPage?
   let species: String
   var decorative = false
   @State private var loaded: (url: URL, image: UIImage)?
   private var image: UIImage? {
-    guard let url = page?.url else { return nil }
+    guard let url = photoURL else { return nil }
     return loaded?.url == url ? loaded?.image : ProfileThumbnails.shared.cached(url)
   }
   var body: some View {
@@ -300,8 +285,6 @@ private struct ProfilePhoto: View {
       Group {
         if let image {
           Image(uiImage: image).resizable().scaledToFill()
-        } else if page?.image == "dawn" || page?.image == "dusk" {
-          Image(page?.image == "dusk" ? "BloomDusk.jpg" : "BloomPoster.jpg").resizable().scaledToFill()
         } else {
           ZStack {
             LinearGradient(colors: [PetPalette.ember, PetPalette.mediaBackdrop],
@@ -314,8 +297,8 @@ private struct ProfilePhoto: View {
         }
       }.frame(width: box.size.width, height: box.size.height).clipped()
     }.accessibilityHidden(true)
-    .task(id: page?.url) {
-      guard let page, let url = page.url else { loaded = nil; return }
+    .task(id: photoURL) {
+      guard let page, let url = photoURL else { loaded = nil; return }
       let result = await ProfileThumbnails.shared.image(page, url: url)
       if !Task.isCancelled { loaded = result.map { (url, $0) } }
     }
@@ -336,8 +319,10 @@ private struct ProfilePhoto: View {
     if let cached = cache.object(forKey: url as NSURL) { return cached }
     if let task = pending[url] { return await task.value }
     let task = Task.detached(priority: .utility) { () -> UIImage? in
-      guard let data = try? await PetService.shared.poster(page) else { return nil }
-      return TrialPoster.decode(data, maxPixelSize: 580)
+      let data: Data?
+      if url.isFileURL { data = try? Data(contentsOf: url) }
+      else { data = try? await PetService.shared.poster(page) }
+      return data.flatMap { TrialPoster.decode($0, maxPixelSize: 580) }
     }
     pending[url] = task
     let image = await task.value
@@ -347,4 +332,29 @@ private struct ProfilePhoto: View {
     }
     return image
   }
+}
+
+struct PetWorkTile: View {
+  let work: PetChannel
+  var justViewed = false
+  var body: some View {
+    Rectangle().fill(PetPalette.mediaBackdrop).aspectRatio(0.74, contentMode: .fit)
+      .overlay { ProfilePhoto(page: work.pages?.first, species: work.species) }
+      .overlay { LinearGradient(colors: [.clear, .clear, .black.opacity(0.86)],
+                                startPoint: .top, endPoint: .bottom) }
+      .overlay(alignment: .topLeading) {
+        Text(work.format == "album" ? "图文" : work.format == "live" ? "直播" : "视频").font(.caption2.bold()).padding(.horizontal, 6).padding(.vertical, 3)
+          .background(.black.opacity(0.66), in: Capsule()).padding(6)
+      }
+      .overlay(alignment: .bottomLeading) {
+        VStack(alignment: .leading, spacing: 3) {
+          Text(work.title ?? work.displayName).font(.caption.bold()).lineLimit(2)
+          HStack(spacing: 4) {
+            Label(work.hearts.formatted(), systemImage: "heart")
+            if justViewed { Text("刚刚看过") }
+          }.font(.caption2)
+        }.padding(6)
+      }.foregroundStyle(.white).clipped().contentShape(Rectangle())
+  }
+
 }

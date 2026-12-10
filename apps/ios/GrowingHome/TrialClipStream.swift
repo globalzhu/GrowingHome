@@ -15,6 +15,7 @@ enum OpeningClips {
   static func select(_ url: URL?) {
     wanted.withLock { $0 = url.flatMap { eligible($0) ? $0 : nil } }
   }
+  static func isSelected(_ url: URL) -> Bool { wanted.withLock { $0 == url } }
   static func localCopy(_ url: URL) -> URL? {
     guard eligible(url) else { return nil }
     if let bundled = Bundle.main.url(forResource: url.deletingPathExtension().lastPathComponent, withExtension: "mp4") {
@@ -50,7 +51,17 @@ final class TrialClipStream: NSObject, AVAssetResourceLoaderDelegate, URLSession
   private let queue = DispatchQueue(label: "org.growinghome.short-clip", qos: .userInitiated)
   private var session: URLSession?
   private var transfer: URLSessionDataTask?
-  private let download = OSAllocatedUnfairLock(initialState: (start: 0.0, bytes: 0, total: 0))
+  private let download = OSAllocatedUnfairLock(initialState: (start: 0.0, last: 0.0, bytes: 0, total: 0))
+
+  // Include connection setup in the observed goodput and expire estimates from idle sessions.
+  var recentThroughput: (time: TimeInterval, bytesPerSecond: Double)? {
+    download.withLock { sample in
+      let elapsed = sample.last - sample.start
+      guard sample.start > 0, elapsed >= 0.20, sample.bytes >= 64 * 1024,
+        ProcessInfo.processInfo.systemUptime - sample.last < 30 else { return nil }
+      return (sample.last, Double(sample.bytes) / elapsed)
+    }
+  }
 
   var estimatedSecondsRemaining: Double? {
     download.withLock { sample in
@@ -181,7 +192,11 @@ final class TrialClipStream: NSObject, AVAssetResourceLoaderDelegate, URLSession
       return
     }
     bytes.append(data)
-    download.withLock { $0.bytes = bytes.count; $0.total = length ?? 0 }
+    download.withLock {
+      $0.bytes = bytes.count
+      $0.total = length ?? 0
+      $0.last = ProcessInfo.processInfo.systemUptime
+    }
     serve()
   }
 

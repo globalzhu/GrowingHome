@@ -20,6 +20,7 @@ parser.add_argument("--album-sound", action="store_true", help="exercise album a
 parser.add_argument("--continuity", action="store_true", help="measure decoded frame delivery in a fresh process")
 parser.add_argument("--sound-catalog", type=Path, help="JSON list of audited local assets (asset, title, audible)")
 parser.add_argument("--first-film", type=Path, help="replay an existing MP4 as the first fixture video")
+parser.add_argument("--first-compact", type=Path, help="paired lower-bitrate rendition of the first fixture video")
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[2]
 media = root / "apps/ios/GrowingHome"
@@ -124,6 +125,8 @@ with tempfile.TemporaryDirectory() as directory:
         movies.append(asset(sample.read_bytes(), ".mp4"))
     images = [asset((media / name).read_bytes(), ".jpg") for name in ("OpeningAquarium.jpg","BloomDusk.jpg","BloomPoster.jpg")]
     cards = [card("clip-a",movies[0]),card("album-b",pages=images[:2]),card("clip-c",movies[1]),card("album-d",pages=images[2:])]
+    if args.first_compact:
+        cards[0]["compactClip"] = asset(args.first_compact.read_bytes(), ".mp4")
     if args.quality:
         compact = tmp / "compact.mp4"
         subprocess.run([os.environ.get("FFMPEG", "ffmpeg"), "-v", "error", "-i", str(tmp / "0.mp4"),
@@ -177,7 +180,15 @@ with tempfile.TemporaryDirectory() as directory:
                 assert len(films) == 4 and all(not film.get("error") for film in films)
                 assert all(film["observedPlaybackSeconds"] >= 6 for film in films)
                 assert all(film["fullyReceivedAtSelection"] and film["pausesOver250ms"] == 0 for film in films[-2:])
-                assert all(counts.get(name) == 1 for name in movies), counts
+                expected = list(movies)
+                if args.first_compact:
+                    expected[0] = cards[0]["compactClip"]
+                    assert films[0]["selectionToMovingFrameObserved"] < 5, films[0]
+                    assert not counts.get(movies[0]), counts
+                    for film in (films[0], films[2]):
+                        assert film["selectedRendition"] == expected[0], film
+                        assert film["pausesOver250ms"] == 0, film
+                assert all(counts.get(name) == 1 for name in expected), counts
             finally:
                 subprocess.run([*simctl, "terminate", args.simulator, bundle], check=False)
             sys.exit(0)
