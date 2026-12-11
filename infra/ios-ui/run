@@ -45,6 +45,9 @@ fi
 if [[ "${3:-}" != testPublishedAlbumsReadOnly ]]; then
   skip+=(-skip-testing:Acceptance/Acceptance/testPublishedAlbumsReadOnly)
 fi
+if [[ -z "${GH_UI_FIXTURE_FILE:-}" && "${3:-}" != testColdLaunchFriendsInCocoa ]]; then
+  skip+=(-skip-testing:Acceptance/Acceptance/testColdLaunchFriendsInCocoa)
+fi
 if [[ -z "${GH_UI_FIXTURE_FILE:-}" ]]; then
   skip+=(
     -skip-testing:Acceptance/Acceptance/testPetWorkProfile

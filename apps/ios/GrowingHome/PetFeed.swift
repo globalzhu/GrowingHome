@@ -120,10 +120,20 @@ struct PetFeed: View {
     GeometryReader { safe in
       GeometryReader { _ in
         let bottom = safe.safeAreaInsets.bottom + 48
-        Group {
+        ZStack {
+          // Keep the bounded collection view across tab switches. Playback still stops
+          // off Home. Backgrounding or a memory warning releases the hidden pager.
+          if tab == .home || (scene == .active && !pressured && signedIn) {
+            pager(footerHeight: bottom)
+              .foregroundStyle(timeline == nil || !channels.isEmpty ? Color.white : PetPalette.text)
+              .tint(timeline == nil || !channels.isEmpty ? Color.white : PetPalette.accent)
+              .opacity(tab == .home ? 1 : 0)
+              .allowsHitTesting(tab == .home)
+              .accessibilityHidden(tab != .home)
+          }
           if tab == .home {
             ZStack(alignment: .top) {
-              pager(footerHeight: bottom)
+              Color.clear.allowsHitTesting(false)
               if !quiet {
                 header.padding(.top, max(30, safe.safeAreaInsets.top - 2))
                   .background(alignment: .top) {
@@ -143,24 +153,23 @@ struct PetFeed: View {
             }
             .overlay(alignment: .bottom) {
               if quiet || lockedSpeed { playbackHUD.padding(.bottom, safe.safeAreaInsets.bottom + (quiet ? 8 : 52)) }
-              if !quiet {
-                footer.frame(height: 48).padding(.bottom, safe.safeAreaInsets.bottom)
-                  .background {
-                    if overMedia {
-                      LinearGradient(colors: [.clear, .black.opacity(0.65), .black.opacity(0.72)],
-                                     startPoint: .top, endPoint: .bottom).padding(.top, -18)
-                    } else { footerSurface }
-                  }
-              }
             }
             .foregroundStyle(overMedia ? Color.white : PetPalette.text)
             .tint(overMedia ? Color.white : PetPalette.accent)
           } else {
-            VStack(spacing: 0) {
-              secondary.padding(.top, safe.safeAreaInsets.top)
-              footer.frame(height: 48).padding(.bottom, safe.safeAreaInsets.bottom)
-                .background { footerSurface }
-            }
+            secondary.padding(.top, safe.safeAreaInsets.top).padding(.bottom, bottom)
+              .background(PetPalette.socialPaper)
+          }
+        }
+        .overlay(alignment: .bottom) {
+          if tab != .home || !quiet {
+            footer.frame(height: 48).padding(.bottom, safe.safeAreaInsets.bottom)
+              .background {
+                if overMedia {
+                  LinearGradient(colors: [.clear, .black.opacity(0.65), .black.opacity(0.72)],
+                                 startPoint: .top, endPoint: .bottom).padding(.top, -18)
+                } else { footerSurface }
+              }
           }
         }
         .overlay(alignment: .bottom) {
@@ -454,7 +463,7 @@ struct PetFeed: View {
       if cards.isEmpty {
         emptyCard(size: geo.size)
       } else {
-        PetPager(ids: cardList.ids, selected: selected, revision: restoreScroll,
+        PetPager(ids: cardList.ids, selected: selected, revision: restoreScroll, visible: tab == .home,
                  refresh: { await load() }, select: { selected = $0 }) { index in
           card(cards[index], size: geo.size, footerHeight: footerHeight)
         }
@@ -703,6 +712,9 @@ struct PetFeed: View {
       account()
       return
     }
+    #if DEBUG
+    if tab == .home && item == .friends { FriendsSwitchProbe.shared.begin() }
+    #endif
     if item != tab {
       if profileOrigin != nil { closeAuthor(); profileOrigin = nil }
       if searchPreview != nil { selected = searchOrigin?.id }

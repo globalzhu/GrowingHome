@@ -9,6 +9,7 @@ struct PetPager<Content: View>: UIViewControllerRepresentable {
   let ids: [String]
   let selected: String?
   let revision: Int
+  let visible: Bool
   let refresh: () async -> Void
   let select: (String) -> Void
   @ViewBuilder let page: (Int) -> Content
@@ -64,7 +65,8 @@ struct PetPager<Content: View>: UIViewControllerRepresentable {
     return owner
   }
   func updateUIViewController(_ owner: UICollectionViewController, context: Context) {
-    context.coordinator.update(self)
+    if visible { context.coordinator.update(self) }
+    else { context.coordinator.stop() }
   }
   static func dismantleUIViewController(_ owner: UICollectionViewController, coordinator: Coordinator) {
     coordinator.stop()

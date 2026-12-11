@@ -262,4 +262,42 @@
       case itemUnavailable, itemReplaced, imageUnavailable, timedOut, appInterrupted
     }
   }
+
+  // Opt-in diagnostic for a single cold visit. Captures only timing, never account data.
+  @MainActor final class FriendsSwitchProbe: NSObject {
+    static let shared = FriendsSwitchProbe()
+    private var link: CADisplayLink?
+    private var start = 0.0
+    private var previous = 0.0
+    private var first = 0.0
+    private var longest = 0.0
+    private var resultID: UUID?
+
+    func begin() {
+      let args = ProcessInfo.processInfo.arguments
+      guard resultID == nil, let i = args.firstIndex(of: "-TrialFriendsTiming"),
+            args.indices.contains(i + 1), let id = UUID(uuidString: args[i + 1]) else { return }
+      resultID = id
+      start = CACurrentMediaTime()
+      previous = start
+      let link = CADisplayLink(target: self, selector: #selector(tick))
+      self.link = link
+      link.add(to: .main, forMode: .common)
+    }
+
+    @objc private func tick() {
+      let now = CACurrentMediaTime()
+      if first == 0 { first = now - start }
+      longest = max(longest, now - previous)
+      previous = now
+      guard now - start >= 1, let id = resultID else { return }
+      link?.invalidate()
+      link = nil
+      let sample = ["firstCallbackMS": first * 1000, "longestGapMS": longest * 1000]
+      Task.detached(priority: .utility) {
+        let dir = FileManager.default.temporaryDirectory
+        try? JSONEncoder().encode(sample).write(to: dir.appendingPathComponent(id.uuidString + ".json"), options: .atomic)
+      }
+    }
+  }
 #endif

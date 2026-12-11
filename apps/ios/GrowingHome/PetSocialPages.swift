@@ -29,6 +29,20 @@ private struct MemberCollections {
   }
 }
 
+// SwiftUI may evaluate a tab body several times in the first display transaction.
+@MainActor private final class MemberCollectionCache {
+  private var revision: Int?
+  private var value = MemberCollections()
+
+  func collections(_ timeline: PetTimeline, revision: Int) -> MemberCollections {
+    if self.revision != revision {
+      value = MemberCollections(timeline)
+      self.revision = revision
+    }
+    return value
+  }
+}
+
 struct PetSocialPages: View {
   let tab: PetFeed.Tab
   let timeline: PetTimeline
@@ -47,7 +61,8 @@ struct PetSocialPages: View {
   let refresh: () async -> Void
   let retry: () -> Void
   let failed: Bool
-  @State private var library = MemberCollections()
+  @State private var collectionCache = MemberCollectionCache()
+  private var library: MemberCollections { collectionCache.collections(timeline, revision: revision) }
   @State private var friendsSection = "动态"
   @State private var inbox = "全部"
   @State private var query = ""
@@ -59,7 +74,7 @@ struct PetSocialPages: View {
   var body: some View {
     VStack(spacing: 0) {
       HStack {
-        Text(tab.rawValue).font(.system(.largeTitle, design: .rounded, weight: .bold)).accessibilityAddTraits(.isHeader)
+        Text(tab.rawValue).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
         Spacer()
         if tab == .profile {
           tool("设置", "gearshape") { settings = true }
@@ -89,7 +104,6 @@ struct PetSocialPages: View {
         }.padding(.horizontal, 16).padding(.bottom, 18)
       }.id(tab).scrollDismissesKeyboard(.interactively).refreshable { await refresh() }
     }.background(PetPalette.socialPaper.ignoresSafeArea()).foregroundStyle(PetPalette.text)
-      .onChange(of: revision, initial: true) { library = MemberCollections(timeline) }
       .sheet(isPresented: $composing, onDismiss: { Task { await refresh() } }) {
         PetContactPicker(owners: library.contacts, recent: timeline.threads ?? [], token: token,
                          loading: timeline.nextCursor != nil, failed: failed, retry: retry)
@@ -125,7 +139,7 @@ struct PetSocialPages: View {
         Button { open(pet, library.updates) } label: {
           HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 7) {
-              Text(pet.displayName).font(.system(.title, design: .rounded, weight: .bold))
+              Text(pet.displayName).font(.title.bold())
               Text(pet.species).font(.subheadline.weight(.medium)).foregroundStyle(PetPalette.leafInk)
             }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
             if !typeSize.isAccessibilitySize {

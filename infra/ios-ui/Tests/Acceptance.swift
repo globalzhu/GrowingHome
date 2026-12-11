@@ -919,6 +919,34 @@ import Vision
         #endif
     }
 
+    func testColdLaunchFriendsInCocoa() throws {
+        #if targetEnvironment(simulator)
+        try fixtureHome()
+        try fixtureLogin("NEUTRAL")
+        let visits = 3
+        #else
+        try XCTSkipUnless(memberEntry.waitForExistence(timeout: 12), "Requires a signed-in session")
+        let visits = 5
+        #endif
+        let originalArguments = app.launchArguments
+        for _ in 0..<visits {
+            app.terminate()
+            let visit = UUID().uuidString
+            app.launchArguments = originalArguments + ["-pet.appearance", "cocoa", "-TrialFriendsTiming", visit]
+            print("COLD_VISIT", visit)
+            app.launch()
+            XCTAssertTrue(memberEntry.waitForExistence(timeout: 12))
+            app.buttons["nav.friends"].tap()
+            XCTAssertTrue(app.buttons["搜索爱宠"].waitForExistence(timeout: 4))
+            XCTAssertFalse(memberEntry.exists && memberEntry.isHittable)
+            // Keep the return trip outside the one-second display-link sample.
+            Thread.sleep(forTimeInterval: 1.1)
+            app.buttons["nav.home"].tap()
+            XCTAssertTrue(memberEntry.waitForExistence(timeout: 4))
+            XCTAssertTrue(memberEntry.isHittable)
+        }
+    }
+
     func testMemberTabsAndContactPicker() throws {
         try fixtureHome()
         try fixtureLogin("NEUTRAL")
