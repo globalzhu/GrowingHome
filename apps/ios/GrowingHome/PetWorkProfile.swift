@@ -266,7 +266,7 @@ struct PetPortrait: View {
   }
 }
 
-private struct ProfilePhoto: View {
+struct ProfilePhoto: View {
   private static let bundledPhotos = [
     "dawn": Bundle.main.url(forResource: "BloomPoster", withExtension: "jpg"),
     "dusk": Bundle.main.url(forResource: "BloomDusk", withExtension: "jpg")
@@ -337,9 +337,8 @@ private struct ProfilePhoto: View {
 struct PetWorkTile: View {
   let work: PetChannel
   var justViewed = false
-  var wide = false
   var body: some View {
-    Rectangle().fill(PetPalette.mediaBackdrop).aspectRatio(wide ? 1.65 : 0.74, contentMode: .fit)
+    Rectangle().fill(PetPalette.mediaBackdrop).aspectRatio(0.74, contentMode: .fit)
       .overlay { ProfilePhoto(page: work.pages?.first, species: work.species) }
       .overlay { LinearGradient(colors: [.clear, .clear, .black.opacity(0.86)],
                                 startPoint: .top, endPoint: .bottom) }
@@ -349,12 +348,12 @@ struct PetWorkTile: View {
       }
       .overlay(alignment: .bottomLeading) {
         VStack(alignment: .leading, spacing: 3) {
-          Text(work.title ?? work.displayName).font(wide ? .headline : .caption.bold()).lineLimit(2)
+          Text(work.title ?? work.displayName).font(.caption.bold()).lineLimit(2)
           HStack(spacing: 4) {
             Label(work.hearts.formatted(), systemImage: "heart")
             if justViewed { Text("刚刚看过") }
           }.font(.caption2)
-        }.padding(wide ? 12 : 6)
+        }.padding(6)
       }.foregroundStyle(.white).clipped().contentShape(Rectangle())
   }
 

@@ -73,7 +73,7 @@ struct PetSocialPages: View {
             typing = searching
           }
         }
-      }.padding(.horizontal, 20).padding(.top, 6).padding(.bottom, 12)
+      }.padding(.horizontal, 20).padding(.top, 6).padding(.bottom, 14)
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 16) {
           switch tab {
@@ -88,7 +88,7 @@ struct PetSocialPages: View {
           }
         }.padding(.horizontal, 16).padding(.bottom, 18)
       }.id(tab).scrollDismissesKeyboard(.interactively).refreshable { await refresh() }
-    }.foregroundStyle(PetPalette.text)
+    }.background(PetPalette.socialPaper.ignoresSafeArea()).foregroundStyle(PetPalette.text)
       .onChange(of: revision, initial: true) { library = MemberCollections(timeline) }
       .sheet(isPresented: $composing, onDismiss: { Task { await refresh() } }) {
         PetContactPicker(owners: library.contacts, recent: timeline.threads ?? [], token: token,
@@ -123,15 +123,19 @@ struct PetSocialPages: View {
     if !library.following.isEmpty {
       if library.following.count == 1, let pet = library.following.first {
         Button { open(pet, library.updates) } label: {
-          HStack(spacing: 14) {
-            portrait(pet, size: 56)
-            VStack(alignment: .leading, spacing: 4) {
-              Text(pet.displayName).font(.title3.bold())
-              Text(pet.species).font(.subheadline).foregroundStyle(PetPalette.leafInk)
+          HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 7) {
+              Text(pet.displayName).font(.system(.title, design: .rounded, weight: .bold))
+              Text(pet.species).font(.subheadline.weight(.medium)).foregroundStyle(PetPalette.leafInk)
+            }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
+            if !typeSize.isAccessibilitySize {
+              Color.clear.frame(maxWidth: .infinity).overlay {
+                ProfilePhoto(page: PetPortrait.page(pet, primary: pet) ?? pet.pages?.first, species: pet.species)
+              }.accessibilityHidden(true)
             }
-            Spacer()
-            Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(PetPalette.leafInk)
-          }.padding(14).background(PetPalette.leafWash, in: .rect(cornerRadius: 18))
+          }.frame(minHeight: 112).fixedSize(horizontal: false, vertical: true)
+            .background(PetPalette.leafWash)
+            .clipShape(.rect(cornerRadius: 18))
         }.buttonStyle(.plain)
       } else {
         ScrollView(.horizontal) {
@@ -203,11 +207,11 @@ struct PetSocialPages: View {
           Text(category).font(.subheadline.weight(active ? .bold : .medium))
             .foregroundStyle(active ? PetPalette.surface : PetPalette.secondary)
             .frame(maxWidth: .infinity, minHeight: 44)
-            .background(active ? PetPalette.leafInk : PetPalette.surface, in: Capsule())
+            .background(active ? PetPalette.leafInk : Color.clear, in: .rect(cornerRadius: 12))
         }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
           .accessibilityIdentifier("inbox.filter." + category)
       }
-    }
+    }.padding(4).background(PetPalette.inboxRail, in: .rect(cornerRadius: 16))
     let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
     let threads = (timeline.threads ?? []).filter {
       inbox != "通知" && (inbox != "未读" || !$0.seen) &&
@@ -233,58 +237,82 @@ struct PetSocialPages: View {
     }
     if !notices.isEmpty {
       Text("互动通知").font(.title3.bold())
-      ForEach(notices) { note in
-        Button { if !note.seen { read(note) } } label: {
-          row(symbol: "bell.fill", title: note.body,
-              detail: Date(timeIntervalSince1970: note.time / 1000).formatted(date: .abbreviated, time: .shortened),
-              unread: !note.seen)
-        }.buttonStyle(.plain).disabled(busy || note.seen)
-      }
+      LazyVStack(alignment: .leading, spacing: 0) {
+        ForEach(notices) { note in
+          if note.id != notices.first?.id {
+            Divider().padding(.leading, 58).accessibilityHidden(true)
+          }
+          if note.seen {
+            notification(note)
+          } else {
+            Button { read(note) } label: { notification(note) }
+              .buttonStyle(.plain).disabled(busy)
+              .accessibilityIdentifier("notice.unread." + note.id)
+          }
+        }
+      }.background(PetPalette.surface, in: .rect(cornerRadius: 18))
     }
     if threads.isEmpty && notices.isEmpty {
       empty(term.isEmpty ? (inbox == "全部" ? "还没有消息" : "暂无" + inbox + "消息") : "没有匹配的消息", "bubble.left.and.bubble.right")
     }
   }
 
+  private func notification(_ note: TrialMessage) -> some View {
+    HStack(alignment: .top, spacing: 12) {
+      Image(systemName: note.seen ? "bell" : "bell.badge.fill")
+        .font(.callout.weight(.medium)).foregroundStyle(note.seen ? PetPalette.secondary : PetPalette.accent)
+        .frame(width: 32, height: 32)
+        .background(note.seen ? PetPalette.socialPaper : PetPalette.parchment, in: Circle())
+        .accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: 6) {
+        Text(note.body).font(.body.weight(note.seen ? .regular : .semibold))
+          .foregroundStyle(PetPalette.text).fixedSize(horizontal: false, vertical: true)
+        Text(Date(timeIntervalSince1970: note.time / 1000).formatted(date: .abbreviated, time: .shortened))
+          .font(.footnote).foregroundStyle(PetPalette.secondary)
+          .accessibilityIdentifier("notice.time." + note.id)
+      }
+      Spacer(minLength: 0)
+      if !note.seen {
+        Circle().fill(PetPalette.accent).frame(width: 7, height: 7).padding(.top, 8)
+          .accessibilityLabel("未读")
+      }
+    }.padding(.horizontal, 14).padding(.vertical, 14).frame(maxWidth: .infinity, alignment: .leading)
+      .contentShape(Rectangle())
+  }
+
   @ViewBuilder private var profile: some View {
     VStack(spacing: 0) {
-      HStack(spacing: 14) {
-        Text(String(timeline.me?.nickname.prefix(1) ?? "我"))
-          .font(.system(.largeTitle, design: .rounded, weight: .semibold))
-          .foregroundStyle(PetPalette.leafInk).frame(width: 60, height: 60)
-          .background(PetPalette.leafWash, in: Circle())
-          .overlay { Circle().strokeBorder(PetPalette.surface, lineWidth: 3) }
-        VStack(alignment: .leading, spacing: 5) {
-          Text(timeline.me?.nickname ?? "陪伴者").font(.title2.bold()).fixedSize(horizontal: false, vertical: true)
-          if let id = timeline.me?.id {
-            Text("公开 ID " + id).font(.caption).lineLimit(1).truncationMode(.middle)
-              .foregroundStyle(PetPalette.secondary).textSelection(.enabled)
+      HStack(alignment: .center, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
+          Text(String(timeline.me?.nickname.prefix(1) ?? "我"))
+            .font(.system(.title3, design: .rounded, weight: .bold))
+            .foregroundStyle(PetPalette.leafInk).frame(width: 42, height: 42)
+            .background(PetPalette.surface, in: Circle()).accessibilityHidden(true)
+          VStack(alignment: .leading, spacing: 4) {
+            Text(timeline.me?.nickname ?? "陪伴者").font(.title2.bold())
+              .fixedSize(horizontal: false, vertical: true)
+            if let id = timeline.me?.id {
+              Text("公开 ID " + id).font(.caption).lineLimit(1).truncationMode(.middle)
+                .foregroundStyle(PetPalette.secondary).textSelection(.enabled)
+            }
           }
-        }.padding(.trailing, 22)
-        Spacer(minLength: 0)
-      }.padding(18).frame(maxWidth: .infinity, minHeight: 116, alignment: .leading)
-        .background {
-          ZStack(alignment: .bottomTrailing) {
-            LinearGradient(colors: [PetPalette.surface, PetPalette.parchment], startPoint: .leading, endPoint: .trailing)
-            Canvas { context, size in
-              let x = size.width, y = size.height
-              context.fill(Path(ellipseIn: CGRect(x: x - 41, y: 13, width: 23, height: 23)),
-                           with: .color(PetPalette.sun.opacity(0.75)))
-              for offset in [0.0, 10.0, 20.0] {
-                var hill = Path()
-                hill.move(to: CGPoint(x: x - 96, y: y + offset))
-                hill.addQuadCurve(to: CGPoint(x: x, y: y - 36 + offset),
-                                  control: CGPoint(x: x - 55, y: y - 42 + offset))
-                context.stroke(hill, with: .color(PetPalette.leafInk.opacity(0.22)), lineWidth: 1)
-              }
-            }.accessibilityHidden(true)
-          }
-        }.clipped()
+        }.frame(maxWidth: .infinity, alignment: .leading)
+        if !typeSize.isAccessibilitySize, let illustration = PetBrandArtwork.welcomeImage {
+          Image(uiImage: illustration).resizable().scaledToFill().frame(width: 86, height: 86)
+            .clipShape(Circle()).padding(4)
+            .overlay { Circle().strokeBorder(PetPalette.accent.opacity(0.35), lineWidth: 1) }
+            .accessibilityHidden(true)
+        }
+      }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
+        .background(LinearGradient(colors: [PetPalette.parchment, PetPalette.profileGlow],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing))
       HStack {
         metric(library.owned.count, "认养", filter: "认养")
+        Divider().frame(height: 22)
         metric(library.saved.count, "收藏", filter: "收藏")
+        Divider().frame(height: 22)
         metric(library.liked.count, "喜欢", filter: "点赞")
-      }.padding(.vertical, 8)
+      }.padding(.vertical, 10)
     }.background(PetPalette.surface).clipShape(.rect(cornerRadius: 22))
     sections([("收藏", "收藏"), ("点赞", "喜欢"), ("认养", "认养")], selected: $filter)
     if filter == "认养" {
@@ -331,7 +359,23 @@ struct PetSocialPages: View {
     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: items.count == 1 || typeSize.isAccessibilitySize ? 1 : 2), spacing: 12) {
       ForEach(items) { card in
         Button { open(card, items) } label: {
-          PetWorkTile(work: card, wide: items.count == 1).clipShape(.rect(cornerRadius: 14))
+          VStack(alignment: .leading, spacing: 8) {
+            Rectangle().fill(PetPalette.leafWash)
+              .aspectRatio(items.count == 1 ? 1.8 : 0.91, contentMode: .fit)
+              .overlay { ProfilePhoto(page: card.pages?.first, species: card.species) }
+              .clipShape(.rect(cornerRadius: 12))
+            Text(card.title ?? card.displayName).font(.subheadline.weight(.semibold))
+              .foregroundStyle(PetPalette.text).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+            HStack(spacing: 5) {
+              let album = card.format == "album", live = card.format == "live"
+              Image(systemName: album ? "photo.on.rectangle" : live ? "dot.radiowaves.left.and.right" : "play.fill")
+              Text(album ? "图文" : live ? "直播" : "短视频")
+              if card.hearts > 0 {
+                Spacer()
+                Label(card.hearts.formatted(), systemImage: "heart")
+              }
+            }.font(.caption).foregroundStyle(PetPalette.secondary)
+          }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
         }
           .buttonStyle(.plain).accessibilityLabel(card.displayName + "，" + (card.title ?? card.species))
           .accessibilityIdentifier("member.work." + card.id)

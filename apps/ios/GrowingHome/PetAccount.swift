@@ -1,8 +1,11 @@
 import SwiftUI
 
-struct PetAccount: View {
-  private static let welcomeImage = Bundle.main.url(forResource: "WelcomeMark", withExtension: "png")
+enum PetBrandArtwork {
+  static let welcomeImage = Bundle.main.url(forResource: "WelcomeMark", withExtension: "png")
     .flatMap { UIImage(contentsOfFile: $0.path) }
+}
+
+struct PetAccount: View {
   let busy: Bool
   let error: String?
   let login: (Bool, String, String, String) -> Void
@@ -44,7 +47,7 @@ struct PetAccount: View {
         VStack(alignment: .leading, spacing: 12) {
           HStack {
             Group {
-              if let image = Self.welcomeImage {
+              if let image = PetBrandArtwork.welcomeImage {
                 Image(uiImage: image).renderingMode(.original).resizable()
               } else {
                 PetSymbol(name: "sun.max.fill")

@@ -937,6 +937,20 @@ import Vision
         XCTAssertTrue(owner.waitForExistence(timeout: 5))
         nav("消息")
         capture("inbox-notifications")
+        let unread = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "notice.unread.")).firstMatch
+        XCTAssertTrue(unread.waitForExistence(timeout: 6))
+        let timestampID = unread.identifier.replacingOccurrences(of: "notice.unread.", with: "notice.time.")
+        unread.tap()
+        for theme in ["apricot", "cocoa"] {
+            nav("我"); press("设置"); app.buttons["theme." + theme].tap(); press("完成")
+            nav("消息")
+            let stamp = app.staticTexts[timestampID]
+            XCTAssertTrue(stamp.waitForExistence(timeout: 6))
+            XCTAssertGreaterThan(try textContrast(XCTUnwrap(stamp.screenshot().image.cgImage)), 4.5,
+                                 "Read notification timestamp in " + theme)
+            capture("inbox-read-" + theme)
+        }
+        nav("我"); press("设置"); app.buttons["theme.apricot"].tap(); press("完成"); nav("消息")
         press("发私信")
         let id = try XCTUnwrap(ProcessInfo.processInfo.environment["GH_TRIAL_OWNER_ID"])
         app.buttons["contact." + id].tap()
