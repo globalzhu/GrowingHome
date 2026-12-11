@@ -5,6 +5,8 @@
 * 真机用 `infra/ios-ui/run "$DEVICE_UDID" "$TEAM"`，模拟器用 `infra/ios-ui/run sim "$SIM_UDID"`。可在最后指定一个测试方法。
 * `testFeedAndAccountSheet` 验证导航和账号入口。遇到已有会话时保留当前账号，测试不退出登录、不提交表单。
 * `testLaunchResponsiveness` 用 XCTest 重复测量到应用可响应的启动耗时。视频首帧需要另行观测播放器，两个数值分别报告。
+* `testColdLaunchFriendsInCocoa` 在隔离模拟器上检查三次冷启动、从朋友页返回首页及按住底栏后滑出取消。按用户授权在真机单独选取此用例时，它使用已有登录会话，自动做五轮冷启动。每轮的 `COLD_VISIT` 对应调试包沙盒内的 `tmp/<UUID>.json`。
+* 真机采集从按下和松开分别计时。调试参数 `-TrialFriendsPixels` 在屏幕下方显示合成器时标，绿色标记在两秒内匀速移动 256 点。用同一帧内轨道的实际宽度（260 点）换算标记位置，将首张同时显示关注栏目和爱宠资料的屏幕帧对齐到 JSON 中的触摸时间；保留前一帧和采集间隔以说明精度。普通启动不显示时标。
 * 每次测试自动创建私有的 `.tools/ios-ui/run.*/Acceptance.xcresult`，包含屏幕操作、截图及成功或失败的原始证据。不要提交账号、测试邀请口令、设备标识、个人截图或完整测试日志。
 * 开发构建可通过 `GH_UI_FIXTURE_FILE` 指向仅当前用户可读的 JSON，字段为 `fixture`（隔离 ECS 前缀的 UUID）和 `invite`（仅用于该测试库的邀请码）。脚本生成临时 xctestrun，把夹具传给测试进程，App 仅接收 UUID。夹具模式不得连接正式数据库。会写入账号或状态的测试必须校验隔离数据源。
 * Build 5 起 `testTabsAndFormats` 遍历四个底栏、横翻图文、纵滑直播及未开播返回。`testInvitedMemberJourney` 需要夹具库中的首条视频「栗子」的标题为 `验收夹具-<UUID 首 8 位>`（由 PC 编辑器写入）。App 会验证每条隔离响应头中的夹具 UUID。它先在屏幕上核对该水印，再输入随机专用邮箱、密码和邀请，验证点赞收藏关注、取消、消息、退出、重新登录及重启。正式运行自动排除此写入用例。

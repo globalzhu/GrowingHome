@@ -36,7 +36,13 @@ private struct MemberCollections {
 
   func collections(_ timeline: PetTimeline, revision: Int) -> MemberCollections {
     if self.revision != revision {
+      #if DEBUG
+      FriendsSwitchProbe.shared.mark("indexStart")
+      #endif
       value = MemberCollections(timeline)
+      #if DEBUG
+      FriendsSwitchProbe.shared.mark("indexEnd")
+      #endif
       self.revision = revision
     }
     return value
@@ -72,6 +78,9 @@ struct PetSocialPages: View {
   @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
+    #if DEBUG
+    let _ = FriendsSwitchProbe.shared.mark("socialBody")
+    #endif
     VStack(spacing: 0) {
       HStack {
         Text(tab.rawValue).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
@@ -90,16 +99,20 @@ struct PetSocialPages: View {
         }
       }.padding(.horizontal, 20).padding(.top, 6).padding(.bottom, 14)
       ScrollView {
-        LazyVStack(alignment: .leading, spacing: 16) {
-          switch tab {
-          case .friends: friends
-          case .messages: messages
-          case .profile: profile
-          case .home: EmptyView()
-          }
-          if timeline.nextCursor != nil && tab != .messages {
-            if failed { Button("重试加载目录", action: retry) }
-            else { ProgressView("正在加载完整目录") }
+        Group {
+          if tab == .friends {
+            // The header and followed-pet card have bounded size. Measure them once
+            // in the scroll view; the unbounded collections keep their own lazy layout.
+            VStack(alignment: .leading, spacing: 16) {
+              friends
+              catalogueProgress
+            }
+          } else {
+            LazyVStack(alignment: .leading, spacing: 16) {
+              if tab == .messages { messages }
+              else if tab == .profile { profile }
+              catalogueProgress
+            }
           }
         }.padding(.horizontal, 16).padding(.bottom, 18)
       }.id(tab).scrollDismissesKeyboard(.interactively).refreshable { await refresh() }
@@ -121,6 +134,13 @@ struct PetSocialPages: View {
             .toolbar { Button("完成") { settings = false } }
         }.presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
       }
+  }
+
+  @ViewBuilder private var catalogueProgress: some View {
+    if timeline.nextCursor != nil && tab != .messages {
+      if failed { Button("重试加载目录", action: retry) }
+      else { ProgressView("正在加载完整目录") }
+    }
   }
 
   @ViewBuilder private var friends: some View {
@@ -147,7 +167,7 @@ struct PetSocialPages: View {
                 ProfilePhoto(page: PetPortrait.page(pet, primary: pet) ?? pet.pages?.first, species: pet.species)
               }.accessibilityHidden(true)
             }
-          }.frame(minHeight: 112).fixedSize(horizontal: false, vertical: true)
+          }.frame(minHeight: 112)
             .background(PetPalette.leafWash)
             .clipShape(.rect(cornerRadius: 18))
         }.buttonStyle(.plain)
@@ -198,10 +218,12 @@ struct PetSocialPages: View {
       if withOwner.isEmpty {
         empty("关注的爱宠暂无公开认养人", "person.circle")
       } else {
-        ForEach(withOwner) { pet in
-          Button { adoption(pet) } label: {
-            row(symbol: "person.circle", title: pet.owner?.nickname ?? "", detail: pet.displayName + "的认养人")
-          }.buttonStyle(.plain)
+        LazyVStack(alignment: .leading, spacing: 16) {
+          ForEach(withOwner) { pet in
+            Button { adoption(pet) } label: {
+              row(symbol: "person.circle", title: pet.owner?.nickname ?? "", detail: pet.displayName + "的认养人")
+            }.buttonStyle(.plain)
+          }
         }
       }
     }

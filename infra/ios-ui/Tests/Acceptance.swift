@@ -932,7 +932,7 @@ import Vision
         for _ in 0..<visits {
             app.terminate()
             let visit = UUID().uuidString
-            app.launchArguments = originalArguments + ["-pet.appearance", "cocoa", "-TrialFriendsTiming", visit]
+            app.launchArguments = originalArguments + ["-pet.appearance", "cocoa", "-TrialFriendsTiming", visit, "-TrialFriendsPixels"]
             print("COLD_VISIT", visit)
             app.launch()
             XCTAssertTrue(memberEntry.waitForExistence(timeout: 12))
@@ -945,6 +945,13 @@ import Vision
             XCTAssertTrue(memberEntry.waitForExistence(timeout: 4))
             XCTAssertTrue(memberEntry.isHittable)
         }
+        #if targetEnvironment(simulator)
+        // Dragging out of the tab cancels the press, including the prepared destination.
+        let friends = app.buttons["nav.friends"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        friends.press(forDuration: 0.3, thenDragTo: point(0.5, 0.5))
+        XCTAssertTrue(memberEntry.isHittable)
+        XCTAssertFalse(app.staticTexts["关注的爱宠"].exists)
+        #endif
     }
 
     func testMemberTabsAndContactPicker() throws {

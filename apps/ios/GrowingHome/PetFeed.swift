@@ -7,6 +7,16 @@ import SwiftUI
   let album = TrialAlbumAudio()
 }
 
+// Begin laying out the destination while a signed-in user is pressing its tab.
+// Button still owns activation, cancellation, VoiceOver and keyboard behaviour.
+private struct FriendsTabPress: ButtonStyle {
+  let changed: (Bool) -> Void
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label.opacity(configuration.isPressed ? 0.75 : 1)
+      .onChange(of: configuration.isPressed) { _, pressed in changed(pressed) }
+  }
+}
+
 struct PetFeed: View {
   enum Tab: String, CaseIterable {
     case home = "首页"
@@ -69,6 +79,7 @@ struct PetFeed: View {
   @State private var busy = false
   @State private var marks: [MarkIntent] = []
   @State private var activeMark: MarkIntent?
+  @State private var preparingFriends = false
   @State private var tab = Tab.home
   @State private var selected: String?
   @State private var returnPet: String?
@@ -156,9 +167,14 @@ struct PetFeed: View {
             }
             .foregroundStyle(overMedia ? Color.white : PetPalette.text)
             .tint(overMedia ? Color.white : PetPalette.accent)
-          } else {
-            secondary.padding(.top, safe.safeAreaInsets.top).padding(.bottom, bottom)
+          }
+          if tab != .home || (preparingFriends && signedIn && scene == .active) {
+            secondary(tab == .home ? .friends : tab)
+              .padding(.top, safe.safeAreaInsets.top).padding(.bottom, bottom)
               .background(PetPalette.socialPaper)
+              .opacity(tab == .home ? 0 : 1)
+              .allowsHitTesting(tab != .home)
+              .accessibilityHidden(tab == .home)
           }
         }
         .overlay(alignment: .bottom) {
@@ -344,6 +360,13 @@ struct PetFeed: View {
 
   private var playbackChanges: some View {
     monitoredFeed
+      .task(id: tab == .home) {
+        guard tab != .home else { return }
+        do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+        guard !Task.isCancelled, tab != .home else { return }
+        playback.release()
+        playback.clearPreload(keepCompleted: !pressured && !lowPower, keepRecent: false)
+      }
       .onChange(of: muted) { updatePlayback() }
       .onChange(of: activeAlbum) { updatePlayback() }
       .onChange(of: limited) { updatePlayback() }
@@ -364,6 +387,9 @@ struct PetFeed: View {
   }
   var body: some View {
     playbackChanges
+      #if DEBUG
+      .onAppear { FriendsSwitchProbe.shared.prepareScreenMeasurement() }
+      #endif
       .onChange(of: needsFullCatalogue) {
         if needsFullCatalogue, timeline?.nextCursor != nil { Task { await load() } }
       }
@@ -440,6 +466,10 @@ struct PetFeed: View {
         playback.release()
         playback.clearPreload()
       }
+      return
+    }
+    if tab != .home {
+      playback.suspend()
       return
     }
     let keepBytes = !pressured && !lowPower
@@ -722,6 +752,7 @@ struct PetFeed: View {
       searchPreview = nil
     }
     tab = item
+    preparingFriends = false
     if item == .messages { Task { await load(metadataOnly: true) } }
     notice = nil
   }
@@ -733,6 +764,10 @@ struct PetFeed: View {
       ForEach(Tab.allCases, id: \.rawValue) { item in
         if item == .home {
           tabButton(item).contextMenu { PetAppearanceOptions(compact: true) }
+        } else if item == .friends {
+          tabButton(item).buttonStyle(FriendsTabPress { pressed in
+            preparingFriends = pressed && tab == .home && signedIn
+          })
         } else { tabButton(item) }
       }
     }.buttonStyle(.plain)
@@ -969,10 +1004,10 @@ struct PetFeed: View {
       width: size.width, height: size.height
     ).clipped().accessibilityHidden(true)
   }
-  private var secondary: some View {
+  private func secondary(_ destination: Tab) -> some View {
     Group {
       if let timeline, let token, signedIn {
-        PetSocialPages(tab: tab, timeline: timeline, revision: catalogueRevision, busy: busy, token: token,
+        PetSocialPages(tab: destination, timeline: timeline, revision: catalogueRevision, busy: busy, token: token,
                        composing: $composingMessage, filter: $filter, search: { showDirectory(.search) }, discover: { showDirectory(.library) },
                        open: { work, items in
                          searchOrigin = SearchOrigin(tab: tab, mine: mine, id: selected)

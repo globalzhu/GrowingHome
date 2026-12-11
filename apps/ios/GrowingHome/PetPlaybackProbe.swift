@@ -273,6 +273,52 @@
     private var longest = 0.0
     private var resultID: UUID?
 
+    private var marks: [String: Double] = [:]
+    private var clockEpoch = 0.0
+    private var updates: UIUpdateLink?
+    private var touch: FriendsTouchClock?
+
+    // A compositor-driven ruler lets USB screen frames and UIKit touch timestamps
+    // share the device's timebase without updating the app on every frame.
+    func prepareScreenMeasurement() {
+      guard ProcessInfo.processInfo.arguments.contains("-TrialFriendsPixels"), touch == nil,
+            let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first(where: { $0.keyWindow != nil }),
+            let window = scene.keyWindow else { return }
+      let observer = FriendsTouchClock()
+      observer.cancelsTouchesInView = false
+      observer.delaysTouchesBegan = false
+      observer.delaysTouchesEnded = false
+      window.addGestureRecognizer(observer)
+      touch = observer
+      let track = CALayer()
+      track.frame = CGRect(x: 12, y: window.bounds.height - window.safeAreaInsets.bottom - 58, width: 260, height: 5)
+      track.backgroundColor = UIColor.magenta.cgColor
+      let tick = CALayer()
+      tick.frame = CGRect(x: 0, y: 0, width: 4, height: 5)
+      tick.backgroundColor = UIColor.green.cgColor
+      track.addSublayer(tick)
+      window.layer.addSublayer(track)
+      let motion = CABasicAnimation(keyPath: "position.x")
+      motion.fromValue = 2
+      motion.toValue = 258
+      motion.duration = 2
+      motion.repeatCount = .infinity
+      motion.timingFunction = CAMediaTimingFunction(name: .linear)
+      clockEpoch = CACurrentMediaTime()
+      motion.beginTime = tick.convertTime(clockEpoch, from: nil)
+      tick.add(motion, forKey: "deviceClock")
+      let updates = UIUpdateLink(windowScene: scene)
+      updates.addAction(to: .beforeCATransactionCommit) { [weak self] _, _ in self?.mark("beforeCommit") }
+      updates.addAction(to: .afterCATransactionCommit) { [weak self] _, _ in self?.mark("afterCommit") }
+      self.updates = updates
+      updates.isEnabled = true
+    }
+
+    func mark(_ name: String) {
+      guard start > 0, link != nil, marks[name] == nil else { return }
+      marks[name] = (CACurrentMediaTime() - start) * 1000
+    }
+
     func begin() {
       let args = ProcessInfo.processInfo.arguments
       guard resultID == nil, let i = args.firstIndex(of: "-TrialFriendsTiming"),
@@ -293,11 +339,31 @@
       guard now - start >= 1, let id = resultID else { return }
       link?.invalidate()
       link = nil
-      let sample = ["firstCallbackMS": first * 1000, "longestGapMS": longest * 1000]
+      var sample = marks
+      sample["firstCallbackMS"] = first * 1000
+      sample["longestGapMS"] = longest * 1000
+      if clockEpoch > 0, let touch {
+        sample["actionPhaseMS"] = (start - clockEpoch) * 1000
+        sample["touchDownPhaseMS"] = (touch.down - clockEpoch) * 1000
+        sample["touchUpPhaseMS"] = (touch.up - clockEpoch) * 1000
+      }
+      updates?.isEnabled = false
       Task.detached(priority: .utility) {
         let dir = FileManager.default.temporaryDirectory
         try? JSONEncoder().encode(sample).write(to: dir.appendingPathComponent(id.uuidString + ".json"), options: .atomic)
       }
     }
+  }
+  @MainActor private final class FriendsTouchClock: UIGestureRecognizer {
+    var down = 0.0
+    var up = 0.0
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) { down = touches.first?.timestamp ?? 0 }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+      up = touches.first?.timestamp ?? 0
+      state = .failed
+    }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { state = .failed }
+    override func canPrevent(_ other: UIGestureRecognizer) -> Bool { false }
+    override func canBePrevented(by other: UIGestureRecognizer) -> Bool { false }
   }
 #endif
