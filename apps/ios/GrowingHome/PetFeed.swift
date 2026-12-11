@@ -268,7 +268,7 @@ struct PetFeed: View {
             Text("未绑定演示设备").font(.footnote).foregroundStyle(PetPalette.secondary)
           }
           if let feedback = errorText ?? notice { Text(feedback).font(.footnote) }
-          Button("返回") { live = nil }.buttonStyle(.bordered)
+          Button("返回") { live = nil }.buttonStyle(.bordered).accessibilityIdentifier("live.close")
         }.padding().presentationBackground(PetPalette.canvas).tint(PetPalette.accent)
       }
   }
@@ -303,6 +303,16 @@ struct PetFeed: View {
           await load()
           if !Task.isCancelled { await revokeRetiredSessions() }
         } else { cancelPage(); updatePlayback() }
+      }
+      .task(id: scene == .active && online && timeline?.publicationRevision != nil) {
+        guard scene == .active, online, timeline?.publicationRevision != nil else { return }
+        while !Task.isCancelled {
+          do { try await Task.sleep(for: .seconds(4)) } catch { return }
+          guard let current = timeline?.publicationRevision, !busy,
+                let revision = try? await api.publicationRevision(), revision != current,
+                !Task.isCancelled else { continue }
+          await load(publicationChanged: true)
+        }
       }
       .task {
         for await path in Connectivity.updates() {
@@ -1046,7 +1056,7 @@ struct PetFeed: View {
       }
     }
   }
-  private func load(queuedOnly: Bool = false, resetPosition: Bool = false, metadataOnly: Bool = false) async {
+  private func load(queuedOnly: Bool = false, resetPosition: Bool = false, metadataOnly: Bool = false, publicationChanged: Bool = false) async {
     let ready = !busy && (!queuedOnly || (restored && scene == .active && online))
     guard catalogueRefresh.begin(queuedOnly: queuedOnly, ready: ready) else { return }
     cancelPage()
@@ -1057,7 +1067,7 @@ struct PetFeed: View {
       let metadata = metadataOnly && requestedToken != nil && timeline?.signedIn == true
       let restoringDeepCatalogue = requestedToken != nil && timeline?.nextCursor == nil
         && (allCards.index(of: selected) ?? 0) >= PetService.guestPageSize
-      var unpaged = !metadata && (needsFullCatalogue || restoringDeepCatalogue || searchPreview != nil)
+      var unpaged = !metadata && (needsFullCatalogue || restoringDeepCatalogue || searchPreview != nil || (publicationChanged && (authorOpen || live != nil)))
       #if DEBUG
         unpaged = unpaged || PetPlaybackProbe.enabled
       #endif
@@ -1065,6 +1075,11 @@ struct PetFeed: View {
                                         loadedCount: timeline?.groups.count ?? 0, complete: unpaged)
       guard !Task.isCancelled, token == requestedToken else { return }
       apply(data, metadataOnly: metadata)
+      if publicationChanged && data.nextCursor == nil {
+        if let room = live, allCards.exactCard(room.id) == nil { live = nil }
+        if let origin = profileOrigin, allCards.exactCard(origin.entry.petIdentity) == nil { profileOrigin = nil }
+        if authorOpen, let entry = author.item, allCards.exactCard(entry.petIdentity) == nil { closeAuthor() }
+      }
       errorText = nil
     } catch {
       if token == requestedToken { handle(error) }

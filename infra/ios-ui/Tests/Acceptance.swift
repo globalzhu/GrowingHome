@@ -726,10 +726,16 @@ import Vision
             XCTAssertTrue(option.waitForExistence(timeout: 6))
             option.tap()
             press("完成")
+            if theme == "apricot" || theme == "cocoa" {
+                capture("member-profile-" + theme)
+                nav("消息"); capture("member-inbox-" + theme)
+                let unread = app.buttons["inbox.filter.未读"]
+                XCTAssertTrue(unread.isHittable)
+                nav("朋友"); capture("member-friends-" + theme)
+                let heading = app.staticTexts["关注的爱宠"]
+                XCTAssertGreaterThan(try textContrast(XCTUnwrap(heading.screenshot().image.cgImage)), 4.5)
+            }
             if theme == "apricot" {
-                capture("member-profile")
-                nav("消息"); capture("member-inbox")
-                nav("朋友"); capture("member-friends")
                 press("搜索爱宠")
                 XCTAssertTrue(app.textFields["pet.search.input"].waitForExistence(timeout: 6))
                 XCTAssertTrue(app.buttons["search.pet.razor"].waitForExistence(timeout: 8))
@@ -867,6 +873,52 @@ import Vision
         press("已收藏"); press("已关注")
         nav("我"); press("退出登录")
     }
+    func testLivePublicationFromPC() async throws {
+        #if targetEnvironment(simulator)
+        let env = ProcessInfo.processInfo.environment
+        guard let port = env["GH_TRIAL_LOCAL_PORT"], let fixture = env["GH_TRIAL_FIXTURE"] else {
+            throw XCTSkip("Requires the local publication browser")
+        }
+        func change(_ step: String) async throws -> [String:String] {
+            var request = URLRequest(url: URL(string:"http://127.0.0.1:"+port+"/trial-check/"+fixture+"/publication-step/"+step)!)
+            request.httpMethod = "POST"
+            request.timeoutInterval = 90
+            let (data,response) = try await URLSession.shared.data(for:request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode,200)
+            return try JSONDecoder().decode([String:String].self,from:data)
+        }
+        try fixtureHome()
+        try fixtureLogin("NEUTRAL")
+        tapInViewport(app.buttons["pet.profile.razor"])
+        XCTAssertTrue(app.buttons["profile.work.razor"].waitForExistence(timeout: 6))
+        let ids = try await change("publish")
+        func tile(_ format: String) -> XCUIElement { app.buttons["profile.work." + ids[format]!] }
+        for kind in ["video","album","live"] { XCTAssertTrue(tile(kind).waitForExistence(timeout: 12)) }
+        tile("video").tap()
+        let status = app.staticTexts["media.status." + ids["video"]!]
+        XCTAssertTrue(status.waitForExistence(timeout: 12))
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:NSPredicate(format:"label CONTAINS %@ OR value CONTAINS %@", "画面就绪","画面就绪"),object:status)],timeout:12),.completed)
+        app.buttons["profile.works.back"].tap()
+        tile("album").tap()
+        XCTAssertTrue(app.staticTexts["1 / 2 · 图文"].waitForExistence(timeout:8))
+        point(0.79,0.45).press(forDuration:0.08,thenDragTo:point(0.18,0.45))
+        XCTAssertTrue(app.staticTexts["2 / 2 · 图文"].waitForExistence(timeout:8))
+        app.buttons["profile.works.back"].tap()
+        tile("live").tap()
+        press("进入直播间")
+        XCTAssertTrue(app.staticTexts["尚未开播"].waitForExistence(timeout:10))
+        app.buttons["live.close"].tap()
+        app.buttons["profile.works.back"].tap()
+        _ = try await change("edit")
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:NSPredicate(format:"label CONTAINS %@", "发布验收图集更新"),object:tile("album"))],timeout:12),.completed)
+        _ = try await change("withdraw")
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false"),object:tile("album"))],timeout:12),.completed)
+        XCTAssertTrue(tile("video").exists && tile("live").exists)
+        #else
+        throw XCTSkip("Local simulator only")
+        #endif
+    }
+
     func testMemberTabsAndContactPicker() throws {
         try fixtureHome()
         try fixtureLogin("NEUTRAL")
@@ -891,7 +943,7 @@ import Vision
         XCTAssertTrue(app.buttons["dm.send"].waitForExistence(timeout: 6))
         app.navigationBars.buttons.element(boundBy: 0).tap()
         press("关闭")
-        app.segmentedControls.buttons["未读"].tap()
+        app.buttons["inbox.filter.未读"].tap()
         press("搜索消息")
         enter(app.textFields["inbox.query"], "no-match-xyz")
         XCTAssertTrue(app.staticTexts["没有匹配的消息"].waitForExistence(timeout: 6))

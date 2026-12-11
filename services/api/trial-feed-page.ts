@@ -12,8 +12,14 @@ type CardKey = { section: 0 | 1; rank: number; id: string; pet: string };
 export type TrialFeedSelection = {
   rows: Pick<CardKey, "section" | "pet" | "id">[];
   nextCursor?: string | null;
+  publicationRevision?: string;
   catalogMode?: "patch";
 };
+
+export async function publicationRevision(sql: SQL): Promise<string> {
+  const [row] = await sql("select revision::text from gh_trial_publication where singleton");
+  return row.revision;
+}
 
 export async function trialFeedPatch(
   sql: SQL,
@@ -59,6 +65,7 @@ export async function trialFeedPage(
       deny(422, "INPUT");
     }
   }
+  const revision = await publicationRevision(sql);
   const rows: CardKey[] = [];
   if (!cursor || cursor[0] === 0) {
     const previous = cursor ? [cursor[1], cursor[2]] : [];
@@ -93,5 +100,5 @@ export async function trialFeedPage(
           JSON.stringify([last.section, last.rank, last.id]),
         ).toString("base64url")
       : null;
-  return { rows: rows.slice(0, limit), nextCursor };
+  return { rows: rows.slice(0, limit), nextCursor, publicationRevision: revision };
 }

@@ -315,93 +315,7 @@ function Editor({ pet, desk }: { pet: TrialPet; desk: Desk }) {
         />
       )}
       {content.format === "album" && (
-        <fieldset>
-          <legend>图文分页</legend>
-          {content.pages.map((p, i) => (
-            <div key={i}>
-              <label>
-                第 {i + 1} 页插画
-                <select
-                  value={p.image}
-                  onChange={(e) =>
-                    field(
-                      "pages",
-                      content.pages.map((v, j) =>
-                        i === j
-                          ? { ...v, image: e.target.value as typeof p.image }
-                          : v,
-                      ),
-                    )
-                  }
-                >
-                  {p.image.startsWith("asset-") && (
-                    <option value={p.image}>已上传图片</option>
-                  )}
-                  <option value="dawn">晨光</option>
-                  <option value="dusk">暮色</option>
-                </select>
-              </label>
-              <label>
-                上传第 {i + 1} 页图片（JPEG，最多 7 MiB）
-                <input
-                  disabled={desk.busy}
-                  type="file"
-                  accept="image/jpeg"
-                  onChange={(e) =>
-                    void upload(desk, e.target.files?.[0], "jpg", (name) =>
-                      field(
-                        "pages",
-                        content.pages.map((v, j) =>
-                          j === i ? { ...v, image: name } : v,
-                        ),
-                      ),
-                    )
-                  }
-                />
-              </label>
-              <label>
-                图说
-                <input
-                  required
-                  maxLength={100}
-                  value={p.text}
-                  onChange={(e) =>
-                    field(
-                      "pages",
-                      content.pages.map((v, j) =>
-                        i === j ? { ...v, text: e.target.value } : v,
-                      ),
-                    )
-                  }
-                />
-              </label>
-              <button
-                type="button"
-                disabled={content.pages.length === 1}
-                onClick={() =>
-                  field(
-                    "pages",
-                    content.pages.filter((_, j) => j !== i),
-                  )
-                }
-              >
-                移除此页
-              </button>
-            </div>
-          ))}
-          <button
-            type="button"
-            disabled={content.pages.length >= 9}
-            onClick={() =>
-              field("pages", [
-                ...content.pages,
-                { image: "dawn", text: "晨光" },
-              ])
-            }
-          >
-            添加一页
-          </button>
-        </fieldset>
+        <AlbumPages desk={desk} pages={content.pages} change={(v) => field("pages", v)} />
       )}
       {content.format === "live" && (
         <label>
@@ -459,6 +373,95 @@ function PetLookup({
     </div>
   );
 }
+function AlbumPages({desk, pages, change}: {
+  desk: Desk; pages: TrialContent["pages"]; change: (pages: TrialContent["pages"]) => void;
+}) {
+  return (
+        <fieldset>
+          <legend>图文分页</legend>
+          {pages.map((p, i) => (
+            <div key={i}>
+              <label>
+                第 {i + 1} 页插画
+                <select
+                  value={p.image}
+                  onChange={(e) =>
+                    change(
+                      pages.map((v, j) =>
+                        i === j
+                          ? { ...v, image: e.target.value as typeof p.image }
+                          : v,
+                      ),
+                    )
+                  }
+                >
+                  {p.image.startsWith("asset-") && (
+                    <option value={p.image}>已上传图片</option>
+                  )}
+                  <option value="dawn">晨光</option>
+                  <option value="dusk">暮色</option>
+                </select>
+              </label>
+              <label>
+                上传第 {i + 1} 页图片（JPEG，最多 7 MiB）
+                <input
+                  disabled={desk.busy}
+                  type="file"
+                  accept="image/jpeg"
+                  onChange={(e) =>
+                    void upload(desk, e.target.files?.[0], "jpg", (name) =>
+                      change(
+                        pages.map((v, j) =>
+                          j === i ? { ...v, image: name } : v,
+                        ),
+                      ),
+                    )
+                  }
+                />
+              </label>
+              <label>
+                图说
+                <input
+                  required
+                  maxLength={100}
+                  value={p.text}
+                  onChange={(e) =>
+                    change(
+                      pages.map((v, j) =>
+                        i === j ? { ...v, text: e.target.value } : v,
+                      ),
+                    )
+                  }
+                />
+              </label>
+              <button
+                type="button"
+                disabled={pages.length === 1}
+                onClick={() =>
+                  change(
+                    pages.filter((_, j) => j !== i),
+                  )
+                }
+              >
+                移除此页
+              </button>
+            </div>
+          ))}
+          <button
+            type="button"
+            disabled={pages.length >= 9}
+            onClick={() =>
+              change( [
+                ...pages,
+                { image: "dawn", text: "晨光" },
+              ])
+            }
+          >
+            添加一页
+          </button>
+        </fieldset>
+  );
+}
 function VideoForm({
   initial,
   pets,
@@ -478,6 +481,8 @@ function VideoForm({
     chosen && !pets.some((p) => p.id === chosen.id) ? [...pets, chosen] : pets;
   const field = <K extends keyof TrialVideo>(key: K, value: TrialVideo[K]) =>
     set((old) => ({ ...old, [key]: value }));
+  const format = video.format ?? "video";
+  const kind = format === "video" ? "视频" : format === "album" ? "图文" : "直播";
   return (
     <details
       className="trial-editor"
@@ -486,7 +491,7 @@ function VideoForm({
       <summary>
         {initial.revision
           ? initial.title + (initial.published ? " · 已发布" : " · 草稿")
-          : "添加短视频"}
+          : "添加作品"}
       </summary>
       {open && lookup && (
         <PetLookup
@@ -503,7 +508,8 @@ function VideoForm({
           onSubmit={(e) => {
             e.preventDefault();
             void desk.run(async () => {
-              const { id, playClip: _publishedFile, ...body } = video;
+              const { id, playClip: _publishedFile, pages, liveNote, ...fields } = video;
+              const body = { ...fields, format, ...(format === "album" && { pages }), ...(format === "live" && { liveNote }) };
               await desk.api("trialVideoSave", body, id);
               if (!initial.revision) created?.();
               await desk.refresh();
@@ -527,8 +533,17 @@ function VideoForm({
           <button type="button" onClick={() => searching(!lookup)}>
             {lookup ? "收起查找" : "查找其他爱宠"}
           </button>
+          <label>作品类型
+            <select value={format} onChange={e => {
+              const next = e.target.value as TrialContent["format"];
+              set(old => ({ ...old, format: next, clip: "", sound: next === "album" ? {mode: "preset", preset: "willow"} : {mode:"original"},
+                pages: next === "album" ? [{image: "dawn", text: old.title || "观察记录"}] : undefined, liveNote: next === "live" ? (old.liveNote || "") : undefined }));
+            }}>
+              <option value="video">短视频</option><option value="album">图文</option><option value="live">直播</option>
+            </select>
+          </label>
           <label>
-            视频标题
+            {kind}标题
             <input
               required
               maxLength={80}
@@ -537,7 +552,7 @@ function VideoForm({
             />
           </label>
           <label>
-            视频介绍及素材署名
+            {kind}介绍及素材署名
             <textarea
               required
               maxLength={600}
@@ -545,7 +560,7 @@ function VideoForm({
               onChange={(e) => field("intro", e.target.value)}
             />
           </label>
-          <label>
+          {format === "video" && <label>
             视频文件（MP4，最多 7 MiB，建议原片短边至少 720 像素）
             <input
               disabled={desk.busy}
@@ -557,14 +572,17 @@ function VideoForm({
                 )
               }
             />
-          </label>
-          <SoundEditor
+          </label>}
+          {format === "album" && <AlbumPages desk={desk} pages={video.pages ?? []} change={v => field("pages",v)} />}
+          {format === "live" && <label>直播预告<input required maxLength={160} value={video.liveNote ?? ""} onChange={e => field("liveNote", e.target.value)} /></label>}
+          {format === "live" && <p>直播画面使用该爱宠在饲养单元中关联的摄像头。</p>}
+          {format !== "live" && <SoundEditor
             desk={desk}
-            album={false}
+            album={format === "album"}
             clip={video.clip}
             value={video.sound}
             change={(v) => field("sound", v)}
-          />
+          />}
           {video.clip && <span>已选视频</span>}
           <label>
             封面（JPEG）
@@ -603,7 +621,7 @@ function VideoForm({
               删除作品
             </button>
           )}
-          {initial.published &&
+          {(initial.format ?? "video") === "video" && initial.published &&
             pets.some((p) => p.id === initial.petId && p.published) && (
               <video
                 controls
@@ -620,7 +638,7 @@ function VideoForm({
             />
             在手机展示
           </label>
-          <button disabled={desk.busy || !video.clip}>保存视频</button>
+          <button disabled={desk.busy || (format === "video" && !video.clip)}>保存{kind}</button>
         </form>
       )}
     </details>
@@ -641,11 +659,11 @@ function PetVideos({
   const videos: TrialVideo[] = page.read.data?.videos ?? [];
   return (
     <section>
-      <h2>{pet.content.name}的视频库</h2>
-      <CatalogPager page={page} label="视频" />
+      <h2>{pet.content.name}的作品库</h2>
+      <CatalogPager page={page} label="作品" />
       {page.read.failure && <p role="alert">{page.read.failure}</p>}
       {page.filter && page.read.data && !videos.length && (
-        <p>没有匹配的视频。</p>
+        <p>没有匹配的作品。</p>
       )}
       {pet.content.format === "video" && (
         <p>首页主视频「{pet.content.title}」可在上方编辑。</p>

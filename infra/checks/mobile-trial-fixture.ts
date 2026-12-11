@@ -10,11 +10,14 @@ import { nonce } from "../../services/api/base";
 import { server } from "../../services/api/server";
 import { seedScaleCatalog } from "./catalog-scale-data";
 
+import { publicationBrowser } from "./trial-publication-browser";
+let publicationStep: ReturnType<typeof publicationBrowser> | undefined;
 const origin = "https://petgrowing.com",
   fixture = process.env.GH_UI_FIXTURE_ID ?? randomUUID(),
   password = nonce();
 assert.match(fixture, /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
 const checkOnly = process.argv.includes("--check");
+const publicationUI = process.argv.includes("--publication-ui");
 const remoteAlbums = process.argv.includes("--albums");
 const scaled = process.argv.includes("--scale");
 const requests = {
@@ -71,6 +74,12 @@ const bridge = createServer((req, res) => {
         "x-trial-fixture": fixture,
       })
       .end(JSON.stringify(requests));
+    return;
+  }
+  if (publicationStep && req.method === "POST" && req.url?.startsWith(prefix + "/publication-step/")) {
+    void publicationStep(req.url.slice((prefix + "/publication-step/").length)).then(ids => {
+      res.writeHead(200, {"content-type":"application/json"}).end(JSON.stringify(ids));
+    }).catch(error => { console.error(error); res.writeHead(500).end(); });
     return;
   }
   if (!path?.startsWith("/app/v1/")) {
@@ -266,7 +275,7 @@ try {
     }
     const newVideo = page
       .locator("details")
-      .filter({ has: page.getByText("添加短视频", { exact: true }) });
+      .filter({ has: page.getByText("添加作品", { exact: true }) });
     await newVideo.locator("summary").click();
     const subject = await newVideo.getByLabel("关联爱宠").inputValue();
     await newVideo.getByLabel("视频标题").fill(title);
@@ -450,6 +459,11 @@ try {
       "PASS · PC production-shaped Secure session survives refresh before 7 days and expires at the server after 7 days",
     );
   }
+  if (publicationUI) {
+    publicationStep = publicationBrowser(page, base, iosMedia + opening);
+    console.log("READY · isolated publication browser");
+    await new Promise<void>(resolve => { process.once("SIGTERM", resolve); });
+  }
   await page.unrouteAll({ behavior: "wait" });
   console.log("READY · isolated PC published title and issued invite");
 } catch (error) {
@@ -457,7 +471,7 @@ try {
   process.exitCode = 1;
 } finally {
   await browser.close();
-  if (checkOnly || process.exitCode) {
+  if (checkOnly || publicationUI || process.exitCode) {
     await app.close();
     bridge.close();
     await db.close();

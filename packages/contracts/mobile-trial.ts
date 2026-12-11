@@ -32,12 +32,15 @@ const pet = z.object({
 });
 export type TrialPet = z.infer<typeof pet>;
 const videoFields = z.strictObject({
+  format: trialContent.shape.format.optional(),
+  pages: trialContent.shape.pages.nullish(),
+  liveNote: trialContent.shape.liveNote.nullish(),
   playClip: z.string().nullable().optional(),
   petId: short(40),
   title: short(80),
   intro: short(600),
   sound: trialSound.optional(),
-  clip: z.string().regex(/^asset-[a-f0-9]{64}\.mp4$/),
+  clip: z.string().regex(/^(?:asset-[a-f0-9]{64}\.mp4)?$/),
   poster: z.string().regex(/^(?:dawn|dusk|asset-[a-f0-9]{64}\.jpg)$/),
   published: z.boolean(),
   revision: z.int().min(0),

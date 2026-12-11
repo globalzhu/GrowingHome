@@ -11,7 +11,7 @@ import { uploadTrialMedia, requireTrialAssets } from "./trial-media";
 import { randomBytes } from "node:crypto";
 import type { Op } from "../../packages/contracts/registry";
 import type { TrialContent } from "../../packages/contracts/mobile-trial";
-import type { TrialFeedSelection } from "./trial-feed-page";
+import { publicationRevision, type TrialFeedSelection } from "./trial-feed-page";
 import { deny, sha, uuid, type Context } from "./base";
 import type { SQL } from "./db";
 
@@ -63,7 +63,13 @@ export async function trialDesk(op: Op, c: Context, media: string) {
     const { petId, title, intro, clip, poster, published, revision } = c.body;
     if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(c.params.id))
       deny(422, "INPUT");
-    await requireTrialAssets(media, [clip, poster]);
+    const format = c.body.format ?? "video";
+    const pages = c.body.pages;
+    if (format === "video" ? !clip : !!clip) deny(422, "INPUT");
+    if (format === "album" && !pages?.length) deny(422, "INPUT");
+    if (format === "live" && !c.body.liveNote) deny(422, "INPUT");
+    const details = format === "album" ? {format, pages} : format === "live" ? {format, liveNote: c.body.liveNote} : {};
+    await requireTrialAssets(media, [clip, poster, ...(format === "album" ? pages.map((p: {image: string}) => p.image) : [])]);
     if (
       !(await c.sql("select 1 from gh_trial_pets where id=$1", [petId])).length
     )
@@ -71,18 +77,18 @@ export async function trialDesk(op: Op, c: Context, media: string) {
     const previous = revision > 0 ? (await c.sql("select revision,sound from gh_trial_videos where id=$1 and not retired", [c.params.id]))[0] : null;
     if (revision > 0 && previous?.revision !== revision) deny(409,"TRIAL_STALE");
     const sound = c.body.sound ?? previous?.sound ?? {mode:"original"};
-    const mix = await publicationAudio(media, "video", clip, sound, published);
+    const mix = await publicationAudio(media, format, clip, sound, published);
     if (mix) await prepareCompact(c.sql, resolve(media, "mobile-trial"), mix);
     const fields = [c.params.id, petId, title, intro, clip, poster, published, JSON.stringify(sound), mix];
     const rows =
       revision === 0
         ? await c.sql(
-            "insert into gh_trial_videos(id,pet_id,title,intro,clip,poster,published,sound,play_clip,created_ms) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) on conflict do nothing returning id",
-            [...fields, c.now],
+            "insert into gh_trial_videos(id,pet_id,title,intro,clip,poster,published,sound,play_clip,created_ms,details) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) on conflict do nothing returning id",
+            [...fields, c.now, JSON.stringify(details)],
           )
         : await c.sql(
-            "update gh_trial_videos set pet_id=$2,title=$3,intro=$4,clip=$5,poster=$6,published=$7,sound=$8,play_clip=$9,revision=revision+1 where id=$1 and revision=$10 and not retired returning id",
-            [...fields, revision],
+            "update gh_trial_videos set pet_id=$2,title=$3,intro=$4,clip=$5,poster=$6,published=$7,sound=$8,play_clip=$9,details=$11,revision=revision+1 where id=$1 and revision=$10 and not retired returning id",
+            [...fields, revision, JSON.stringify(details)],
           );
     if (!rows.length) deny(409, "TRIAL_STALE");
     return { ok: true };
@@ -97,7 +103,7 @@ export async function trialDesk(op: Op, c: Context, media: string) {
   if (op === "trialDesk")
     return {
       videos: await c.sql(
-        `select id,pet_id as "petId",title,intro,clip,poster,coalesce(sound, '{"mode":"original"}'::jsonb) as sound,play_clip as "playClip",published,revision from gh_trial_videos where not retired order by created_ms,id`,
+        `select id,pet_id as "petId",title,intro,clip,poster,coalesce(details->>'format','video') as format,details->'pages' as pages,details->>'liveNote' as "liveNote",coalesce(sound, '{"mode":"original"}'::jsonb) as sound,play_clip as "playClip",published,revision from gh_trial_videos where not retired order by created_ms,id`,
       ),
       invites: await c.sql(
         `select code_id as id,suffix,expires_ms::float8 as expires,used_ms::float8 as used,
@@ -234,12 +240,13 @@ export async function trialCards(sql: SQL, uid: string, page?: TrialFeedSelectio
     petId: v.pet_id,
     title: v.title,
     intro: v.intro,
-    format: "video",
+    format: v.details?.format ?? "video",
+    liveNote: v.details?.liveNote ?? byId.get(v.pet_id)?.liveNote,
     clip: v.play_clip ?? v.clip,
     compactClip: v.compact ?? undefined,
     soundMode: v.sound?.mode ?? "original",
-    audio: undefined,
-    pages: [{ image: v.poster, text: v.title }],
+    audio: v.details?.format === "album" ? selectedTrack(v.sound) : undefined,
+    pages: v.details?.pages ?? [{ image: v.poster, text: v.title }],
     hearts: v.hearts,
     saves: v.saves,
     loved: v.marks.includes("heart"),
@@ -255,6 +262,7 @@ export async function trialHome(
   today: string,
   page?: TrialFeedSelection,
 ) {
+  const revision = page?.publicationRevision ?? await publicationRevision(sql);
   const groups = await trialCards(sql, uid, page);
   const messages = uid
     ? await sql(
@@ -266,6 +274,7 @@ export async function trialHome(
   return {
     username,
     today,
+    publicationRevision: revision,
     ...(await peopleHome(sql, uid)),
     messages,
     groups,

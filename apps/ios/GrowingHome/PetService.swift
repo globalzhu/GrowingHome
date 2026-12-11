@@ -92,6 +92,7 @@ struct PetTimeline: Codable {
   let username, today: String
   var groups: [PetChannel]
   var nextCursor: String?
+  var publicationRevision: String?
   var catalogMode: String?
   let messages: [TrialMessage]?
   let me: TrialPerson?
@@ -107,6 +108,7 @@ struct PetTimeline: Codable {
   func applying(_ patch: PetTimeline, metadataOnly: Bool = false) -> PetTimeline {
     guard signedIn, patch.username == username, metadataOnly || patch.catalogMode == "patch" else { return patch }
     var result = patch
+    result.publicationRevision = publicationRevision
     result.nextCursor = nextCursor
     result.catalogMode = nil
     result.groups = groups
@@ -364,6 +366,11 @@ final class PetService: NSObject, URLSessionTaskDelegate {
     let query = (parts.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B")
     return try await JSONDecoder().decode(PetSearchPage.self, from: send("search?" + query, token: token))
   }
+  func publicationRevision() async throws -> String {
+    struct Revision: Decodable { let revision: String }
+    return try await JSONDecoder().decode(Revision.self, from: send("publication")).revision
+  }
+
   func cataloguePage(token: String?, after cursor: String? = nil) async throws -> PetTimeline {
     var query = [URLQueryItem(name: "limit", value: String(Self.guestPageSize))]
     if let cursor { query.append(URLQueryItem(name: "after", value: cursor)) }

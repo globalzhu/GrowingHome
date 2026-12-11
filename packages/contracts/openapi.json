@@ -27117,6 +27117,9 @@
                                       "preset": {
                                         "type": "string",
                                         "enum": [
+                                          "willow",
+                                          "tide",
+                                          "dusk",
                                           "morning",
                                           "ripples",
                                           "nest"
@@ -27226,6 +27229,57 @@
                       "items": {
                         "type": "object",
                         "properties": {
+                          "format": {
+                            "type": "string",
+                            "enum": [
+                              "video",
+                              "album",
+                              "live"
+                            ]
+                          },
+                          "pages": {
+                            "anyOf": [
+                              {
+                                "minItems": 1,
+                                "maxItems": 9,
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "image": {
+                                      "type": "string",
+                                      "pattern": "^(?:dawn|dusk|asset-[a-f0-9]{64}\\.jpg)$"
+                                    },
+                                    "text": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 100
+                                    }
+                                  },
+                                  "required": [
+                                    "image",
+                                    "text"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "liveNote": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 160
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "playClip": {
                             "type": [
                               "string",
@@ -27276,6 +27330,9 @@
                                   "preset": {
                                     "type": "string",
                                     "enum": [
+                                      "willow",
+                                      "tide",
+                                      "dusk",
                                       "morning",
                                       "ripples",
                                       "nest"
@@ -27310,7 +27367,7 @@
                           },
                           "clip": {
                             "type": "string",
-                            "pattern": "^asset-[a-f0-9]{64}\\.mp4$"
+                            "pattern": "^(?:asset-[a-f0-9]{64}\\.mp4)?$"
                           },
                           "poster": {
                             "type": "string",
@@ -27512,6 +27569,9 @@
                               "preset": {
                                 "type": "string",
                                 "enum": [
+                                  "willow",
+                                  "tide",
+                                  "dusk",
                                   "morning",
                                   "ripples",
                                   "nest"
@@ -27741,6 +27801,57 @@
                 "$schema": "https://json-schema.org/draft/2020-12/schema",
                 "type": "object",
                 "properties": {
+                  "format": {
+                    "type": "string",
+                    "enum": [
+                      "video",
+                      "album",
+                      "live"
+                    ]
+                  },
+                  "pages": {
+                    "anyOf": [
+                      {
+                        "minItems": 1,
+                        "maxItems": 9,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "image": {
+                              "type": "string",
+                              "pattern": "^(?:dawn|dusk|asset-[a-f0-9]{64}\\.jpg)$"
+                            },
+                            "text": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 100
+                            }
+                          },
+                          "required": [
+                            "image",
+                            "text"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "liveNote": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 160
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
                   "playClip": {
                     "type": [
                       "string",
@@ -27791,6 +27902,9 @@
                           "preset": {
                             "type": "string",
                             "enum": [
+                              "willow",
+                              "tide",
+                              "dusk",
                               "morning",
                               "ripples",
                               "nest"
@@ -27825,7 +27939,7 @@
                   },
                   "clip": {
                     "type": "string",
-                    "pattern": "^asset-[a-f0-9]{64}\\.mp4$"
+                    "pattern": "^(?:asset-[a-f0-9]{64}\\.mp4)?$"
                   },
                   "poster": {
                     "type": "string",

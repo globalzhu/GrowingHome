@@ -54,11 +54,12 @@ struct PetSocialPages: View {
   @State private var settings = false
   @State private var searching = false
   @FocusState private var typing: Bool
+  @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
     VStack(spacing: 0) {
       HStack {
-        Text(tab.rawValue).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+        Text(tab.rawValue).font(.system(.largeTitle, design: .rounded, weight: .bold)).accessibilityAddTraits(.isHeader)
         Spacer()
         if tab == .profile {
           tool("设置", "gearshape") { settings = true }
@@ -72,7 +73,7 @@ struct PetSocialPages: View {
             typing = searching
           }
         }
-      }.padding(.horizontal, 18).padding(.vertical, 6)
+      }.padding(.horizontal, 20).padding(.top, 6).padding(.bottom, 12)
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 16) {
           switch tab {
@@ -110,27 +111,44 @@ struct PetSocialPages: View {
 
   @ViewBuilder private var friends: some View {
     HStack {
-      Text("关注的爱宠").font(.headline)
+      Text("关注的爱宠").font(.title3.bold())
       Spacer()
-      Button("发现爱宠", action: discover).font(.subheadline.bold()).frame(minHeight: 44)
+      Button(action: discover) {
+        HStack(spacing: 4) { Text("发现爱宠"); Image(systemName: "arrow.up.right") }
+          .font(.subheadline.weight(.semibold)).foregroundStyle(PetPalette.leafInk)
+          .padding(.horizontal, 12).padding(.vertical, 6).background(PetPalette.leafWash, in: Capsule())
+          .frame(minHeight: 44)
+      }.buttonStyle(.plain)
     }
     if !library.following.isEmpty {
-      ScrollView(.horizontal) {
-        LazyHStack(alignment: .top, spacing: 14) {
-          ForEach(library.following) { pet in
-            Button { open(pet, library.updates) } label: {
-              VStack(spacing: 6) {
-                portrait(pet, size: 64)
-                Text(pet.displayName).font(.subheadline.bold()).lineLimit(1)
-              }.frame(width: 76)
-            }.buttonStyle(.plain).accessibilityLabel(pet.displayName)
+      if library.following.count == 1, let pet = library.following.first {
+        Button { open(pet, library.updates) } label: {
+          HStack(spacing: 14) {
+            portrait(pet, size: 56)
+            VStack(alignment: .leading, spacing: 4) {
+              Text(pet.displayName).font(.title3.bold())
+              Text(pet.species).font(.subheadline).foregroundStyle(PetPalette.leafInk)
+            }
+            Spacer()
+            Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(PetPalette.leafInk)
+          }.padding(14).background(PetPalette.leafWash, in: .rect(cornerRadius: 18))
+        }.buttonStyle(.plain)
+      } else {
+        ScrollView(.horizontal) {
+          LazyHStack(alignment: .top, spacing: 14) {
+            ForEach(library.following) { pet in
+              Button { open(pet, library.updates) } label: {
+                VStack(spacing: 6) {
+                  portrait(pet, size: 60).padding(3)
+                    .overlay { Circle().strokeBorder(PetPalette.leafInk.opacity(0.58), lineWidth: 1.5) }
+                  Text(pet.displayName).font(.subheadline.bold()).lineLimit(1)
+                }.frame(width: 76)
+              }.buttonStyle(.plain).accessibilityLabel(pet.displayName)
+            }
           }
-        }
-      }.scrollIndicators(.hidden)
-      Picker("关注内容", selection: $friendsSection) {
-        Text("关注动态").tag("动态")
-        Text("认养人").tag("认养人")
-      }.pickerStyle(.segmented)
+        }.scrollIndicators(.hidden)
+      }
+      sections([("动态", "关注动态"), ("认养人", "认养人")], selected: $friendsSection)
       if friendsSection == "动态" { works(library.updates) }
     } else if timeline.nextCursor == nil {
       if library.suggestions.isEmpty { empty("还没有关注的爱宠", "heart") }
@@ -150,9 +168,10 @@ struct PetSocialPages: View {
               }.contentShape(Rectangle())
             }.buttonStyle(.plain)
             Button { follow(pet) } label: { Label("关注", systemImage: "plus").font(.subheadline.bold()) }
-              .buttonStyle(.bordered).disabled(busy).accessibilityLabel("关注" + pet.displayName)
+              .buttonStyle(.bordered).buttonBorderShape(.capsule).tint(PetPalette.leafInk).disabled(busy).accessibilityLabel("关注" + pet.displayName)
               .accessibilityIdentifier("friend.follow." + pet.id)
-          }
+          }.padding(.horizontal, 14).padding(.vertical, 10)
+            .background(PetPalette.surface, in: .rect(cornerRadius: 18))
         }
       }
     }
@@ -176,9 +195,19 @@ struct PetSocialPages: View {
         .textFieldStyle(.roundedBorder).submitLabel(.search)
         .accessibilityIdentifier("inbox.query")
     }
-    Picker("消息分类", selection: $inbox) {
-      ForEach(["全部", "私信", "通知", "未读"], id: \.self) { Text($0) }
-    }.pickerStyle(.segmented).accessibilityIdentifier("inbox.filters")
+    let columns = typeSize.isAccessibilitySize ? 2 : 4
+    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: columns), spacing: 6) {
+      ForEach(["全部", "私信", "通知", "未读"], id: \.self) { category in
+        let active = inbox == category
+        Button { inbox = category } label: {
+          Text(category).font(.subheadline.weight(active ? .bold : .medium))
+            .foregroundStyle(active ? PetPalette.surface : PetPalette.secondary)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(active ? PetPalette.leafInk : PetPalette.surface, in: Capsule())
+        }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
+          .accessibilityIdentifier("inbox.filter." + category)
+      }
+    }
     let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
     let threads = (timeline.threads ?? []).filter {
       inbox != "通知" && (inbox != "未读" || !$0.seen) &&
@@ -195,7 +224,7 @@ struct PetSocialPages: View {
       }
     }
     if !threads.isEmpty {
-      Text("最近私信").font(.headline)
+      Text("最近私信").font(.title3.bold())
       ForEach(threads) { thread in
         Button { chat(thread.person) } label: {
           row(symbol: "person.fill", title: thread.nickname, detail: thread.body, unread: !thread.seen)
@@ -203,7 +232,7 @@ struct PetSocialPages: View {
       }
     }
     if !notices.isEmpty {
-      Text("互动通知").font(.headline)
+      Text("互动通知").font(.title3.bold())
       ForEach(notices) { note in
         Button { if !note.seen { read(note) } } label: {
           row(symbol: "bell.fill", title: note.body,
@@ -220,23 +249,35 @@ struct PetSocialPages: View {
   @ViewBuilder private var profile: some View {
     VStack(spacing: 0) {
       HStack(spacing: 14) {
-        Text(String(timeline.me?.nickname.prefix(1) ?? "我")).font(.title.bold())
-          .frame(width: 64, height: 64).foregroundStyle(PetPalette.accent).background(PetPalette.surface, in: Circle())
-        VStack(alignment: .leading, spacing: 4) {
-          Text(timeline.me?.nickname ?? "陪伴者").font(.title2.bold())
+        Text(String(timeline.me?.nickname.prefix(1) ?? "我"))
+          .font(.system(.largeTitle, design: .rounded, weight: .semibold))
+          .foregroundStyle(PetPalette.leafInk).frame(width: 60, height: 60)
+          .background(PetPalette.leafWash, in: Circle())
+          .overlay { Circle().strokeBorder(PetPalette.surface, lineWidth: 3) }
+        VStack(alignment: .leading, spacing: 5) {
+          Text(timeline.me?.nickname ?? "陪伴者").font(.title2.bold()).fixedSize(horizontal: false, vertical: true)
           if let id = timeline.me?.id {
-            Text("公开 ID " + id).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
-              .foregroundStyle(.white).textSelection(.enabled)
+            Text("公开 ID " + id).font(.caption).lineLimit(1).truncationMode(.middle)
+              .foregroundStyle(PetPalette.secondary).textSelection(.enabled)
           }
-        }
+        }.padding(.trailing, 22)
         Spacer(minLength: 0)
-      }.foregroundStyle(.white).padding(18).frame(maxWidth: .infinity, minHeight: 110, alignment: .leading)
+      }.padding(18).frame(maxWidth: .infinity, minHeight: 116, alignment: .leading)
         .background {
-          LinearGradient(colors: [PetPalette.mediaBackdrop, PetPalette.ember], startPoint: .leading, endPoint: .trailing)
-          if let pet = library.owned.first {
-            PetPortrait(card: pet, primary: pet)
-              .mask(LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing))
-            Color.black.opacity(0.62)
+          ZStack(alignment: .bottomTrailing) {
+            LinearGradient(colors: [PetPalette.surface, PetPalette.parchment], startPoint: .leading, endPoint: .trailing)
+            Canvas { context, size in
+              let x = size.width, y = size.height
+              context.fill(Path(ellipseIn: CGRect(x: x - 41, y: 13, width: 23, height: 23)),
+                           with: .color(PetPalette.sun.opacity(0.75)))
+              for offset in [0.0, 10.0, 20.0] {
+                var hill = Path()
+                hill.move(to: CGPoint(x: x - 96, y: y + offset))
+                hill.addQuadCurve(to: CGPoint(x: x, y: y - 36 + offset),
+                                  control: CGPoint(x: x - 55, y: y - 42 + offset))
+                context.stroke(hill, with: .color(PetPalette.leafInk.opacity(0.22)), lineWidth: 1)
+              }
+            }.accessibilityHidden(true)
           }
         }.clipped()
       HStack {
@@ -244,12 +285,8 @@ struct PetSocialPages: View {
         metric(library.saved.count, "收藏", filter: "收藏")
         metric(library.liked.count, "喜欢", filter: "点赞")
       }.padding(.vertical, 8)
-    }.background(PetPalette.surface).clipShape(.rect(cornerRadius: 18))
-    Picker("我的内容", selection: $filter) {
-      Text("收藏").tag("收藏")
-      Text("喜欢").tag("点赞")
-      Text("认养").tag("认养")
-    }.pickerStyle(.segmented)
+    }.background(PetPalette.surface).clipShape(.rect(cornerRadius: 22))
+    sections([("收藏", "收藏"), ("点赞", "喜欢"), ("认养", "认养")], selected: $filter)
     if filter == "认养" {
       ForEach(library.owned) { pet in
         Button { keeper(pet) } label: {
@@ -264,6 +301,23 @@ struct PetSocialPages: View {
     }
   }
 
+  private func sections(_ options: [(String, String)], selected: Binding<String>) -> some View {
+    HStack(spacing: 20) {
+      ForEach(options, id: \.0) { key, title in
+        let active = selected.wrappedValue == key
+        Button { selected.wrappedValue = key } label: {
+          Text(title).font(.headline.weight(active ? .bold : .regular))
+            .foregroundStyle(active ? PetPalette.text : PetPalette.secondary)
+            .frame(minWidth: 44, minHeight: 44)
+            .overlay(alignment: .bottom) {
+              if active { Capsule().fill(PetPalette.accent).frame(width: 24, height: 3) }
+            }
+        }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
+      }
+      Spacer(minLength: 0)
+    }
+  }
+
   private func metric(_ count: Int, _ title: String, filter choice: String) -> some View {
     Button { filter = choice } label: {
       VStack(spacing: 2) {
@@ -274,9 +328,11 @@ struct PetSocialPages: View {
   }
 
   private func works(_ items: [PetChannel]) -> some View {
-    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 3), count: 3), spacing: 3) {
+    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: items.count == 1 || typeSize.isAccessibilitySize ? 1 : 2), spacing: 12) {
       ForEach(items) { card in
-        Button { open(card, items) } label: { PetWorkTile(work: card) }
+        Button { open(card, items) } label: {
+          PetWorkTile(work: card, wide: items.count == 1).clipShape(.rect(cornerRadius: 14))
+        }
           .buttonStyle(.plain).accessibilityLabel(card.displayName + "，" + (card.title ?? card.species))
           .accessibilityIdentifier("member.work." + card.id)
       }
@@ -284,29 +340,43 @@ struct PetSocialPages: View {
   }
 
   private func tool(_ name: String, _ symbol: String, _ action: @escaping () -> Void) -> some View {
-    Button(action: action) { Image(systemName: symbol).font(.title3).frame(width: 44, height: 44)
-        .background(PetPalette.surface, in: Circle()) }.accessibilityLabel(name)
+    Button(action: action) { Image(systemName: symbol).font(.body.weight(.semibold))
+        .foregroundStyle(PetPalette.text).frame(width: 38, height: 38)
+        .background(PetPalette.surface, in: Circle())
+        .overlay { Circle().strokeBorder(PetPalette.line.opacity(0.65), lineWidth: 0.75) }
+        .frame(width: 44, height: 44) }.accessibilityLabel(name)
   }
   private func portrait(_ pet: PetChannel, size: CGFloat) -> some View {
     PetPortrait(card: pet, primary: pet).frame(width: size, height: size).clipShape(Circle())
   }
   private func row(symbol: String?, title: String, detail: String, unread: Bool = false) -> some View {
     HStack(spacing: 12) {
-      if let symbol { PetSymbol(name: symbol) }
+      if let symbol {
+        let warm = symbol == "sun.max.fill" || symbol == "bell.fill"
+        Image(systemName: symbol).font(.body.weight(.semibold))
+          .foregroundStyle(warm ? PetPalette.accent : PetPalette.leafInk)
+          .frame(width: 42, height: 42)
+          .background(warm ? PetPalette.parchment : PetPalette.leafWash, in: Circle())
+          .accessibilityHidden(true)
+      }
       VStack(alignment: .leading, spacing: 4) {
-        Text(title).font(.headline).lineLimit(2)
-        Text(detail).font(.subheadline).lineLimit(2).foregroundStyle(PetPalette.secondary)
+        Text(title).font(.body.weight(unread ? .bold : .medium)).lineLimit(typeSize.isAccessibilitySize ? nil : 3)
+        Text(detail).font(.footnote).lineLimit(typeSize.isAccessibilitySize ? nil : 2).foregroundStyle(PetPalette.secondary)
       }
       Spacer()
       if unread { Circle().fill(PetPalette.accent).frame(width: 9, height: 9).accessibilityLabel("未读") }
     }.frame(minHeight: 52).contentShape(Rectangle())
-      .padding(.vertical, 4).overlay(alignment: .bottom) { Divider() }
+      .padding(.vertical, 9).padding(.horizontal, 12)
+      .background(PetPalette.surface, in: .rect(cornerRadius: 16))
   }
   private func empty(_ title: String, _ symbol: String) -> some View {
     VStack(spacing: 12) {
-      PetSymbol(name: symbol)
-      Text(title).font(.headline)
-    }.padding(.vertical, 28).frame(maxWidth: .infinity)
+      Image(systemName: symbol).font(.title2.weight(.medium))
+        .foregroundStyle(PetPalette.leafInk).frame(width: 54, height: 54)
+        .background(PetPalette.leafWash, in: Circle()).accessibilityHidden(true)
+      Text(title).font(.body.weight(.medium)).foregroundStyle(PetPalette.secondary)
+    }.padding(.vertical, 30).frame(maxWidth: .infinity)
+      .background(PetPalette.surface, in: .rect(cornerRadius: 20))
   }
 }
 

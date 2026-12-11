@@ -25,7 +25,7 @@ import { hash, verify } from "./password";
 import { conversation, ensureProfile } from "./trial-people";
 import { trialAction, trialHome as home, inviteDigest } from "./mobile-trial";
 import { searchTrialCatalogue } from "./trial-search";
-import { trialFeedPage, trialFeedPatch } from "./trial-feed-page";
+import { publicationRevision, trialFeedPage, trialFeedPatch } from "./trial-feed-page";
 const legacy = /^[a-z0-9_]{4,24}$/;
 const email = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/;
 const phone = /^(?:\+[1-9][0-9]{7,14}|1[3-9][0-9]{9})$/;
@@ -66,6 +66,11 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
       const { limit, after } = req.query;
       const now = env.now(),
         today = day(now + 8 * 3600000);
+      if (route === "GET /publication") {
+        const revision = await db.tx(publicationRevision);
+        res.json({ revision });
+        return;
+      }
       if (route === "GET /feed") {
         res.json(await db.tx(async (sql) => {
           const page = limit !== undefined || after !== undefined || windowed
