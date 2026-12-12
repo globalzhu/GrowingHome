@@ -365,6 +365,9 @@ try {
     throw Error("No live stream");
   }
   const room = await onAir();
+  assert.equal((await call("live-directory")).status, 401);
+  const directory = await (await call("live-directory", token)).json();
+  assert.deepEqual(directory.rooms.map((room: {pets: {id: string}[]}) => room.pets.map(p => p.id).sort()), [["razor", "sibling"]]);
   assert.equal((await status("sibling")).channel, room.channel);
   assert.equal((await status("guppy")).state, "closed");
   assert.equal(
@@ -634,10 +637,25 @@ try {
     );
     assert.equal(await new Promise((r) => run.once("exit", r)), 0);
   }
+  const stopped = new Promise(resolve => edge!.once("exit", resolve));
   edge.kill();
+  await stopped;
+  const beforeGap = await (await fetch(url)).text();
+  const sourceSeq = Number([...beforeGap.matchAll(/^(\d+)\.ts$/gm)].at(-1)![1]);
+  const retained = new URL(sourceSeq + ".ts", url);
+  const segment = await (await fetch(retained)).arrayBuffer();
+  const afterGap = sourceSeq + 2;
+  assert.equal((await fetch(endpoint + "/" + afterGap + "?duration=2", {
+    method: "PUT", headers: { authorization: "Bearer " + creds.key, "content-type": "video/mp2t" }, body: segment,
+  })).status, 204);
+  assert.equal((await status("razor")).state, "live");
+  assert.equal((await fetch(retained)).status, 200);
+  assert.ok((await (await fetch(url)).text()).includes("#EXT-X-DISCONTINUITY\n#EXTINF:2.000,\n" + afterGap + ".ts"));
+  console.log("PASS dropped source segment preserves playback window and signals discontinuity");
   await pause(19000);
   assert.equal((await status("razor")).state, "offline");
   assert.equal((await fetch(url)).status, 503);
+  assert.deepEqual((await (await call("live-directory", token)).json()).rooms, []);
   edge = start();
   await onAir();
   const [accepted] = await db.tx((sql) =>

@@ -81,27 +81,30 @@ extension View {
 }
 
 #if os(iOS)
-private final class CompanionSurface: UIView {
+final class CompanionSurface: UIView {
     override class var layerClass: AnyClass { AVPlayerLayer.self }
     var video: AVPlayerLayer { layer as! AVPlayerLayer }
 }
 
-private struct CompanionVideo: UIViewRepresentable {
+struct CompanionVideo: UIViewRepresentable {
     let player: AVPlayer
+    var fill = false
     func makeUIView(context: Context) -> CompanionSurface {
         let surface = CompanionSurface()
-        surface.video.videoGravity = .resizeAspect
+        surface.video.videoGravity = fill ? .resizeAspectFill : .resizeAspect
         surface.video.player = player
         return surface
     }
     func updateUIView(_ view: CompanionSurface, context: Context) {
+        view.video.videoGravity = fill ? .resizeAspectFill : .resizeAspect
         if view.video.player !== player { view.video.player = player }
     }
     static func dismantleUIView(_ view: CompanionSurface, coordinator: ()) { view.video.player = nil }
 }
 #else
-private struct CompanionVideo: View {
+struct CompanionVideo: View {
     let player: AVPlayer
+    var fill = false
     var body: some View { VideoPlayer(player: player).allowsHitTesting(false) }
 }
 #endif

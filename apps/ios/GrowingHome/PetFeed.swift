@@ -43,12 +43,12 @@ struct PetFeed: View {
   @State private var searchAfterLogin = false
   private struct SearchOrigin {
     let tab: Tab
-    let mine: Bool
+    let mode: FeedMode
     let id: String?
   }
   private struct ProfileOrigin {
     let entry: PetChannel
-    let mine: Bool
+    let mode: FeedMode
     let preview: PetFeedCards?
   }
   @State private var profileOrigin: ProfileOrigin?
@@ -70,7 +70,13 @@ struct PetFeed: View {
   @State private var catalogueRevision = 0
   @State private var token: String?
   @State private var restored = false
-  @State private var mine = false
+  private enum FeedMode: String, CaseIterable { case discover = "遇见", mine = "我的爱宠", live = "直播" }
+  @State private var feedMode = FeedMode.discover
+  private var mine: Bool { feedMode == .mine }
+  @State private var rooms: [FeedLiveRoom] = []
+  @State private var liveCards = PetFeedCards()
+  @State private var discoverCards = PetFeedCards()
+  @State private var memberLiveCards: [String: PetFeedCards] = [:]
   @State private var paused = false
   @State private var sheet = false
   private struct MarkIntent: Equatable {
@@ -104,7 +110,34 @@ struct PetFeed: View {
   private var needsFullCatalogue: Bool {
     signedIn && (mine || composingMessage || tab == .friends || tab == .profile || panel == .library || adoptionPet != nil)
   }
-  private var cardList: PetFeedCards { mine ? memberPets.cards(for: selectedPetID) : searchPreview ?? allCards }
+  private var cardList: PetFeedCards {
+    switch feedMode {
+    case .discover: return searchPreview ?? discoverCards
+    case .live: return liveCards
+    case .mine:
+      if let id = selectedPetID ?? memberPets.pets.first?.petIdentity, let cards = memberLiveCards[id] { return cards }
+      return memberPets.cards(for: selectedPetID)
+    }
+  }
+
+  private func rebuildLiveCards() {
+    let live = rooms.compactMap { room in room.pets.first.map { room.card(for: $0) } }
+    liveCards = PetFeedCards(live)
+    var mixed = allCards.channels
+    for (index, card) in live.enumerated() {
+      mixed.insert(card, at: min(1 + index * 5, mixed.count))
+    }
+    discoverCards = live.isEmpty ? allCards : PetFeedCards(mixed)
+    var member: [String: PetFeedCards] = [:]
+    for room in rooms {
+      for pet in room.pets {
+        if let works = memberPets.works[pet.id] {
+          member[pet.id] = PetFeedCards([room.card(for: pet)] + works.channels)
+        }
+      }
+    }
+    memberLiveCards = member
+  }
   private var channels: [PetChannel] { cardList.channels }
   private var overMedia: Bool { tab == .home && (timeline == nil || !channels.isEmpty) }
   private var current: PetChannel? { cardList.card(selected) }
@@ -224,7 +257,7 @@ struct PetFeed: View {
                          follow: { act($0.following ? "unfollow" : "follow", $0) },
                          adopt: { adoptionPet = $0 }, keeper: { keeperPet = $0 }) { work, works in
           if profileOrigin == nil, let entry = author.item {
-            profileOrigin = ProfileOrigin(entry: entry, mine: mine, preview: searchPreview)
+            profileOrigin = ProfileOrigin(entry: entry, mode: feedMode, preview: searchPreview)
           }
           author.fraction = 0
           authorOpen = false
@@ -282,24 +315,40 @@ struct PetFeed: View {
           }.tint(PetPalette.accent)
         }
       }
-      .sheet(item: $live) { c in
-        VStack(spacing: 22) {
-          Text(c.displayName + "的直播间").font(.title.bold()).foregroundStyle(PetPalette.text)
-          if let token { UnitLivePlayer(pet: c.petId ?? c.id, token: token, note: c.liveNote) }
-          if let cap = c.capability {
-            Button(cap == "feed" ? "演示喂食" : "演示灯光互动") { act(cap, c) }.buttonStyle(PetActionStyle()).disabled(busy)
-            Text("内测虚拟设备 · 每只每日一次，仅生成演示回执。").font(.footnote)
-          } else {
-            Text("未绑定演示设备").font(.footnote).foregroundStyle(PetPalette.secondary)
+      .fullScreenCover(item: $live) { c in
+        ZStack(alignment: .topLeading) {
+          if let token {
+            UnitLivePlayer(pet: c.petIdentity, token: token, note: c.liveNote, title: c.displayName + "的直播间")
           }
-          if let feedback = errorText ?? notice { Text(feedback).font(.footnote) }
-          Button("返回") { live = nil }.buttonStyle(.bordered).accessibilityIdentifier("live.close")
-        }.padding().presentationBackground(PetPalette.canvas).tint(PetPalette.accent)
+          Button { live = nil } label: {
+            Label("返回", systemImage: "chevron.left").padding(12).background(.black.opacity(0.55), in: Capsule())
+          }.foregroundStyle(.white).padding(.leading).accessibilityIdentifier("live.close")
+        }.background(Color.black)
+        .safeAreaInset(edge: .bottom) {
+          if let cap = c.capability {
+            VStack(spacing: 3) {
+              Button(cap == "feed" ? "演示喂食" : "演示灯光互动") { act(cap, c) }.disabled(busy)
+              Text(errorText ?? notice ?? "内测虚拟设备 · 每只每日一次，仅生成演示回执。").font(.caption)
+            }.frame(maxWidth: .infinity).padding(6).foregroundStyle(.white).background(.black)
+          }
+        }
       }
   }
 
   private var monitoredFeed: some View {
     petSheets
+      .task(id: scene == .active && tab == .home && signedIn && online ? token : nil) {
+        guard scene == .active, tab == .home, signedIn, online, let token else { return }
+        while !Task.isCancelled {
+          if let list = try? await api.liveDirectory(token: token), !Task.isCancelled, self.token == token, rooms != list {
+            let previous = cardList
+            rooms = list
+            rebuildLiveCards()
+            selected = cardList.retainedSelection(selected, from: previous)
+          }
+          do { try await Task.sleep(for: .seconds(12)) } catch { return }
+        }
+      }
       .task(id: coverPages.compactMap(\.url)) { updateCovers() }
       #if DEBUG
         .onAppear {
@@ -517,7 +566,7 @@ struct PetFeed: View {
             .accessibilityHidden(true)
           if mine && timeline?.nextCursor != nil { catalogueStatus }
           else {
-            Text(mine ? "还没有关注的爱宠" : "暂无已发布内容")
+            Text(feedMode == .live ? "目前没有开播的饲养单元" : mine ? "还没有关注的爱宠" : "暂无已发布内容")
               .font(.title2.bold()).foregroundStyle(PetPalette.text)
             if mine {
               Text("在「遇见」关注爱宠，就能在这里看到它的新动态。")
@@ -525,9 +574,9 @@ struct PetFeed: View {
             }
           }
           Button {
-            if mine { selectMine(false) } else { Task { await load() } }
+            if feedMode != .discover { selectFeed(.discover) } else { Task { await load() } }
           } label: {
-            Text(mine ? "去遇见爱宠" : "刷新").font(.headline)
+            Text(feedMode != .discover ? "去遇见爱宠" : "刷新").font(.headline)
               .padding(.horizontal, 24).frame(minHeight: 46)
               .foregroundStyle(PetPalette.surface)
               .background(PetPalette.accent, in: Capsule())
@@ -538,7 +587,14 @@ struct PetFeed: View {
   }
   private func card(_ c: PetChannel, size: CGSize, footerHeight: CGFloat) -> some View {
     ZStack(alignment: .bottomLeading) {
-      if c.format == "album" {
+      if c.format == "live" {
+        Color.black
+        if let token, c.id == current?.id, tab == .home, scene == .active, live == nil, canPlay, keeperPet == nil, adoptionPet == nil, peer == nil {
+          UnitLivePlayer(pet: c.petIdentity, token: token, note: c.liveNote, title: c.title ?? c.displayName, bottomInset: footerHeight + 12)
+        } else if !signedIn {
+          Button("登录观看直播") { account() }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+      } else if c.format == "album" {
         VStack(alignment: .leading, spacing: 0) {
           TrialAlbum(channel: c, shelf: posters, online: online, selection: Binding(
             get: { albumPosition?.card == c.id ? albumPosition?.page ?? 0 : 0 },
@@ -574,7 +630,7 @@ struct PetFeed: View {
           ).allowsHitTesting(false)
         }
       }
-      if c.format != "album" {
+      if c.format != "album" && c.format != "live" {
         LinearGradient(
           colors: [PetPalette.mediaShade.opacity(0.25), .clear, .clear, PetPalette.mediaShade.opacity(0.77)],
           startPoint: .top, endPoint: .bottom
@@ -584,7 +640,7 @@ struct PetFeed: View {
       }
 
     }.frame(width: size.width, height: size.height)
-      .overlay { if !quiet { controls(c, size: size) } }
+      .overlay { if !quiet && !c.id.hasPrefix("unit-live:") { controls(c, size: size) } }
       .clipped()
       .accessibilityHidden(current?.id != c.id)
       .id(c.id)
@@ -634,20 +690,20 @@ struct PetFeed: View {
   }
   private var header: some View {
     HStack(spacing: 20) {
-      ForEach([false, true], id: \.self) { isMine in
-        Button { selectMine(isMine) } label: {
-          Text(isMine ? "我的爱宠" : "遇见")
-            .font(.system(size: 17, weight: mine == isMine ? .bold : .medium))
-            .foregroundStyle(overMedia ? .white : (mine == isMine ? PetPalette.text : PetPalette.secondary))
+      ForEach(FeedMode.allCases, id: \.self) { mode in
+        Button { selectFeed(mode) } label: {
+          Text(mode.rawValue)
+            .font(.system(size: 17, weight: feedMode == mode ? .bold : .medium))
+            .foregroundStyle(overMedia ? .white : (feedMode == mode ? PetPalette.text : PetPalette.secondary))
             .frame(minWidth: 52, minHeight: 44)
             .contentShape(Rectangle())
             .overlay(alignment: .bottom) {
-              if mine == isMine { Capsule().fill(overMedia ? PetPalette.sun : PetPalette.accent).frame(width: 24, height: 2.5) }
+              if feedMode == mode { Capsule().fill(overMedia ? PetPalette.sun : PetPalette.accent).frame(width: 24, height: 2.5) }
             }
         }
-        .accessibilityIdentifier(isMine ? "feed.mine" : "feed.discover")
-        .accessibilityValue(isMine ? (signedIn ? "已登录" : "登录后查看") : "")
-        .accessibilityAddTraits(mine == isMine ? .isSelected : [])
+        .accessibilityIdentifier("feed." + String(describing: mode))
+        .accessibilityValue(mode != .discover ? (signedIn ? "已登录" : "登录后查看") : "")
+        .accessibilityAddTraits(feedMode == mode ? .isSelected : [])
       }
     }.buttonStyle(.plain)
       .frame(maxWidth: .infinity)
@@ -662,7 +718,7 @@ struct PetFeed: View {
         if let origin = profileOrigin {
           Button {
             searchPreview = origin.preview
-            mine = origin.mine
+            feedMode = origin.mode
             selected = origin.entry.id
             restoreScroll += 1
             profileOrigin = nil
@@ -678,7 +734,7 @@ struct PetFeed: View {
             searchOrigin = nil
             searchPreview = nil
             tab = origin.tab
-            mine = origin.mine
+            feedMode = origin.mode
             selected = origin.id
             restoreScroll += 1
           } label: {
@@ -690,7 +746,7 @@ struct PetFeed: View {
             ForEach(memberPets.pets) { pet in
               Button {
                 selectedPetID = pet.petIdentity
-                selected = memberPets.cards(for: pet.petIdentity).ids.first
+                selected = cardList.ids.first
                 restoreScroll += 1
               } label: {
                 if pet.petIdentity == current?.petIdentity { Label(pet.displayName, systemImage: "checkmark") }
@@ -705,19 +761,19 @@ struct PetFeed: View {
         }
       }
   }
-  private func selectMine(_ value: Bool) {
-    if value && !signedIn {
+  private func selectFeed(_ mode: FeedMode) {
+    if mode != .discover && !signedIn {
       account()
       return
     }
     if profileOrigin != nil { closeAuthor(); profileOrigin = nil }
     searchOrigin = nil
     searchPreview = nil
-    if mine == value { Task { await load() } }
-    if value, selectedPetID.flatMap({ memberPets.works[$0] }) == nil {
+    if feedMode == mode { Task { await load() } }
+    if mode == .mine, selectedPetID.flatMap({ memberPets.works[$0] }) == nil {
       selectedPetID = memberPets.cards(for: current?.petIdentity).channels.first?.petIdentity
     }
-    mine = value
+    feedMode = mode
     selected = channels.first?.id
     restoreScroll += 1
   }
@@ -732,7 +788,7 @@ struct PetFeed: View {
     panel = value
   }
   private func reveal(_ c: PetChannel) {
-    mine = false
+    feedMode = .discover
     tab = .home
     selected = c.id
     restoreScroll += 1
@@ -797,7 +853,7 @@ struct PetFeed: View {
     if mode == .search, let token {
       PetSearch(token: token, cached: timeline?.nextCursor == nil ? timeline?.groups : nil,
                 expired: { handle(PetService.Issue.api("SIGN_IN")) }, close: { panel = nil }) { c, results in
-        if searchOrigin == nil { searchOrigin = SearchOrigin(tab: tab, mine: mine, id: current?.id) }
+        if searchOrigin == nil { searchOrigin = SearchOrigin(tab: tab, mode: feedMode, id: current?.id) }
         searchPreview = allCards.index(of: c.id) == nil ? PetFeedCards(results) : nil
         reveal(c)
         panel = nil
@@ -1010,7 +1066,7 @@ struct PetFeed: View {
         PetSocialPages(tab: destination, timeline: timeline, revision: catalogueRevision, busy: busy, token: token,
                        composing: $composingMessage, filter: $filter, search: { showDirectory(.search) }, discover: { showDirectory(.library) },
                        open: { work, items in
-                         searchOrigin = SearchOrigin(tab: tab, mine: mine, id: selected)
+                         searchOrigin = SearchOrigin(tab: tab, mode: feedMode, id: selected)
                          searchPreview = PetFeedCards(items)
                          reveal(work)
                        }, follow: { act("follow", $0) }, adoption: { adoptionPet = $0 }, keeper: { keeperPet = $0 },
@@ -1051,6 +1107,7 @@ struct PetFeed: View {
     timeline = data
     allCards = PetFeedCards(data.groups)
     memberPets = MemberPetFeeds(data)
+    rebuildLiveCards()
     if mine { selectedPetID = memberPets.cards(for: selectedPetID).channels.first?.petIdentity }
     if let preview = searchPreview {
       if response.catalogMode == "patch" {
@@ -1061,7 +1118,7 @@ struct PetFeed: View {
       }
     }
     catalogueRevision += 1
-    if !data.signedIn { mine = false }
+    if !data.signedIn { feedMode = .discover }
     selected = cardList.retainedSelection(selected, from: previous)
     updatePlayback()
   }
@@ -1207,6 +1264,8 @@ struct PetFeed: View {
     timeline = nil
     allCards = PetFeedCards()
     memberPets = MemberPetFeeds()
+    rooms = []
+    rebuildLiveCards()
     selectedPetID = nil
     contextPet = nil
     keeperPet = nil
@@ -1229,7 +1288,7 @@ struct PetFeed: View {
     searchPreview = nil
     searchAfterLogin = false
     sheet = false
-    mine = false
+    feedMode = .discover
     activeMark = nil
     marks = []
     pending = nil

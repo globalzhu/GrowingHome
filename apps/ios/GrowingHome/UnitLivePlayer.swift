@@ -6,6 +6,10 @@ struct UnitLivePlayer: View {
   let pet: String
   let token: String
   let note: String?
+  let title: String
+  var bottomInset: CGFloat = 24
+  @State private var fill = true
+  @State private var water: PetService.LiveRoom.Water?
   @Environment(\.scenePhase) private var scene
   @State private var player: AVPlayer?
   @State private var channel: String?
@@ -13,28 +17,47 @@ struct UnitLivePlayer: View {
   @State private var status = "正在连接直播间…"
 
   var body: some View {
-    VStack(spacing: 10) {
+    ZStack(alignment: .bottomLeading) {
+      Color.black
       if let player {
-        VideoPlayer(player: player)
-          .aspectRatio(16 / 9, contentMode: .fit)
+        CompanionVideo(player: player, fill: fill)
+          .allowsHitTesting(false)
           .onReceive(player.publisher(for: \.timeControlStatus)) { playback in
             guard self.player === player else { return }
             status = playback == .playing ? "直播中" : "正在缓冲实时画面…"
           }
           .accessibilityLabel("饲养单元实时画面")
-        Toggle("静音播放", isOn: $muted).padding(.horizontal)
       }
-      Label(status, systemImage: status == "直播中" ? "dot.radiowaves.left.and.right" : "video").font(.headline)
-        .foregroundStyle(status == "直播中" ? PetPalette.positive : PetPalette.text)
-      if status == "尚未开播", let note { Text(note).font(.footnote).foregroundStyle(PetPalette.secondary) }
-    }
-    .frame(maxWidth: .infinity).petPanel()
+      LinearGradient(colors: [.clear, .black.opacity(0.82)], startPoint: .top, endPoint: .bottom)
+        .frame(height: bottomInset + 160).allowsHitTesting(false)
+      VStack(alignment: .leading, spacing: 9) {
+        HStack(spacing: 10) {
+          Label(status, systemImage: "dot.radiowaves.left.and.right")
+            .font(.caption.bold()).padding(.horizontal, 9).padding(.vertical, 5)
+            .background(status == "直播中" ? Color.red.opacity(0.85) : .white.opacity(0.18), in: Capsule())
+          if let water, Date().timeIntervalSince1970 - water.at/1000 < 30 {
+            Text(String(format: "水温 %.1f °C", water.celsius)).font(.subheadline.monospacedDigit())
+          }
+        }
+        Text(title).font(.title2.bold()).lineLimit(2)
+        if status == "尚未开播", let note { Text(note).font(.footnote) }
+        if player != nil {
+          HStack(spacing: 20) {
+            Button { fill.toggle() } label: {
+              Label(fill ? "看全缸" : "铺满屏幕", systemImage: fill ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+            }.buttonStyle(.plain).frame(minHeight: 44)
+            Toggle("静音播放", isOn: $muted).fixedSize()
+          }.font(.subheadline)
+        }
+      }.padding(.horizontal, 16).padding(.bottom, bottomInset)
+    }.clipped().foregroundStyle(.white).tint(.white)
     .task(id: scene) {
       guard scene == .active else { stop(); return }
       while !Task.isCancelled {
         do {
           let room = try await PetService.shared.liveRoom(pet: pet, token: token)
           try Task.checkCancellation()
+          water = room.water?.first
           if room.state == "live", let path = room.path, path.hasPrefix("live-stream/"),
             let url = URL(string: PetService.apiBase + "/app/v1/" + path) {
             if channel != room.channel || expires.timeIntervalSinceNow < 20 ||

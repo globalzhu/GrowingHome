@@ -1,8 +1,11 @@
 """Relay a unit camera to its HTTPS ingest endpoint. Requires Python 3 and FFmpeg."""
+from concurrent.futures import ThreadPoolExecutor
+import http.client
 import argparse
 import json
 from pathlib import Path
 import re
+import sys
 import signal
 import subprocess
 import tempfile
@@ -37,10 +40,68 @@ def water_label(config):
     return "水温  等待探头"
 
 
+class SegmentUpload:
+    def __init__(self, endpoint, key, direct):
+        self.endpoint = endpoint
+        self.key = key
+        self.opener = request.build_opener(NoRedirect)
+        url = parse.urlsplit(endpoint)
+        self.path = url.path
+        self.connection = None
+        if direct:
+            cls = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
+            self.connection = cls(url.hostname, url.port, timeout=5)
+
+    def put(self, suffix, body, media_type):
+        headers = {"Authorization": "Bearer " + self.key, "Content-Type": media_type}
+        if self.connection is None:
+            req = request.Request(self.endpoint + suffix, body, headers, method="PUT")
+            try:
+                with self.opener.open(req, timeout=5) as response:
+                    status = response.status
+            except error.HTTPError as exc:
+                status = exc.code
+                exc.close()
+        else:
+            try:
+                self.connection.request("PUT", self.path + suffix, body, headers)
+                response = self.connection.getresponse()
+                response.read()
+                status = response.status
+            except (OSError, http.client.HTTPException):
+                self.close()
+                raise OSError("Upload connection interrupted") from None
+        if status in (401, 403):
+            raise PermissionError("Unit authorization expired")
+        if status != 204:
+            raise OSError("Ingest unavailable")
+
+    def close(self):
+        if self.connection:
+            self.connection.close()
+
+
+def send_snapshot(ffmpeg, uploader, suffix, body):
+    try:
+        frame = subprocess.run(
+            [ffmpeg, "-loglevel", "error", "-i", "pipe:0", "-frames:v", "1",
+             "-vf", "scale=480:-2", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"],
+            input=body, capture_output=True, timeout=4)
+        if frame.returncode == 0 and 0 < len(frame.stdout) <= 192000:
+            uploader.put(suffix, frame.stdout, "image/jpeg")
+    except (OSError, subprocess.TimeoutExpired):
+        # The video publisher checks channel authorization on every segment.
+        pass
+
+
 def relay(config, fixture=None):
     endpoint = ingest_endpoint(config["endpoint"], fixture)
-    headers = {"Authorization": "Bearer " + config["key"], "Content-Type": "video/mp2t"}
-    client = request.build_opener(NoRedirect)
+    direct = bool(fixture or config.get("direct_ingest"))
+    video = SegmentUpload(endpoint, config["key"], direct)
+    snapshots = SegmentUpload(endpoint, config["key"], direct)
+    bitrate = int(config.get("max_video_kbps", 1600))
+    if not 128 <= bitrate <= 1600:
+        raise ValueError("Expected video bitrate ceiling between 128 and 1600 kbps")
     if fixture:
         source = ["-re", "-stream_loop", "-1", "-i", str(Path(fixture).resolve())]
     else:
@@ -66,13 +127,19 @@ def relay(config, fixture=None):
                 "-map", "0:v:0", *audio, "-vf", filters,
                 "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "veryfast",
                 "-tune", "zerolatency", "-threads", "2", "-g", "40", "-keyint_min", "40",
-                "-sc_threshold", "0", "-maxrate", "1600k", "-bufsize", "3200k",
-                "-f", "hls", "-hls_time", "2", "-hls_list_size", "5",
+                "-sc_threshold", "0", "-maxrate", f"{bitrate}k", "-bufsize", f"{bitrate * 2}k",
+                "-f", "hls", "-hls_time", "2", "-hls_list_size", "9",
                 "-hls_flags", "delete_segments+temp_file+omit_endlist",
                 "-hls_start_number_source", "epoch_us", "-hls_segment_filename",
                 "part-%d.ts", "live.m3u8"]
         # FFmpeg error output can contain camera credentials.
         proc = subprocess.Popen(args, cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        worker = ThreadPoolExecutor(max_workers=1)
+        snapshot = None
+        last_report = time.monotonic()
+        sent = skipped = retries = 0
+        max_gap = 0.0
+        last_ack = None
         try:
             last = -1
             while proc.poll() is None:
@@ -88,34 +155,36 @@ def relay(config, fixture=None):
                 if not playlist.exists():
                     continue
                 parts = re.findall(r"#EXTINF:([\d.]+),[^\n]*\npart-(\d+)\.ts", playlist.read_text())
-                for duration, seq in parts[-3:]:
+                for duration, seq in (parts[-2:] if last < 0 else parts):
                     if int(seq) <= last:
                         continue
                     try:
                         body = Path(root, "part-" + seq + ".ts").read_bytes()
-                        put = request.Request(endpoint + "/" + seq + "?duration=" + duration,
-                                              body, headers, method="PUT")
-                        with client.open(put, timeout=5) as response:
-                            if response.status != 204:
-                                raise OSError("Ingest unavailable")
+                        suffix = "/" + seq + "?duration=" + duration
+                        video.put(suffix, body, "video/mp2t")
+                        now = time.monotonic()
+                        if last_ack is not None:
+                            max_gap = max(max_gap, now - last_ack)
+                            skipped += int(seq) - last - 1
+                        last_ack = now
                         last = int(seq)
-                        if last % 3 == 0:
-                            frame = subprocess.run(
-                                [args[0], "-loglevel", "error", "-i", "pipe:0", "-frames:v", "1",
-                                 "-vf", "scale=480:-2", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"],
-                                input=body, capture_output=True, timeout=4)
-                            if frame.returncode == 0 and 0 < len(frame.stdout) <= 192000:
-                                jpeg = request.Request(put.full_url, frame.stdout,
-                                    {**headers, "Content-Type": "image/jpeg"}, method="PUT")
-                                with client.open(jpeg, timeout=4):
-                                    pass
-                    except error.HTTPError as exc:
-                        if exc.code in (401, 403):
-                            raise PermissionError("单元已停播或推流密钥已更新") from None
-                        break
-                    except (OSError, subprocess.TimeoutExpired):
+                        sent += 1
+                        if last % 3 == 0 and (snapshot is None or snapshot.done()):
+                            snapshot = worker.submit(send_snapshot, args[0], snapshots, suffix, body)
+                        if now - last_report >= 30:
+                            print(f"video segments={sent} skipped={skipped} retries={retries} max_ack_gap={max_gap:.1f}s", file=sys.stderr, flush=True)
+                            sent = skipped = retries = 0
+                            max_gap = 0.0
+                            last_report = now
+                    except PermissionError:
+                        raise
+                    except OSError:
+                        retries += 1
                         break
         finally:
+            worker.shutdown(wait=True, cancel_futures=True)
+            video.close()
+            snapshots.close()
             proc.terminate()
             try:
                 proc.wait(timeout=3)

@@ -604,6 +604,20 @@ import Vision
         point(0.8, 0.40).press(forDuration: 0.06, thenDragTo: point(0.2, 0.41))
         XCTAssertTrue(app.buttons["profile.follow"].waitForExistence(timeout: 6))
         press("返回")
+        // The same real fixture stream must play in all three paged feeds.
+        let playing = app.staticTexts["直播中"].firstMatch
+        app.swipeUp()
+        XCTAssertTrue(playing.waitForExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["看全缸"].exists)
+        app.buttons["看全缸"].tap()
+        XCTAssertTrue(app.buttons["铺满屏幕"].exists)
+        capture("unit-camera-discover-inline")
+        press("我的爱宠")
+        XCTAssertTrue(playing.waitForExistence(timeout: 30))
+        press("直播")
+        XCTAssertTrue(playing.waitForExistence(timeout: 30))
+        capture("unit-camera-live-tab")
+        press("遇见")
         press("直播间")
         XCTAssertTrue(app.staticTexts["直播中"].waitForExistence(timeout: 35))
         let mute = app.switches["静音播放"]

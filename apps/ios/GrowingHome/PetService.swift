@@ -88,6 +88,19 @@ struct PetChannel: Codable, Identifiable {
   }
 }
 
+struct FeedLiveRoom: Decodable, Equatable {
+  struct Pet: Decodable, Equatable { let id, name: String }
+  let pets: [Pet]
+
+  func card(for pet: Pet) -> PetChannel {
+    PetChannel(id: "unit-live:" + pet.id, species: "", age: "", count: 0, hearts: 0, days: 0,
+               following: false, loved: false, greeted: false, petId: pet.id, clip: nil,
+               name: pet.name, title: pets.map(\.name).joined(separator: " · "), intro: nil,
+               format: "live", liveNote: nil, capability: nil, pages: nil, saves: nil, saved: nil,
+               adoption: nil, owner: nil)
+  }
+}
+
 struct PetTimeline: Codable {
   let username, today: String
   var groups: [PetChannel]
@@ -340,7 +353,14 @@ final class PetService: NSObject, URLSessionTaskDelegate {
     }
     return data
   }
-  struct LiveRoom: Decodable { let state: String; let channel, path: String?; let expires: Double? }
+  func liveDirectory(token: String) async throws -> [FeedLiveRoom] {
+    struct Directory: Decodable { let rooms: [FeedLiveRoom] }
+    return try JSONDecoder().decode(Directory.self, from: await send("live-directory", token: token)).rooms
+  }
+  struct LiveRoom: Decodable {
+    struct Water: Decodable { let at, celsius: Double }
+    let water: [Water]?
+    let state: String; let channel, path: String?; let expires: Double? }
   func liveRoom(pet: String, token: String) async throws -> LiveRoom {
     guard pet.wholeMatch(of: #/[A-Za-z0-9-]{1,40}/#) != nil else { throw Issue.api("INPUT") }
     return try JSONDecoder().decode(LiveRoom.self, from: await send("live?pet=" + pet, token: token))

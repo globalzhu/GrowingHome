@@ -5,7 +5,7 @@ import {
   answerQuestion,
   mountKeeperFilms,
 } from "./pet-keeper";
-import { liveRoom } from "./unit-live";
+import { liveDirectory, liveRoom } from "./unit-live";
 import type { Express } from "express";
 import { z } from "zod";
 import {
@@ -188,6 +188,7 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
           "POST /keeper/ask",
           "POST /keeper/observe",
           "GET /live",
+          "GET /live-directory",
           "POST /chat",
           "POST /send",
           "POST /interact",
@@ -228,6 +229,7 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
           question = pending.job;
           return pending.job ? null : pending;
         }
+        if (route === "GET /live-directory") return liveDirectory(sql, env);
         if (route === "GET /live")
           return liveRoom(
             sql,

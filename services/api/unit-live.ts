@@ -98,6 +98,9 @@ const ingressKey = (env: Runtime, channel: string) =>
   sign(env.secret, "unit-ingest:" + channel);
 type Segment = {
   jpeg?: Buffer;
+  mediaSequence: number;
+  discontinuities: number;
+  startsDiscontinuity: boolean;
   seq: number;
   seconds: number;
   body: Buffer;
@@ -204,6 +207,15 @@ const ticket = (
   sid: string,
   exp: number,
 ) => sign(env.secret, ["unit-view", channel, pet, sid, exp].join(":"));
+export async function liveDirectory(sql: SQL, env: Runtime) {
+  const rooms = await sql<{ channel: string; pets: { id: string; name: string }[] }>(
+    `select l.channel, jsonb_agg(jsonb_build_object('id',p.id,'name',coalesce(p.content->>'name',p.id)) order by p.sort_order,p.id) pets
+     from (${active}) l join gh_unit_live_pages m using(kit_id) join gh_trial_pets p on p.id=m.pet_id
+     where p.published group by l.channel order by min(p.sort_order),l.channel`,
+  );
+  const media = ring(env);
+  return { rooms: rooms.filter(r => (media.get(r.channel)?.length ?? 0) >= 2).map(r => ({ pets: r.pets })) };
+}
 export async function liveRoom(
   sql: SQL,
   env: Runtime,
@@ -375,15 +387,19 @@ export function mountUnitStream(app: Express, db: Store, env: Runtime) {
         res.sendStatus(seq === last.seq ? 204 : 409);
         return;
       }
-      const next = last?.seq === seq - 1 ? items : [];
+      const next = items;
+      const gap = !!last && last.seq !== seq - 1;
       next.push({
         seq,
+        mediaSequence: last ? last.mediaSequence + 1 : seq,
+        discontinuities: (last?.discontinuities ?? 0) + Number(gap),
+        startsDiscontinuity: gap,
         seconds: Number(req.query.duration),
         body,
         at: env.now(),
       });
-      map.set(channel, next.slice(-7));
-      if (r.collect && next.length >= 3 && seq % 3 === 0) {
+      map.set(channel, next.slice(-14));
+      if (r.collect && next.length >= 3 && next.at(-3)!.seq === seq - 2 && seq % 3 === 0) {
         const parts = next.slice(-3);
         let silent: Buffer[];
         try {
@@ -461,6 +477,8 @@ export function mountUnitStream(app: Express, db: Store, env: Runtime) {
       return;
     }
     if (file === "index.m3u8") {
+      const window = items.slice(-7);
+      const first = window[0];
       res
         .type("application/vnd.apple.mpegurl")
         .send(
@@ -468,8 +486,10 @@ export function mountUnitStream(app: Express, db: Store, env: Runtime) {
             "#EXTM3U",
             "#EXT-X-VERSION:3",
             "#EXT-X-TARGETDURATION:2",
-            "#EXT-X-MEDIA-SEQUENCE:" + items[0].seq,
-            ...items.flatMap((x) => [
+            "#EXT-X-MEDIA-SEQUENCE:" + first.mediaSequence,
+            "#EXT-X-DISCONTINUITY-SEQUENCE:" + (first.discontinuities - Number(first.startsDiscontinuity)),
+            ...window.flatMap((x) => [
+              ...(x.startsDiscontinuity ? ["#EXT-X-DISCONTINUITY"] : []),
               "#EXTINF:" + x.seconds.toFixed(3) + ",",
               x.seq + ".ts",
             ]),
