@@ -113,6 +113,7 @@ export function trialRoutes(route: typeof import("./registry").route) {
         choices: z.array(z.object({ id: z.string(), name: z.string() })),
         cameras: z.array(z.object({ id: z.string(), name: z.string() })),
         online: z.boolean(),
+        water: z.array(z.object({ asset: z.string(), at: z.number(), celsius: z.number() })),
         reels: z.array(
           z.object({ id: z.uuid(), at: z.number(), visible: z.boolean() }),
         ),

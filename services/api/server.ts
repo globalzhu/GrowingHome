@@ -111,10 +111,11 @@ export async function server(
             req.path.startsWith("/staff/")))
       ))
         return reject(404, "NOT_FOUND");
+      const water = options.mobile && req.method === "PUT" && /^\/app\/v1\/camera-ingest\/[0-9a-f-]{36}\/water$/.test(req.path);
       const ingest = options.mobile && req.method === "PUT" && /^\/app\/v1\/camera-ingest\/[0-9a-f-]{36}\/\d{1,16}$/.test(req.path);
       if (
         req.method === "OPTIONS" ||
-        (((!read && !ingest) || req.headers.origin !== undefined) &&
+        (((!read && !ingest && !water) || req.headers.origin !== undefined) &&
           req.headers.origin !== origin.origin)
       )
         return reject(403, "FORBIDDEN");

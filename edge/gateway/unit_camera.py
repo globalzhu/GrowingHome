@@ -15,14 +15,30 @@ class NoRedirect(request.HTTPRedirectHandler):
         return None
 
 
-def relay(config, fixture=None):
-    endpoint = config["endpoint"].rstrip("/")
+def ingest_endpoint(endpoint, fixture=None):
+    endpoint = endpoint.rstrip("/")
     url = parse.urlsplit(endpoint)
     local_test = fixture and url.hostname == "127.0.0.1" and url.scheme == "http"
     if not (url.scheme == "https" or local_test) or url.query or url.fragment or url.username:
         raise ValueError("Invalid ingest endpoint")
     if not re.fullmatch(r"/app/v1/camera-ingest/[0-9a-f-]{36}", url.path):
         raise ValueError("Invalid unit channel")
+    return endpoint
+
+
+def water_label(config):
+    try:
+        value = json.loads(Path(config["water_state"]).read_text())
+        age = time.time() - value["at"] / 1000
+        if value["asset"] == config["water_asset"] and 0 <= age < 30 and -55 <= value["celsius"] <= 125:
+            return f'水温  {value["celsius"]:.1f} °C'
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return "水温  等待探头"
+
+
+def relay(config, fixture=None):
+    endpoint = ingest_endpoint(config["endpoint"], fixture)
     headers = {"Authorization": "Bearer " + config["key"], "Content-Type": "video/mp2t"}
     client = request.build_opener(NoRedirect)
     if fixture:
@@ -35,8 +51,19 @@ def relay(config, fixture=None):
     with tempfile.TemporaryDirectory(prefix="unit-camera-") as root:
         audio = (["-map", "0:a:0?", "-c:a", "aac", "-ac", "1", "-ar", "48000", "-b:a", "80k"]
                  if config.get("audio") is True else ["-an"])
+        filters = "fps=20,scale='min(1280,iw)':-2"
+        label = Path(root, "water.txt")
+        previous = None
+        if config.get("water_state"):
+            previous = water_label(config)
+            label.write_text(previous)
+            filters += ",drawtext=textfile=water.txt:reload=5:expansion=none:fontcolor=white:fontsize=28:x=16:y=h-th-16:box=1:boxcolor=black@0.65:boxborderw=7"
+            if config.get("water_font"):
+                font = Path(config["water_font"]).resolve(strict=True)
+                Path(root, "overlay-font").symlink_to(font)
+                filters += ":fontfile=overlay-font"
         args = [config.get("ffmpeg", "ffmpeg"), "-nostdin", "-loglevel", "error", *source,
-                "-map", "0:v:0", *audio, "-vf", "fps=20,scale='min(1280,iw)':-2",
+                "-map", "0:v:0", *audio, "-vf", filters,
                 "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "veryfast",
                 "-tune", "zerolatency", "-threads", "2", "-g", "40", "-keyint_min", "40",
                 "-sc_threshold", "0", "-maxrate", "1600k", "-bufsize", "3200k",
@@ -50,6 +77,13 @@ def relay(config, fixture=None):
             last = -1
             while proc.poll() is None:
                 time.sleep(.3)
+                if config.get("water_state"):
+                    current = water_label(config)
+                    if current != previous:
+                        pending = label.with_suffix(".tmp")
+                        pending.write_text(current)
+                        pending.replace(label)
+                        previous = current
                 playlist = Path(root, "live.m3u8")
                 if not playlist.exists():
                     continue

@@ -257,6 +257,7 @@ void onMessage(char* topic, byte* payload, unsigned int length) {
 void ensureWifi() {
   if (WiFi.status() == WL_CONNECTED) {
     if (!otaStarted) {
+      Serial.printf("Wi-Fi connected, IP=%s\n", WiFi.localIP().toString().c_str());
       ArduinoOTA.setHostname(HOSTNAME);
       ArduinoOTA.setPassword(OTA_PASSWORD);
       ArduinoOTA.begin();
@@ -272,7 +273,7 @@ void ensureWifi() {
 }
 
 void ensureMqtt() {
-  if (WiFi.status() != WL_CONNECTED || mqtt.connected()) return;
+  if (!MQTT_HOST[0] || WiFi.status() != WL_CONNECTED || mqtt.connected()) return;
   if (millis() - lastMqttTry < 5000) return;
   lastMqttTry = millis();
   String clientId = String(HOSTNAME) + "-" + String((uint32_t)ESP.getEfuseMac(), HEX);
@@ -341,6 +342,11 @@ void loop() {
   }
   if (dsPending && now - lastDsRequest >= 500) {
     for (int i = 0; i < 2; i++) waterTemp[i] = i < probeCount ? ds.getTempC(probes[i]) : NAN;
+    if (probeCount > 0 && isfinite(waterTemp[0]) && waterTemp[0] >= -55.0f && waterTemp[0] <= 125.0f) {
+      Serial.printf("probe_1_c=%.3f\n", waterTemp[0]);
+    } else {
+      Serial.println("probe_1_c=unavailable");
+    }
     dsPending = false;
   }
 

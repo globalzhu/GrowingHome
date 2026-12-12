@@ -26783,6 +26783,28 @@
                     "online": {
                       "type": "boolean"
                     },
+                    "water": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "asset": {
+                            "type": "string"
+                          },
+                          "at": {
+                            "type": "number"
+                          },
+                          "celsius": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "asset",
+                          "at",
+                          "celsius"
+                        ]
+                      }
+                    },
                     "reels": {
                       "type": "array",
                       "items": {
@@ -26816,6 +26838,7 @@
                     "choices",
                     "cameras",
                     "online",
+                    "water",
                     "reels"
                   ]
                 }

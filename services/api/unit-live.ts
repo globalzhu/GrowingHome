@@ -16,12 +16,37 @@ import type { SQL, Store } from "./db";
 // segments are remuxed. Copy timestamps so adjacent diary segments stay aligned.
 async function silentDiarySegment(bytes: Buffer): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    const ffmpeg = process.env.FFMPEG || (existsSync("infra/ecs/bin/ffmpeg") ? "infra/ecs/bin/ffmpeg" : "ffmpeg");
-    const proc = spawn(ffmpeg, [
-      "-nostdin", "-v", "error", "-protocol_whitelist", "pipe", "-f", "mpegts", "-copyts",
-      "-i", "pipe:0", "-map", "0:v:0", "-c:v", "copy", "-an", "-mpegts_copyts", "1",
-      "-muxdelay", "0", "-f", "mpegts", "pipe:1",
-    ], { stdio: ["pipe", "pipe", "ignore"] });
+    const ffmpeg =
+      process.env.FFMPEG ||
+      (existsSync("infra/ecs/bin/ffmpeg") ? "infra/ecs/bin/ffmpeg" : "ffmpeg");
+    const proc = spawn(
+      ffmpeg,
+      [
+        "-nostdin",
+        "-v",
+        "error",
+        "-protocol_whitelist",
+        "pipe",
+        "-f",
+        "mpegts",
+        "-copyts",
+        "-i",
+        "pipe:0",
+        "-map",
+        "0:v:0",
+        "-c:v",
+        "copy",
+        "-an",
+        "-mpegts_copyts",
+        "1",
+        "-muxdelay",
+        "0",
+        "-f",
+        "mpegts",
+        "pipe:1",
+      ],
+      { stdio: ["pipe", "pipe", "ignore"] },
+    );
     const chunks: Buffer[] = [];
     let size = 0;
     const timeout = setTimeout(() => proc.kill("SIGKILL"), 4000);
@@ -34,7 +59,8 @@ async function silentDiarySegment(bytes: Buffer): Promise<Buffer> {
     proc.stdin.on("error", () => {}); // Process exit reports rejected inputs.
     proc.once("close", (code) => {
       clearTimeout(timeout);
-      if (code === 0 && size && size <= 3 * 1024 * 1024) resolve(Buffer.concat(chunks));
+      if (code === 0 && size && size <= 3 * 1024 * 1024)
+        resolve(Buffer.concat(chunks));
       else reject(new Error("Invalid diary video"));
     });
     proc.stdin.end(bytes);
@@ -53,6 +79,21 @@ const eligible = `select k.id kit, a.id asset, coalesce(a.data->>'model',p.data-
 const active = `select l.* from gh_unit_live l join (${eligible}) e on e.kit=l.kit_id and e.asset=l.asset_id where l.enabled`;
 export const publishedUnitCamera = `select l.* from (${active}) l join gh_unit_live_pages m using(kit_id)
  join gh_trial_pets p on p.id=m.pet_id where p.published and p.id=$1`;
+// Authorize measurements against the current unit, publication and installed probe.
+const waterProbe = `select l.kit_id, l.channel, a.id asset_id from (${active}) l
+ join gh_unit_kits k on k.id=l.kit_id cross join lateral jsonb_array_elements(k.data->'parts') part
+ join equipment_assets a on a.id=part->>'asset'
+ where part->>'role'='use' and a.plan_id='GH-015'
+ and a.data#>>'{inventory,in_stock}'='true' and a.data#>>'{inventory,condition}'='normal'
+ and a.data->>'state' not in ('disabled','retired','returned','maintenance')`;
+export async function unitWater(sql: SQL, kit: string, now: number) {
+  return sql<{ asset: string; at: number; celsius: number }>(
+    `select w.asset_id asset,w.observed_ms::float8 at,w.celsius from gh_unit_water w
+     join (${waterProbe}) p using(kit_id,asset_id,channel)
+     where w.kit_id=$1 and w.observed_ms between $2 and $3 order by w.asset_id`,
+    [kit, now - 30000, now + 2000],
+  );
+}
 const ingressKey = (env: Runtime, channel: string) =>
   sign(env.secret, "unit-ingest:" + channel);
 type Segment = {
@@ -116,6 +157,7 @@ export async function unitLiveAdmin(
       ).map((r) => r.pet_id),
       choices,
       cameras,
+      water: await unitWater(c.sql, kit, c.now),
       reels: await c.sql(
         "select id,at_ms::float8 at,visible from gh_keeper_reels where kit_id=$1 order by at_ms desc limit 30",
         [kit],
@@ -174,6 +216,7 @@ export async function liveRoom(
   const exp = env.now() + 15 * 60000;
   return {
     state: "live",
+    water: await unitWater(sql, r.kit_id, env.now()),
     channel: r.channel,
     expires: exp,
     path: `live-stream/${pet}/${sid}/${exp}/${ticket(env, r.channel, pet, sid, exp)}/index.m3u8`,
@@ -196,6 +239,59 @@ export async function unitFrame(sql: SQL, env: Runtime, kit: string) {
     : null;
 }
 export function mountUnitStream(app: Express, db: Store, env: Runtime) {
+  app.put("/app/v1/camera-ingest/:channel/water", async (req, res) => {
+    const channel = String(req.params.channel);
+    if (
+      !/^[a-f0-9-]{36}$/.test(channel) ||
+      !equal(
+        req.get("authorization") ?? "",
+        "Bearer " + ingressKey(env, channel),
+      )
+    ) {
+      res.sendStatus(403);
+      return;
+    }
+    const { asset, at, celsius } = req.body ?? {};
+    const now = env.now();
+    if (
+      typeof asset !== "string" ||
+      asset.length > 100 ||
+      !Number.isSafeInteger(at) ||
+      at < now - 30000 ||
+      at > now + 2000 ||
+      !Number.isFinite(celsius) ||
+      celsius < -55 ||
+      celsius > 125
+    ) {
+      res.sendStatus(422);
+      return;
+    }
+    const allowed = await db.tx(async (sql) => {
+      const [probe] = await sql(
+        `select kit_id from (${waterProbe}) p where channel=$1 and asset_id=$2`,
+        [channel, asset],
+      );
+      if (!probe) return false;
+      const saved = await sql(
+        `insert into gh_unit_water(kit_id,asset_id,channel,observed_ms,celsius) values($1,$2,$3,$4,$5)
+        on conflict(kit_id,asset_id) do update set channel=excluded.channel,observed_ms=excluded.observed_ms,celsius=excluded.celsius
+        where gh_unit_water.channel<>excluded.channel or gh_unit_water.observed_ms<excluded.observed_ms returning asset_id`,
+        [probe.kit_id, asset, channel, at, celsius],
+      );
+      if (saved.length) {
+        await sql(
+          `insert into gh_keeper_memory(pet_id,kit_id,kind,source,slot,observed_ms,detail)
+          select pet_id,kit_id,'telemetry',$2,($3::bigint/3600000)::text,$3,jsonb_build_object('water_temperature_c',$4::float8)
+          from gh_unit_live_pages where kit_id=$1
+          on conflict(pet_id,kit_id,kind,source,slot) do update set observed_ms=excluded.observed_ms,detail=excluded.detail
+          where gh_keeper_memory.observed_ms<excluded.observed_ms`,
+          [probe.kit_id, asset, at, celsius],
+        );
+      }
+      return true;
+    });
+    res.sendStatus(allowed ? 204 : 403);
+  });
   app.put(
     "/app/v1/camera-ingest/:channel/:seq",
     async (req, res, next) => {
@@ -291,7 +387,9 @@ export function mountUnitStream(app: Express, db: Store, env: Runtime) {
         const parts = next.slice(-3);
         let silent: Buffer[];
         try {
-          silent = await Promise.all(parts.map(part => silentDiarySegment(part.body)));
+          silent = await Promise.all(
+            parts.map((part) => silentDiarySegment(part.body)),
+          );
         } catch {
           // Keep serving live video. A later valid window can provide the diary.
           res.sendStatus(204);

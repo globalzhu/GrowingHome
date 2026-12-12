@@ -2,7 +2,7 @@ import { z } from "zod";
 import { deny, Failure, uuid, type Context } from "./base";
 import type { Store } from "./db";
 import { careModel } from "../../packages/contracts/mobile-trial";
-import { unitFrame } from "./unit-live";
+import { unitFrame, unitWater } from "./unit-live";
 const line = z.string().trim().min(1).max(400);
 const findings = z.strictObject({
   feeding: z.strictObject({
@@ -133,6 +133,12 @@ export async function unitAdvice(op: string, c: Context) {
       ? [{ asset: s.asset, at: s.at, readings: values }]
       : [];
   });
+  for (const sample of await unitWater(sql, k, now)) {
+    const index = readings.findIndex(r => r.asset === sample.asset);
+    const reading = { asset: sample.asset, at: sample.at, readings: { water_temperature_c: sample.celsius } };
+    if (index < 0) readings.push(reading);
+    else if (readings[index].at <= sample.at) readings[index] = reading;
+  }
   const frame = await unitFrame(sql, c.env, k);
   if (!frame && !readings.length) deny(409, "NO_FRESH_EVIDENCE");
   const evidence = {

@@ -9,6 +9,7 @@ type Publication = {
   choices: Choice[];
   cameras: Choice[];
   online: boolean;
+  water?: { asset: string; at: number; celsius: number }[];
   reels: { id: string; at: number; visible: boolean }[];
 };
 type Draft = Pick<Publication, "revision" | "asset" | "enabled" | "pets">;
@@ -111,6 +112,18 @@ export function UnitLive({ desk, unit }: { desk: Desk; unit: string }) {
                 ? "等待摄像头画面"
                 : "未开播"}
           </span>
+          <p>
+            水温 ·{" "}
+            {data.water?.length
+              ? data.water
+                  .map(
+                    (w) =>
+                      `${w.celsius.toFixed(1)} °C（${w.asset}，采于 ${new Date(w.at).toLocaleTimeString()}）`,
+                  )
+                  .join("、")
+              : "暂无近期读数"}{" "}
+            <small>点击「刷新状态」读取最新样本</small>
+          </p>
           <label>
             单元摄像头
             <select
