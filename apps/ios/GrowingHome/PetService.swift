@@ -314,7 +314,7 @@ final class PetService: NSObject, URLSessionTaskDelegate {
     completionHandler: @escaping (URLRequest?) -> Void
   ) { completionHandler(nil) }
 
-  private func send(_ path: String, token: String? = nil, body: [String: String]? = nil, window: Bool = false)
+  private func send(_ path: String, token: String? = nil, body: [String: String]? = nil, window: Bool = false, encoded: Data? = nil)
     async throws -> Data
   {
     var request = URLRequest(
@@ -332,11 +332,11 @@ final class PetService: NSObject, URLSessionTaskDelegate {
     #endif
     if let token { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
     if window { request.setValue("window-v1", forHTTPHeaderField: "X-GH-Catalog") }
-    if let body {
+    if let payload = try encoded ?? body.map({ try JSONEncoder().encode($0) }) {
       request.httpMethod = "POST"
       request.setValue(Self.origin, forHTTPHeaderField: "Origin")
       request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-      request.httpBody = try JSONEncoder().encode(body)
+      request.httpBody = payload
     }
     let (data, response) = try await (path == "keeper/ask" ? modelTransport : transport).data(for: request, delegate: self)
     if !Self.fixturePrefix.isEmpty, let expected = Self.fixturePrefix.split(separator: "/").last,
@@ -361,6 +361,15 @@ final class PetService: NSObject, URLSessionTaskDelegate {
     struct Water: Decodable { let at, celsius: Double }
     let water: [Water]?
     let state: String; let channel, path: String?; let expires: Double? }
+  func powerUnits(token: String) async throws -> [PowerUnit] {
+    struct ListResponse: Decodable { let units: [PowerUnit] }
+    return try JSONDecoder().decode(ListResponse.self, from: await send("unit-power", token: token)).units
+  }
+  func switchOutlet(kit: String, outlet: Int, expected: Bool, token: String) async throws {
+    struct Command: Encodable { let request, kit: String; let outlet: Int; let expected, on: Bool }
+    let command = Command(request: UUID().uuidString, kit: kit, outlet: outlet, expected: expected, on: !expected)
+    _ = try await send("unit-power/switch", token: token, encoded: JSONEncoder().encode(command))
+  }
   func liveRoom(pet: String, token: String) async throws -> LiveRoom {
     guard pet.wholeMatch(of: #/[A-Za-z0-9-]{1,40}/#) != nil else { throw Issue.api("INPUT") }
     return try JSONDecoder().decode(LiveRoom.self, from: await send("live?pet=" + pet, token: token))

@@ -170,6 +170,7 @@ class Hub:
             "mode": snap["mode"],
             "node": snap["node"],
             "readings": r,
+            "fresh_readings": self.state.fresh_readings(self.state.node_offline_s),
             "water_temp": round(sum(temps) / len(temps), 2) if temps else None,
             "devices": {name: dict(snap["devices"].get(name, {}), label=sw.cfg.get("label", name),
                                    driver=sw.driver, dp=sw.cfg.get("dp"), power_scope=sw.cfg.get("power_scope"))

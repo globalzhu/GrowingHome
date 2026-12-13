@@ -5,6 +5,7 @@ import {
   answerQuestion,
   mountKeeperFilms,
 } from "./pet-keeper";
+import { edgePoll, memberPower } from "./unit-power";
 import { liveDirectory, liveRoom } from "./unit-live";
 import type { Express } from "express";
 import { z } from "zod";
@@ -66,6 +67,10 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
       const { limit, after } = req.query;
       const now = env.now(),
         today = day(now + 8 * 3600000);
+      if (route === "POST /power-edge") {
+        res.json(await db.tx(sql => edgePoll(sql, req.headers.authorization, req.body, now)));
+        return;
+      }
       if (route === "GET /publication") {
         const revision = await db.tx(publicationRevision);
         res.json({ revision });
@@ -183,6 +188,8 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
       if (
         ![
           "GET /home",
+          "GET /unit-power",
+          "POST /unit-power/switch",
           "GET /search",
           "GET /keeper",
           "POST /keeper/ask",
@@ -212,6 +219,8 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
           [digest(token), now],
         );
         if (!u) deny(401, "SIGN_IN");
+        if (route === "GET /unit-power" || route === "POST /unit-power/switch")
+          return memberPower(sql, u.user_id, now, route.startsWith("POST") ? req.body : undefined);
         if (route === "GET /search") return searchTrialCatalogue(sql, u.user_id, env.secret, req.query);
         if (route === "GET /keeper")
           return keeperHome(

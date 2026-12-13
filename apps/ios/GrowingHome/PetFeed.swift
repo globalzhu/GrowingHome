@@ -28,6 +28,7 @@ struct PetFeed: View {
     case search, library
     var id: String { rawValue }
   }
+  @State private var showPower = false
   @State private var contextPet: PetChannel?
   @AppStorage(TrialMediaAudio.muteKey) private var muted = false
   @State private var clean = false
@@ -436,6 +437,7 @@ struct PetFeed: View {
   }
   var body: some View {
     playbackChanges
+      .sheet(isPresented: $showPower) { if let token { UnitPowerPanel(token: token) } }
       #if DEBUG
       .onAppear { FriendsSwitchProbe.shared.prepareScreenMeasurement() }
       #endif
@@ -715,7 +717,11 @@ struct PetFeed: View {
           .padding(.trailing, 8)
       }
       .overlay(alignment: .leading) {
-        if let origin = profileOrigin {
+        if mine && signedIn && profileOrigin == nil && searchOrigin == nil && memberPets.pets.count <= 1 {
+          Button { showPower = true } label: {
+            Image(systemName: "powerplug").frame(width: 44, height: 44)
+          }.accessibilityLabel("饲养单元设备").padding(.leading, 6)
+        } else if let origin = profileOrigin {
           Button {
             searchPreview = origin.preview
             feedMode = origin.mode
@@ -743,6 +749,7 @@ struct PetFeed: View {
             .padding(.leading, 8)
         } else if mine && memberPets.pets.count > 1 {
           Menu {
+            Button("饲养单元设备") { showPower = true }
             ForEach(memberPets.pets) { pet in
               Button {
                 selectedPetID = pet.petIdentity

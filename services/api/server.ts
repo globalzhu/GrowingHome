@@ -3,6 +3,7 @@ import { mountUnitStream } from "./unit-live";
 import { mountMobile } from "./mobile";
 import {mountTrialMedia} from "./trial-media";
 import {trialDesk} from "./mobile-trial";
+import {powerAdmin} from "./unit-power";
 import {unitKits} from "./unit-kits";
 import { equipment } from "./equipment";
 import { aquatic } from "./aquatic";
@@ -261,6 +262,7 @@ export async function server(
               const data =
                 (await unitAdvice(op,c)) ??
                 (await trialDesk(op, c, mediaDir)) ??
+                (await powerAdmin(op, c)) ??
                 (await unitKits(op, c)) ??
                 (await equipment(op, c)) ??
                 (await aquatic(op, c)) ??
