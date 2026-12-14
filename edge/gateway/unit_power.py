@@ -2,6 +2,7 @@
 import json
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
@@ -18,6 +19,12 @@ class NoRedirect(HTTPRedirectHandler):
 remote = build_opener(NoRedirect())
 local = build_opener(ProxyHandler({}), NoRedirect())
 
+# Keep normal polls apart on metering strips. A command has a 12 s lifetime,
+# and ECS hides readings after 15 s. Only a receipt needs a faster follow-up.
+POLL_SECONDS = 5
+RECEIPT_SECONDS = 2
+READ_RETRY_SECONDS = (2, 5, 10, 20, 30)
+
 
 def api(opener, url, token, payload=None):
     parts = urlsplit(url)
@@ -26,7 +33,13 @@ def api(opener, url, token, payload=None):
     if payload is not None:
         headers["Content-Type"] = "application/json"
         data = json.dumps(payload).encode()
-    with opener.open(Request(url, data=data, headers=headers), timeout=5) as response:
+    try:
+        response = opener.open(Request(url, data=data, headers=headers), timeout=5)
+    except HTTPError as error:
+        # HTTPError also owns the response stream, including on rejected polls.
+        error.close()
+        raise
+    with response:
         return json.load(response)
 
 
@@ -43,7 +56,7 @@ _READ_FAILURES = {
     "connect": "局域网连接失败",
     "offline": "局域网设备不可达",
     "timeout": "设备响应超时",
-    "session": "设备会话未建立，请核对密钥与协议版本",
+    "session": "设备会话协商失败",
     "decode": "设备回复解码失败",
     "no_data": "设备未返回读数",
     "reply": "设备回复异常",
@@ -56,6 +69,11 @@ def _read_failure(error):
     if isinstance(error, ValueError):
         return "三路开关状态不完整"
     return "设备读取失败"
+
+
+def _log(message):
+    timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    print(timestamp, message, file=sys.stderr, flush=True)
 
 
 def heater_bound(cfg):
@@ -83,6 +101,8 @@ def execute(cfg, cmd):
     outlet, on = cmd["outlet"], cmd["on"]
     if type(outlet) is not int or outlet not in (1, 2, 3) or type(on) is not bool:
         return "blocked"
+    if time.time() * 1000 >= cmd["expires"]:
+        return "blocked"
     if states(cfg)[outlet - 1] == on:
         return "blocked"
     if outlet == 1 and on and not heat_ready(cfg):
@@ -107,9 +127,12 @@ def run(cfg):
     receipt = None
     failures = 0
     last_issue = None
-    next_log = 0
+    next_log = 0.0
+    failed_cycles = 0
+    outage_start = 0.0
+    last_success = None
     while True:
-        delay = 2
+        delay = POLL_SECONDS
         stage = "read"
         try:
             reading = states(cfg)
@@ -121,10 +144,16 @@ def run(cfg):
                 payload["receipt"] = receipt
             cmd = api(remote, cfg["endpoint"], cfg["key"], payload)["command"]
             receipt = None
+            now = time.monotonic()
             if last_issue:
-                print("插排三路读取及上报已恢复", file=sys.stderr, flush=True)
+                _log(f"插排三路读取及上报已恢复，连续失败 {failed_cycles} 次，距首次失败 {now - outage_start:.1f} 秒")
                 last_issue = None
+                failed_cycles = 0
+            elif last_success is None:
+                _log(f"插排首次上报成功，空闲采集间隔 {POLL_SECONDS} 秒")
+            last_success = now
             if cmd:
+                delay = RECEIPT_SECONDS
                 stage = "command"
                 receipt = {"id": cmd["id"], "status": "unknown"}
                 receipt["status"] = execute(cfg, cmd)
@@ -133,20 +162,35 @@ def run(cfg):
                 # Keep a pending receipt until a full read can accompany it.
                 # It must not force fast retries for the duration of an outage.
                 failures += 1
-                if failures > 4:
-                    delay = (4, 8, 16, 30)[min(failures - 5, 3)]
+                delay = READ_RETRY_SECONDS[min(failures, len(READ_RETRY_SECONDS)) - 1]
                 issue = _read_failure(exc)
             elif stage == "report":
                 issue = "云端拒绝上报" if isinstance(exc, HTTPError) and 400 <= exc.code < 500 else "云端上报失败"
             else:
                 issue = "开关操作结果不确定，等待回读"
             now = time.monotonic()
+            if not failed_cycles:
+                outage_start = now
+            failed_cycles += 1
             if issue != last_issue or now >= next_log:
-                print("插排采集暂缓", issue, file=sys.stderr, flush=True)
+                last = "本次启动后尚未上报" if last_success is None else f"距上次上报 {now - last_success:.1f} 秒"
+                _log(f"插排采集暂缓 {issue}，连续失败 {failed_cycles} 次，{last}，{delay} 秒后重试")
                 last_issue = issue
                 next_log = now + 300
         time.sleep(delay)
 
 
+def main(path):
+    # On the Mac/Linux gateway, keep one collector per pairing file even if
+    # another process is started manually alongside the service.
+    import fcntl
+    with Path(path).open(encoding="utf-8") as pairing:
+        try:
+            fcntl.flock(pairing, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit("该配对文件已有插排采集进程运行") from None
+        run(json.load(pairing))
+
+
 if __name__ == "__main__":
-    run(json.loads(Path(sys.argv[1]).read_text()))
+    main(sys.argv[1])

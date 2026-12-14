@@ -68,8 +68,31 @@ def test_probe_only_returns_dps_and_configures_timeout(device):
     device.set_socketRetryLimit.assert_called_once_with(1)
     device.set_sendRetryLimit.assert_called_once_with(0)
     device.set_version.assert_called_once_with(3.5)
+    device.set_socketPersistent.assert_called_once_with(False)
+    device.close.assert_called_once()
     device.set_status.assert_not_called()
     device.set_value.assert_not_called()
+
+
+def test_failed_read_closes_before_next_session_and_releases_lock(device):
+    device.status.side_effect = [TimeoutError(CFG["local_key"]), {"dps": {1: True}}]
+    with pytest.raises(DeviceError):
+        probe(CFG)
+    assert probe(CFG) == {"1": True}
+    assert [c for c in device.method_calls if c[0] in ("status", "close")] == [
+        call.status(), call.close(), call.status(), call.close(),
+    ]
+    device.set_status.assert_not_called()
+
+
+def test_close_exception_does_not_leak_secrets_or_hold_lock(device):
+    device.close.side_effect = [OSError(CFG["local_key"]), None]
+    device.status.return_value = {"dps": {"1": True}}
+    cfg = dict(CFG, timeout_s=0.1)
+    with pytest.raises(DeviceError) as err:
+        probe(cfg)
+    assert CFG["local_key"] not in str(err.value)
+    assert probe(cfg) == {"1": True}
 
 
 @pytest.mark.parametrize("code, reason", [

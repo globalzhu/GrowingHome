@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 import threading
 from collections import Counter
+from collections.abc import Mapping
 from contextlib import contextmanager
 from weakref import WeakValueDictionary
 
@@ -21,7 +22,7 @@ except Exception:  # noqa: BLE001
     tinytuya = None
 
 
-_locks = WeakValueDictionary()
+_locks: WeakValueDictionary[str, threading.Lock] = WeakValueDictionary()
 _registry_lock = threading.Lock()
 _READ_REASONS = {
     "900": "decode", "901": "connect", "902": "timeout", "904": "decode",
@@ -52,6 +53,7 @@ def _connection(cfg: dict, *, feeder: bool = False):
             lock = _locks.setdefault(cfg["device_id"], threading.Lock())
         if not lock.acquire(timeout=timeout):
             raise DeviceError("涂鸦设备正忙，请稍后再试")
+        d = None
         try:
             cls = tinytuya.Device if feeder else tinytuya.OutletDevice
             d = cls(cfg["device_id"], cfg["ip"], cfg["local_key"])
@@ -71,7 +73,12 @@ def _connection(cfg: dict, *, feeder: bool = False):
             d.set_version(version)
             yield d
         finally:
-            lock.release()
+            # SDK 正常情况下会关闭短连接。发生异常时也要先释放会话，再允许下一次访问。
+            try:
+                if d is not None:
+                    d.close()
+            finally:
+                lock.release()
     except DeviceError:
         raise
     except Exception:
@@ -144,13 +151,13 @@ def _meter(raw, scale) -> float | None:
     return value if scale > 0 and math.isfinite(value) and value >= 0 else None
 
 
-def poll_switches(switches: dict[str, Switch]) -> dict[str, dict]:
+def poll_switches(switches: Mapping[str, Switch]) -> dict[str, dict]:
     """每台设备读一次。共用的计量 DP 只在明确标为整排总量的那一路展示。"""
     groups: dict[str, dict[str, TuyaSwitch]] = {}
     for name, switch in switches.items():
         if isinstance(switch, TuyaSwitch):
             groups.setdefault(switch.cfg.get("device_id", ""), {})[name] = switch
-    result = {}
+    result: dict[str, dict] = {}
     for group in groups.values():
         cfg = next(iter(group.values())).cfg
         try:
