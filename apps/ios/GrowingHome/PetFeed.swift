@@ -5,6 +5,7 @@ import SwiftUI
 @MainActor private final class FeedPlaybackSession: ObservableObject {
   let playback = TrialPlayback()
   let album = TrialAlbumAudio()
+  let live = LivePlayback()
 }
 
 // Begin laying out the destination while a signed-in user is pressing its tab.
@@ -41,6 +42,8 @@ struct PetFeed: View {
   private var canPlay: Bool { scene == .active && !paused && !sheet && panel == nil && !authorOpen && contextPet == nil }
   @State private var panel: Panel?
   @State private var searchAfterLogin = false
+  @State private var liveAfterLogin = false
+  @State private var loginAfterRoom = false
   @State private var adoptionAfterLogin: String?
   private struct SearchOrigin {
     let tab: Tab
@@ -190,7 +193,7 @@ struct PetFeed: View {
         ZStack {
           // Keep the bounded collection view across tab switches. Playback still stops
           // off Home. Backgrounding or a memory warning releases the hidden pager.
-          if tab == .home || (scene == .active && !pressured && signedIn) {
+          if tab == .home || (scene == .active && !pressured && signedIn && current?.format != "live") {
             pager(footerHeight: bottom)
               .foregroundStyle(timeline == nil || !channels.isEmpty ? Color.white : PetPalette.text)
               .tint(timeline == nil || !channels.isEmpty ? Color.white : PetPalette.accent)
@@ -311,6 +314,8 @@ struct PetFeed: View {
           returnPet = nil
           if searchAfterLogin && signedIn { panel = .search }
           searchAfterLogin = false
+          if liveAfterLogin && signedIn { selectFeed(.live) }
+          liveAfterLogin = false
           if let id = adoptionAfterLogin, signedIn {
             adoptionPet = allCards.exactCard(id)
             if adoptionPet == nil { notice = "未找到爱宠主页，请刷新后重试。" }
@@ -348,34 +353,44 @@ struct PetFeed: View {
           }.tint(PetPalette.accent)
         }
       }
-      .fullScreenCover(item: $live) { c in
-        Group {
-          if let token {
-            LiveRoomFeed(entry: c, rooms: rooms, token: token, close: { live = nil })
-          }
+      .fullScreenCover(item: $live, onDismiss: {
+        if loginAfterRoom {
+          loginAfterRoom = false
+          if token == nil { sheet = true }
         }
-        .safeAreaInset(edge: .bottom) {
-          if let cap = c.capability {
-            VStack(spacing: 3) {
-              Button(cap == "feed" ? "演示喂食" : "演示灯光互动") { act(cap, c) }.disabled(busy)
-              Text(errorText ?? notice ?? "内测虚拟设备 · 每只每日一次，仅生成演示回执。").font(.caption)
-            }.frame(maxWidth: .infinity).padding(6).foregroundStyle(.white).background(.black)
-          }
+      }) { c in
+        if let token {
+          LiveRoomFeed(entry: c, rooms: rooms, token: token, stream: session.live, close: { live = nil },
+                       action: { kind, card in act(kind, card) }, busy: busy, feedback: errorText ?? notice)
         }
       }
   }
 
   private var monitoredFeed: some View {
     petSheets
+      .onReceive(session.live.expiredSession) { expired in
+        if token == expired { handle(PetService.Issue.api("SIGN_IN")) }
+      }
       .task(id: scene == .active && tab == .home && signedIn && online ? token : nil) {
         guard scene == .active, tab == .home, signedIn, online, let token else { return }
         while !Task.isCancelled {
-          if let list = try? await api.liveDirectory(token: token), !Task.isCancelled, self.token == token, rooms != list {
-            let previous = cardList
-            rooms = list
-            rebuildLiveCards()
-            selected = cardList.retainedSelection(selected, from: previous)
-          }
+          do {
+            let list = try await api.liveDirectory(token: token)
+            guard !Task.isCancelled, self.token == token else { return }
+            if rooms != list {
+              let previous = cardList
+              rooms = list
+              rebuildLiveCards()
+              selected = cardList.retainedSelection(selected, from: previous)
+              if feedMode == .live, live == nil, let first = liveCards.channels.first {
+                selectFeed(.discover)
+                openLive(first)
+              }
+            }
+          } catch PetService.Issue.api("SIGN_IN") {
+            if self.token == token { handle(PetService.Issue.api("SIGN_IN")) }
+            return
+          } catch { /* Keep the current directory during transient network failures. */ }
           do { try await Task.sleep(for: .seconds(12)) } catch { return }
         }
       }
@@ -441,6 +456,7 @@ struct PetFeed: View {
     monitoredFeed
       .task(id: tab == .home) {
         guard tab != .home else { return }
+        session.live.stop()
         do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
         guard !Task.isCancelled, tab != .home else { return }
         playback.release()
@@ -466,7 +482,7 @@ struct PetFeed: View {
         visibleSince = ProcessInfo.processInfo.systemUptime
         updatePlayback()
       }
-      .onChange(of: scene) { if scene != .active { resetBoost() } }
+      .onChange(of: scene) { if scene != .active { resetBoost(); session.live.stop() } }
   }
   var body: some View {
     playbackChanges
@@ -623,8 +639,10 @@ struct PetFeed: View {
       if c.format == "live" {
         Color.black
         if let token, c.id == current?.id, tab == .home, scene == .active, live == nil, canPlay, keeperPet == nil, adoptionPet == nil, peer == nil {
-          UnitLivePlayer(pet: c.petIdentity, token: token, note: c.liveNote, title: c.title ?? c.displayName, bottomInset: footerHeight + 12,
-                         enterRoom: feedMode == .live ? nil : { openLive(c) })
+          UnitLivePlayer(stream: session.live, pet: c.petIdentity, token: token, note: c.liveNote,
+                         title: c.title ?? c.displayName,
+                         insets: EdgeInsets(top: 0, leading: 0, bottom: footerHeight, trailing: 0),
+                         enterRoom: { openLive(c) })
         } else if !signedIn {
           Button("登录观看直播") { account() }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -850,7 +868,13 @@ struct PetFeed: View {
   private func selectFeed(_ mode: FeedMode) {
     if workOrigin != nil { leaveWork() }
     if mode != .discover && !signedIn {
+      liveAfterLogin = mode == .live
       account()
+      return
+    }
+    if mode == .live, let first = liveCards.channels.first {
+      let same = liveCards.channels.first { $0.petIdentity == current?.petIdentity }
+      openLive(same ?? first)
       return
     }
     if profileOrigin != nil { closeAuthor(); profileOrigin = nil }
@@ -1298,9 +1322,11 @@ struct PetFeed: View {
       return
     }
     if code == "SIGN_IN" && token != nil {
+      let closingRoom = live != nil
       try? PetSession.save(nil)
       discardMemberState()
-      sheet = true
+      loginAfterRoom = closingRoom
+      sheet = !closingRoom
       catalogueRefresh.request()
       refreshCatalogueWhenReady()
     }
@@ -1396,6 +1422,7 @@ struct PetFeed: View {
     relatedCards = PetFeedCards()
     allCards = PetFeedCards()
     memberPets = MemberPetFeeds()
+    session.live.stop()
     rooms = []
     rebuildLiveCards()
     selectedPetID = nil
@@ -1419,6 +1446,7 @@ struct PetFeed: View {
     searchOrigin = nil
     searchPreview = nil
     searchAfterLogin = false
+    liveAfterLogin = false
     adoptionAfterLogin = nil
     sheet = false
     feedMode = .discover

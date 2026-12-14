@@ -5,7 +5,11 @@ struct LiveRoomFeed: View {
   let entry: PetChannel
   let rooms: [FeedLiveRoom]
   let token: String
+  let stream: LivePlayback
   let close: () -> Void
+  let action: (String, PetChannel) -> Void
+  let busy: Bool
+  let feedback: String?
   @State private var selected: String?
 
   var body: some View {
@@ -19,18 +23,16 @@ struct LiveRoomFeed: View {
       PetPager(ids: ids, selected: current, revision: 0, visible: true, refresh: {}, select: { selected = $0 }) { index in
         let card = cards[index]
         if card.petIdentity == current {
-          UnitLivePlayer(pet: current, token: token, note: card.liveNote, title: card.displayName + "的直播间",
-                         bottomInset: safe.safeAreaInsets.bottom + 16)
+          UnitLivePlayer(stream: stream, pet: current, token: token, note: card.liveNote,
+                         title: card.displayName, insets: safe.safeAreaInsets, close: close,
+                         demo: card.capability.map { kind in
+                           .init(kind: kind, busy: busy, feedback: feedback) { action(kind, card) }
+                         })
         } else { Color.black }
       }
       .ignoresSafeArea()
-      .overlay(alignment: .topLeading) {
-        Button(action: close) {
-          Label("返回", systemImage: "chevron.left")
-            .font(.subheadline.bold()).padding(.horizontal, 14).frame(height: 44)
-            .background(.black.opacity(0.52), in: Capsule())
-        }.foregroundStyle(.white).padding(.leading).accessibilityIdentifier("live.close")
-      }
+      .statusBarHidden()
+      .persistentSystemOverlays(.hidden)
     }.background(Color.black).onChange(of: ids) {
       if let selected, !ids.contains(selected) { self.selected = nil }
     }

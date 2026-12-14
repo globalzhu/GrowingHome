@@ -141,8 +141,15 @@ await app.listen(0, "127.0.0.1");
 const backend = await app.getUrl();
 // The simulator can time out one room-status request while HLS keeps delivering.
 let pendingTimeout: (() => void) | undefined;
+const simulatorPlaylists = new Set<string>();
 const bridge = createServer((req, res) => {
   const path = (req.url ?? "/").replace("/trial-check/" + fixture, "");
+  if (req.url?.startsWith("/trial-check/" + fixture + "/app/v1/live-stream/") && path.endsWith("/index.m3u8"))
+    simulatorPlaylists.add(path);
+  if (req.url === "/trial-check/" + fixture + "/test/playlist-count") {
+    res.writeHead(200).end(String(simulatorPlaylists.size));
+    return;
+  }
   if (req.url === "/trial-check/" + fixture + "/test/room-timeout" && req.method === "POST") {
     pendingTimeout = () => res.writeHead(204).end();
     res.once("close", () => { pendingTimeout = undefined; });
@@ -360,9 +367,14 @@ try {
     (await call("live?pet=" + pet, token)).json();
   assert.equal((await status("razor")).state, "offline");
   const audibleCamera = join(tmp, "camera.mp4");
+  // Landscape like a tank camera. Opposite corner marks expose unintended cropping or flipping.
+  const image = process.argv.includes("--portrait") ? ["-c:v", "copy"] : [
+    "-vf", "crop=704:396,drawbox=x=0:y=0:w=26:h=26:color=red:t=fill,drawbox=x=iw-26:y=ih-26:w=26:h=26:color=blue:t=fill",
+    "-c:v", "libx264", "-threads", "2", "-preset", "veryfast",
+  ];
   await exec(ffmpeg, ["-v", "error", "-i", resolve("apps/ios/GrowingHome/Bloom.mp4"),
     "-f", "lavfi", "-i", "sine=frequency=660", "-map", "0:v:0", "-map", "1:a:0",
-    "-c:v", "copy", "-c:a", "aac", "-shortest", audibleCamera]);
+    ...image, "-c:a", "aac", "-shortest", audibleCamera]);
   const start = () =>
     spawn(
       "python3",

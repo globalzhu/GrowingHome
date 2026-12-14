@@ -635,13 +635,27 @@ import Vision
         let playing = app.staticTexts["直播中"].firstMatch
         app.swipeUp()
         XCTAssertTrue(playing.waitForExistence(timeout: 30))
-        XCTAssertTrue(app.buttons["看全缸"].exists)
-        app.buttons["看全缸"].tap()
+        let portrait = app.buttons["看全缸"].exists
+        if portrait { app.buttons["看全缸"].tap() }
         XCTAssertTrue(app.buttons["铺满屏幕"].exists)
         capture("unit-camera-discover-inline")
+        if !portrait {
+            app.buttons["铺满屏幕"].tap()
+            XCTAssertTrue(app.buttons["看全缸"].exists)
+        }
         tapInViewport(app.buttons["live.enter"])
         XCTAssertTrue(app.buttons["live.close"].waitForExistence(timeout: 8))
         XCTAssertTrue(playing.waitForExistence(timeout: 30))
+        let env = ProcessInfo.processInfo.environment
+        let port = try XCTUnwrap(env["GH_TRIAL_LOCAL_PORT"])
+        let fixtureID = try XCTUnwrap(env["GH_TRIAL_FIXTURE"])
+        let fixtureBase = "http://127.0.0.1:" + port + "/trial-check/" + fixtureID + "/test/"
+        let count = try XCTUnwrap(URL(string: fixtureBase + "playlist-count"))
+        let reused = expectation(description: "preview and room share the same authorized playlist")
+        URLSession.shared.dataTask(with: count) { data, _, _ in
+            if data == Data("1".utf8) { reused.fulfill() }
+        }.resume()
+        wait(for: [reused], timeout: 6)
         tapInViewport(app.buttons["live.power"])
         let heater = app.buttons["live.power.1"], pump = app.buttons["live.power.2"]
         let lamp = app.buttons["live.power.3"]
@@ -663,28 +677,57 @@ import Vision
         press("我的爱宠")
         XCTAssertTrue(playing.waitForExistence(timeout: 30))
         press("直播")
+        let closeLive = app.buttons["live.close"]
+        XCTAssertTrue(closeLive.waitForExistence(timeout: 8))
         XCTAssertTrue(playing.waitForExistence(timeout: 30))
+        let resolution = app.staticTexts["live.resolution"]
+        XCTAssertTrue(resolution.waitForExistence(timeout: 5))
+        XCTAssertEqual(resolution.label, portrait ? "720 × 1440" : "704 × 396")
+        XCTAssertTrue(app.buttons[portrait ? "看全缸" : "铺满屏幕"].exists)
         XCTAssertTrue(app.buttons["live.power"].exists)
         capture("unit-camera-live-tab")
+        point(0.5, 0.5).tap()
+        XCTAssertTrue(closeLive.waitForNonExistence(timeout: 4))
+        point(0.5, 0.5).tap()
+        XCTAssertTrue(closeLive.waitForExistence(timeout: 4))
+        let effects = app.buttons["live.effects"]
+        tapInViewport(effects)
+        for look in ["暖阳", "柔光", "原画", "清透"] {
+            press(look)
+            XCTAssertEqual(effects.value as? String, look)
+            XCTAssertTrue(playing.exists)
+            capture("unit-camera-look-" + look)
+        }
+        tapInViewport(effects)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        XCTAssertGreaterThan(app.frame.width, app.frame.height)
+        XCTAssertTrue(playing.waitForExistence(timeout: 6))
+        let canvas = app.buttons["live.canvas"].frame
+        XCTAssertEqual(canvas.width, app.frame.width, accuracy: 2)
+        XCTAssertEqual(canvas.height, app.frame.height, accuracy: 2)
+        let landscape = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        landscape.name = "unit-camera-wide"
+        landscape.lifetime = .keepAlways
+        add(landscape)
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertLessThan(app.frame.width, app.frame.height)
+        tapInViewport(closeLive)
         press("遇见")
         press("直播间")
         XCTAssertTrue(app.staticTexts["直播中"].waitForExistence(timeout: 35))
-        let mute = app.switches["静音播放"]
+        let mute = app.buttons["live.mute"]
         XCTAssertTrue(mute.waitForExistence(timeout: 3))
         let initial = mute.value as? String
-        let control = mute.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5))
-        control.tap()
+        tapInViewport(mute)
         let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value != %@", initial ?? ""), object: mute)
         XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 3), .completed)
-        control.tap()
+        tapInViewport(mute)
         XCTAssertEqual(mute.value as? String, initial)
         capture("unit-camera-playing")
         // Signal the loopback relay to hold one status request until the app times out.
         // HLS segments continue throughout. The player must survive the failed poll.
-        let env = ProcessInfo.processInfo.environment
-        let port = try XCTUnwrap(env["GH_TRIAL_LOCAL_PORT"])
-        let fixtureID = try XCTUnwrap(env["GH_TRIAL_FIXTURE"])
-        let signalURL = try XCTUnwrap(URL(string: "http://127.0.0.1:" + port + "/trial-check/" + fixtureID + "/test/room-timeout"))
+        let signalURL = try XCTUnwrap(URL(string: fixtureBase + "room-timeout"))
         var signalRequest = URLRequest(url: signalURL, timeoutInterval: 20)
         signalRequest.httpMethod = "POST"
         let interrupted = expectation(description: "one status poll timed out")
@@ -694,7 +737,7 @@ import Vision
         wait(for: [interrupted], timeout: 22)
         RunLoop.current.run(until: Date().addingTimeInterval(0.4))
         XCTAssertTrue(app.staticTexts["直播中"].exists, "Room polling interrupted a valid media stream")
-        press("返回")
+        tapInViewport(closeLive)
         XCTAssertTrue(app.buttons["遇见"].waitForExistence(timeout: 5))
         let keeper = app.buttons["keeper.open.razor"]
         XCTAssertTrue(keeper.waitForExistence(timeout: 5)); keeper.tap()

@@ -84,8 +84,9 @@ class SegmentUpload:
 def send_snapshot(ffmpeg, uploader, suffix, body):
     try:
         frame = subprocess.run(
-            [ffmpeg, "-loglevel", "error", "-i", "pipe:0", "-frames:v", "1",
-             "-vf", "scale=480:-2", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"],
+            [ffmpeg, "-loglevel", "error", "-threads", "1", "-i", "pipe:0", "-frames:v", "1",
+             "-filter_threads", "1", "-vf", "scale=480:-2", "-f", "image2pipe",
+             "-c:v", "mjpeg", "-threads", "1", "pipe:1"],
             input=body, capture_output=True, timeout=4)
         if frame.returncode == 0 and 0 < len(frame.stdout) <= 192000:
             uploader.put(suffix, frame.stdout, "image/jpeg")
@@ -94,14 +95,42 @@ def send_snapshot(ffmpeg, uploader, suffix, body):
         pass
 
 
+def encoding_args(config, overlay=""):
+    bitrate = int(config.get("max_video_kbps", 1600))
+    if not 128 <= bitrate <= 3200:
+        raise ValueError("Expected video bitrate ceiling between 128 and 3200 kbps")
+    audio = (["-map", "0:a:0?", "-c:a", "aac", "-ac", "1", "-ar", "48000", "-b:a", "80k"]
+             if config.get("audio") is True else ["-an"])
+    # Avoid duplicating frames from e.g. 15 fps cameras. The fallback covers
+    # sources without a usable nominal rate. Keep the existing 20 fps ceiling.
+    filters = ("fps='if(between(source_fps,5,20),source_fps,20)',"
+               "scale='trunc(min(1280,iw)/2)*2':-2:flags=lanczos" + overlay)
+    # Time-based IDRs keep the two-second boundaries independent of source fps.
+    # Three consecutive segments also make up the six-second silent diary.
+    return ["-map", "0:v:0", *audio, "-filter_threads", "2", "-vf", filters,
+            "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "veryfast",
+            "-tune", "zerolatency", "-threads", "2", "-g", "40", "-sc_threshold", "0",
+            "-force_key_frames", "expr:gte(t,n_forced*2)", "-forced-idr", "1",
+            "-crf", "22" if bitrate <= 1600 else "20",
+            "-maxrate", f"{bitrate}k", "-bufsize", f"{bitrate * 2}k",
+            "-f", "hls", "-hls_time", "2", "-hls_list_size", "4",
+            "-hls_flags", "delete_segments+temp_file+omit_endlist",
+            "-hls_start_number_source", "epoch_us", "-hls_segment_filename",
+            "part-%d.ts", "live.m3u8"]
+
+
+def next_segment(playlist, last):
+    # Recheck after every blocking PUT. Preserve consecutive segments during
+    # short stalls, but never replay an entire stale playlist after an outage.
+    parts = re.findall(r"#EXTINF:([\d.]+),[^\n]*\npart-(\d+)\.ts", playlist)
+    return next(((duration, int(seq)) for duration, seq in parts[-2:] if int(seq) > last), None)
+
+
 def relay(config, fixture=None):
     endpoint = ingest_endpoint(config["endpoint"], fixture)
     direct = bool(fixture or config.get("direct_ingest"))
     video = SegmentUpload(endpoint, config["key"], direct)
     snapshots = SegmentUpload(endpoint, config["key"], direct)
-    bitrate = int(config.get("max_video_kbps", 1600))
-    if not 128 <= bitrate <= 1600:
-        raise ValueError("Expected video bitrate ceiling between 128 and 1600 kbps")
     if fixture:
         source = ["-re", "-stream_loop", "-1", "-i", str(Path(fixture).resolve())]
     else:
@@ -110,28 +139,19 @@ def relay(config, fixture=None):
             raise ValueError("Expected local RTSP camera")
         source = ["-rtsp_transport", "tcp", "-timeout", "8000000", "-i", camera]
     with tempfile.TemporaryDirectory(prefix="unit-camera-") as root:
-        audio = (["-map", "0:a:0?", "-c:a", "aac", "-ac", "1", "-ar", "48000", "-b:a", "80k"]
-                 if config.get("audio") is True else ["-an"])
-        filters = "fps=20,scale='min(1280,iw)':-2"
+        overlay = ""
         label = Path(root, "water.txt")
         previous = None
         if config.get("water_state"):
             previous = water_label(config)
             label.write_text(previous)
-            filters += ",drawtext=textfile=water.txt:reload=5:expansion=none:fontcolor=white:fontsize=28:x=16:y=h-th-16:box=1:boxcolor=black@0.65:boxborderw=7"
+            overlay = ",drawtext=textfile=water.txt:reload=5:expansion=none:fontcolor=white:fontsize=28:x=16:y=h-th-16:box=1:boxcolor=black@0.65:boxborderw=7"
             if config.get("water_font"):
                 font = Path(config["water_font"]).resolve(strict=True)
                 Path(root, "overlay-font").symlink_to(font)
-                filters += ":fontfile=overlay-font"
-        args = [config.get("ffmpeg", "ffmpeg"), "-nostdin", "-loglevel", "error", *source,
-                "-map", "0:v:0", *audio, "-vf", filters,
-                "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "veryfast",
-                "-tune", "zerolatency", "-threads", "2", "-g", "40", "-keyint_min", "40",
-                "-sc_threshold", "0", "-maxrate", f"{bitrate}k", "-bufsize", f"{bitrate * 2}k",
-                "-f", "hls", "-hls_time", "2", "-hls_list_size", "9",
-                "-hls_flags", "delete_segments+temp_file+omit_endlist",
-                "-hls_start_number_source", "epoch_us", "-hls_segment_filename",
-                "part-%d.ts", "live.m3u8"]
+                overlay += ":fontfile=overlay-font"
+        args = [config.get("ffmpeg", "ffmpeg"), "-nostdin", "-loglevel", "error",
+                "-threads", "2", *source, *encoding_args(config, overlay)]
         # FFmpeg error output can contain camera credentials.
         proc = subprocess.Popen(args, cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         worker = ThreadPoolExecutor(max_workers=1)
@@ -142,45 +162,63 @@ def relay(config, fixture=None):
         last_ack = None
         try:
             last = -1
+            playlist = Path(root, "live.m3u8")
+            manifest = ""
+            last_change = last_report
+            retry_delay = .25
+            next_label = last_report + .5
             while proc.poll() is None:
-                time.sleep(.3)
-                if config.get("water_state"):
+                now = time.monotonic()
+                if config.get("water_state") and now >= next_label:
+                    next_label = now + .5
                     current = water_label(config)
                     if current != previous:
                         pending = label.with_suffix(".tmp")
                         pending.write_text(current)
                         pending.replace(label)
                         previous = current
-                playlist = Path(root, "live.m3u8")
-                if not playlist.exists():
+                try:
+                    updated = playlist.read_text()
+                except FileNotFoundError:
+                    updated = ""
+                if updated and updated != manifest:
+                    manifest, last_change = updated, now
+                elif now - last_change > 20:
+                    # FFmpeg may still be alive when the input stops delivering
+                    # frames. Let the supervisor re-open the source.
+                    print("video stalled; restarting capture", file=sys.stderr, flush=True)
+                    return
+                segment = next_segment(manifest, last)
+                if segment is None:
+                    time.sleep(.1)
                     continue
-                parts = re.findall(r"#EXTINF:([\d.]+),[^\n]*\npart-(\d+)\.ts", playlist.read_text())
-                for duration, seq in (parts[-2:] if last < 0 else parts):
-                    if int(seq) <= last:
-                        continue
-                    try:
-                        body = Path(root, "part-" + seq + ".ts").read_bytes()
-                        suffix = "/" + seq + "?duration=" + duration
-                        video.put(suffix, body, "video/mp2t")
-                        now = time.monotonic()
-                        if last_ack is not None:
-                            max_gap = max(max_gap, now - last_ack)
-                            skipped += int(seq) - last - 1
-                        last_ack = now
-                        last = int(seq)
-                        sent += 1
-                        if last % 3 == 0 and (snapshot is None or snapshot.done()):
-                            snapshot = worker.submit(send_snapshot, args[0], snapshots, suffix, body)
-                        if now - last_report >= 30:
-                            print(f"video segments={sent} skipped={skipped} retries={retries} max_ack_gap={max_gap:.1f}s", file=sys.stderr, flush=True)
-                            sent = skipped = retries = 0
-                            max_gap = 0.0
-                            last_report = now
-                    except PermissionError:
-                        raise
-                    except OSError:
-                        retries += 1
-                        break
+                duration, seq = segment
+                try:
+                    body = Path(root, f"part-{seq}.ts").read_bytes()
+                    suffix = f"/{seq}?duration={duration}"
+                    video.put(suffix, body, "video/mp2t")
+                except PermissionError:
+                    raise
+                except OSError:
+                    retries += 1
+                    time.sleep(retry_delay)
+                    retry_delay = min(2, retry_delay * 2)
+                    continue
+                retry_delay = .25
+                now = time.monotonic()
+                if last_ack is not None:
+                    max_gap = max(max_gap, now - last_ack)
+                    skipped += seq - last - 1
+                last_ack = now
+                last = seq
+                sent += 1
+                if last % 3 == 0 and (snapshot is None or snapshot.done()):
+                    snapshot = worker.submit(send_snapshot, args[0], snapshots, suffix, body)
+                if now - last_report >= 30:
+                    print(f"video segments={sent} skipped={skipped} retries={retries} max_ack_gap={max_gap:.1f}s", file=sys.stderr, flush=True)
+                    sent = skipped = retries = 0
+                    max_gap = 0.0
+                    last_report = now
         finally:
             worker.shutdown(wait=True, cancel_futures=True)
             video.close()

@@ -112,6 +112,10 @@ struct PetChannel: Codable, Identifiable {
     if clip.wholeMatch(of: #/asset-[a-f0-9]{64}\.mp4/#) != nil {
       return URL(string: PetService.apiBase + "/app/v1/assets/" + clip)
     }
+    #if DEBUG
+      // Loopback UI tests must never fetch legacy sample movies from the public origin.
+      if !PetService.fixturePrefix.isEmpty && PetService.apiBase.hasPrefix("http://127.0.0.1:") { return nil }
+    #endif
     return URL(string: PetService.origin + "/app-clips/" + clip)
   }
 }

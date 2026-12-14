@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
-import { spawn } from "node:child_process";
-import express, { type Express } from "express";
+import childProcess from "node:child_process";
+import { createHash } from "node:crypto";
+import express, { type Express, type Request, type Response } from "express";
 import {
   day,
   deny,
@@ -19,7 +20,7 @@ async function silentDiarySegment(bytes: Buffer): Promise<Buffer> {
     const ffmpeg =
       process.env.FFMPEG ||
       (existsSync("infra/ecs/bin/ffmpeg") ? "infra/ecs/bin/ffmpeg" : "ffmpeg");
-    const proc = spawn(
+    const proc = childProcess.spawn(
       ffmpeg,
       [
         "-nostdin",
@@ -98,6 +99,7 @@ const ingressKey = (env: Runtime, channel: string) =>
   sign(env.secret, "unit-ingest:" + channel);
 type Segment = {
   jpeg?: Buffer;
+  etag?: string;
   mediaSequence: number;
   discontinuities: number;
   startsDiscontinuity: boolean;
@@ -106,6 +108,45 @@ type Segment = {
   body: Buffer;
   at: number;
 };
+
+function validTransportStream(body: unknown): body is Buffer {
+  if (!Buffer.isBuffer(body) || body.length < 188 || body.length % 188 !== 0)
+    return false;
+  // A lost packet boundary in the middle of a segment also breaks decoding.
+  for (let i = 0; i < body.length; i += 188)
+    if (body[i] !== 0x47) return false;
+  return true;
+}
+
+function sendSegment(req: Request, res: Response, segment: Segment) {
+  const { body } = segment;
+  // Hash an immutable TS at most once across viewers. Never cache authorization.
+  const etag = segment.etag ??= '"' + createHash("sha256").update(body).digest("base64url") + '"';
+  res.type("video/mp2t").set({
+    "Accept-Ranges": "bytes",
+    "X-Accel-Buffering": "no",
+    ETag: etag,
+  });
+  // Resume a single partial download. Unknown ranges and stale validators
+  // fall back to the complete representation, never a mismatched suffix.
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(req.get("range") ?? "");
+  const validator = req.get("if-range");
+  if (req.method === "GET" && match && (match[1] || match[2]) &&
+      (validator === undefined || validator === etag)) {
+    const size = body.length;
+    const start = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]));
+    const end = match[1] && match[2] ? Math.min(size - 1, Number(match[2])) : size - 1;
+    if (start > end) {
+      res.status(416).set("Content-Range", "bytes */" + size).end();
+      return;
+    }
+    res.status(206).set("Content-Range", `bytes ${start}-${end}/${size}`)
+      .send(body.subarray(start, end + 1));
+    return;
+  }
+  res.send(body);
+}
+
 const buffers = new WeakMap<Runtime, Map<string, Segment[]>>();
 const stale = 18000;
 function ring(env: Runtime) {
@@ -274,6 +315,7 @@ export async function unitFrame(sql: SQL, env: Runtime, kit: string) {
     : null;
 }
 export function mountUnitStream(app: Express, db: Store, env: Runtime) {
+  const collecting = new Set<string>();
   app.put("/app/v1/camera-ingest/:channel/water", async (req, res) => {
     const channel = String(req.params.channel);
     if (
@@ -382,21 +424,19 @@ export function mountUnitStream(app: Express, db: Store, env: Runtime) {
         res.sendStatus(204);
         return;
       }
-      if (
-        !Buffer.isBuffer(body) ||
-        body.length < 188 ||
-        body.length % 188 !== 0 ||
-        body[0] !== 0x47
-      ) {
+      if (!validTransportStream(body)) {
         res.sendStatus(422);
         return;
       }
       const today = day(env.now() + 8 * 3600000);
       const [r] = await db.tx((sql) =>
         sql(
-          `select kit_id, not exists(select 1 from gh_keeper_reels r where r.kit_id=l.kit_id and r.day=$2) collect
+          `select kit_id, $3::boolean
+            and not exists(select 1 from gh_keeper_reels r where r.kit_id=l.kit_id and r.day=$2)
+            and exists(select 1 from gh_unit_live_pages m join gh_trial_pets p on p.id=m.pet_id
+              where m.kit_id=l.kit_id and p.published) collect
         from (${active}) l where channel::text=$1`,
-          [channel, today],
+          [channel, today, seq % 3 === 0],
         ),
       );
       if (!r) {
@@ -410,9 +450,8 @@ export function mountUnitStream(app: Express, db: Store, env: Runtime) {
         res.sendStatus(seq === last.seq ? 204 : 409);
         return;
       }
-      const next = items;
       const gap = !!last && last.seq !== seq - 1;
-      next.push({
+      items.push({
         seq,
         mediaSequence: last ? last.mediaSequence + 1 : seq,
         discontinuities: (last?.discontinuities ?? 0) + Number(gap),
@@ -421,19 +460,18 @@ export function mountUnitStream(app: Express, db: Store, env: Runtime) {
         body,
         at: env.now(),
       });
-      map.set(channel, next.slice(-14));
-      if (r.collect && next.length >= 3 && next.at(-3)!.seq === seq - 2 && seq % 3 === 0) {
-        const parts = next.slice(-3);
-        let silent: Buffer[];
-        try {
-          silent = await Promise.all(
-            parts.map((part) => silentDiarySegment(part.body)),
-          );
-        } catch {
-          // Keep serving live video. A later valid window can provide the diary.
-          res.sendStatus(204);
-          return;
-        }
+      map.set(channel, items.slice(-14));
+      // The uploader sends segments serially. Acknowledge as soon as the live
+      // window is readable, without waiting for FFmpeg or the archive write.
+      res.sendStatus(204);
+      if (!r.collect || items.at(-3)?.seq !== seq - 2 || collecting.has(r.kit_id))
+        return;
+      collecting.add(r.kit_id);
+      try {
+        const parts = items.slice(-3);
+        const silent: Buffer[] = [];
+        // One FFmpeg process per unit at a time, even if another window arrives.
+        for (const part of parts) silent.push(await silentDiarySegment(part.body));
         await db.tx(async (sql) => {
           const [clip] = await sql(
             `insert into gh_keeper_reels(id,kit_id,asset,day,at_ms,pets,durations)
@@ -467,8 +505,12 @@ export function mountUnitStream(app: Express, db: Store, env: Runtime) {
             [clip.kit_id],
           );
         });
+      } catch {
+        // Remux or transaction failure: retry with the next contiguous window.
+        // Never persist the original audio or send a second ingest response.
+      } finally {
+        collecting.delete(r.kit_id);
       }
-      res.sendStatus(204);
     },
   );
   app.get("/app/v1/live-stream/:pet/:sid/:exp/:mac/:file", async (req, res) => {
@@ -526,6 +568,6 @@ export function mountUnitStream(app: Express, db: Store, env: Runtime) {
       res.sendStatus(404);
       return;
     }
-    res.type("video/mp2t").send(seg.body);
+    sendSegment(req, res, seg);
   });
 }

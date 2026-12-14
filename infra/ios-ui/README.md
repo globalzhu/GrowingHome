@@ -21,6 +21,12 @@
 
 给 `infra/checks/mobile-trial-fixture.ts` 传入 `--scale` 会在本机内存库加入 360 只爱宠和 6,000 条含发布及下架状态的作品。`testLargeCatalogueGuestPagingAndMemberSearch` 验证游客跨过第 24 张卡片、反向滑回、收藏时登录并回到原片。随后在会员搜索中翻页、快速改词，核对未发布的第 6,000 条作品不可见，打开已发布的第 5,995 条作品并关注和收藏，再回到原片并从个人收藏重开该作品。夹具计数器同时核对首页续页、搜索分页、互动应答大小，以及这些操作是否触发整库读取。
 
+### Build 28 全屏直播
+
+仅在独立的测试模拟器上安装有钥匙串权限的 Debug 包。设置 `GH_CAMERA_SIM` 为该模拟器的 UDID，`FFMPEG` 指向本机 FFmpeg，然后运行 `node --import tsx infra/checks/unit-camera.ts --ios`。本机临时库、回环服务、文件视频和模拟排插共同提供数据。勿使用已登录的「懒阳窝·云端」。
+
+默认测试横向 704 × 396 画面。在全缸模式下检查左上红色块、右下蓝色块是否都可见，换滤镜后位置不能翻转。加 `--portrait` 测试 720 × 1440 竖屏源。用例核对预览进房共用一条授权播放列表、直播标签直达全屏、清屏恢复、旋转、四种效果、静音、模拟设备操作和状态请求超时。截图记录在验收结果包里。服务器与设备实际带宽需单独评估。
+
 ### 账号设置
 
 模拟器上的 App 需要钥匙串权限。使用 Xcode 构建本机 Debug 包，保留模拟器签名。临时的 `temporary.entitlements` 只供此包使用，设置 `application-identifier` 为 `SIMULATOR0.org.growinghome.ios`，`keychain-access-groups` 数组只包含同一个字符串。下面命令中的 `workdir` 为放置该文件的本机临时目录。
