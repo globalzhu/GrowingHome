@@ -17,67 +17,134 @@ struct UnitPowerPanel: View {
   @State private var feedback: String?
   @State private var readIssue: String?
   @State private var reload = 0
+  @State private var refreshing = false
+  @Environment(\.verticalSizeClass) private var sizeClass
 
+  private var compact: Bool { sizeClass == .compact }
   private var busy: Bool { sending || pending != nil || unit?.latest?.waiting == true }
+  private var missing: [String] { unit?.outlets.filter { $0.on == nil }.map(\.label) ?? [] }
+
+  // The local clock is only for display. Only a fresh server response can
+  // supply a known state and release the unavailable switches.
+  private func lastReport(_ milliseconds: Double?) -> String {
+    guard let milliseconds, milliseconds.isFinite, milliseconds > 0 else {
+      return "暂无近期上报，恢复后自动解锁"
+    }
+    let date = Date(timeIntervalSince1970: milliseconds / 1000)
+    let calendar = Calendar(identifier: .gregorian)
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "zh_CN")
+    formatter.calendar = calendar
+    formatter.timeZone = calendar.timeZone
+    formatter.dateFormat = calendar.isDateInToday(date) ? "'今天' HH:mm" : "MM/dd HH:mm"
+    return "上次上报 \(formatter.string(from: date)) · 暂不可控"
+  }
+
   private var notice: String {
-    if !playing { return "画面恢复后可操作设备" }
+    guard let unit else { return readIssue ?? "正在读取设备状态…" }
     if let pending {
       if sending { return "正在提交\(pending.outlet.label)操作…" }
-      if unit?.latest?.id == pending.request && unit?.latest?.status == "sent" {
-        return "已发送，等待\(pending.outlet.label)回报状态…"
+      if unit.latest?.id == pending.request && unit.latest?.status == "sent" {
+        return "已发送，等待\(pending.outlet.label)回执…"
       }
-      return "正在确认\(pending.outlet.label)的状态…"
+      return "正在确认\(pending.outlet.label)状态…"
     }
-    if unit?.latest?.waiting == true { return "有操作正在执行，请稍候…" }
-    if unit?.outlets.contains(where: { $0.on == nil }) == true { return "部分读数已过期，正在刷新…" }
-    return feedback ?? "点击设备切换开关"
+    if unit.latest?.waiting == true { return "设备操作中，请稍候…" }
+    if missing.count == unit.outlets.count { return lastReport(unit.observed) }
+    if !missing.isEmpty { return missing.joined(separator: "、") + "暂无读数，暂不可控" }
+    if !playing { return "画面恢复后可操作设备" }
+    if confirmation != nil { return "请核对设备和操作" }
+    if let feedback { return feedback }
+    if let protected = unit.outlets.first(where: { !$0.available }) {
+      return "\(protected.label)启动保护中"
+    }
+    return "点按设备切换开关"
   }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      if let unit {
-        HStack {
-          Text(unit.name).font(.subheadline.bold()).lineLimit(1)
-          Spacer(minLength: 6)
-          if busy { ProgressView().controlSize(.small).tint(PetPalette.sun) }
-          Text(notice).font(.caption).multilineTextAlignment(.trailing)
-            .foregroundStyle(.white.opacity(0.86)).accessibilityIdentifier("live.power.status")
+    VStack(alignment: .leading, spacing: compact ? 4 : 8) {
+      HStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: 3) {
+          Text(unit?.name ?? "本缸设备").font(.subheadline.bold()).lineLimit(1)
+            .minimumScaleFactor(0.85)
+          status
         }
-        HStack(spacing: 8) {
-          ForEach(unit.outlets, id: \.outlet) { outlet in
-            control(outlet)
+        Spacer(minLength: 0)
+        refresh
+      }
+      if let unit {
+        // Keep both steps in the same space, including in landscape.
+        if let confirmation {
+          confirm(confirmation)
+        } else {
+          HStack(spacing: 6) {
+            ForEach(unit.outlets, id: \.outlet) { outlet in
+              control(outlet)
+            }
           }
         }
-        if let confirmation {
-          HStack(spacing: 10) {
-            Text("要\(action(confirmation))\(confirmation.label)吗？").font(.subheadline.weight(.medium))
-            Spacer(minLength: 4)
-            Button("取消") { self.confirmation = nil }.frame(minWidth: 44, minHeight: 44)
-            Button("确认") { submit(confirmation) }
-              .frame(minWidth: 58, minHeight: 44)
-              .foregroundStyle(PetPalette.mediaShade).background(PetPalette.sun, in: Capsule())
-              .accessibilityIdentifier("live.power.confirm")
-              .disabled(!playing || busy)
-          }.font(.subheadline.bold())
-        }
-      } else if let readIssue {
-        HStack {
-          Label(readIssue, systemImage: "lock.fill").font(.subheadline)
-          Spacer(minLength: 8)
-          Button("刷新") { reload += 1 }.font(.subheadline.bold()).foregroundStyle(PetPalette.sun)
-            .frame(minWidth: 44, minHeight: 44)
-        }
-      } else {
-        HStack {
-          ProgressView().tint(.white)
-          Text("正在读取本缸设备…").font(.subheadline)
-        }.frame(minHeight: 44)
       }
-    }.buttonStyle(.plain).padding(12).frame(maxWidth: .infinity, alignment: .leading)
-      .background(.black.opacity(0.63), in: .rect(cornerRadius: 20))
-      .overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(.white.opacity(0.16)) }
-      .task(id: reload) { await observe() }
-      .onChange(of: playing) { if !playing { confirmation = nil } }
+    }
+    .dynamicTypeSize(...DynamicTypeSize.xLarge)
+    .buttonStyle(.plain).foregroundStyle(.white)
+    .padding(.horizontal, 10).padding(.vertical, compact ? 6 : 10)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background {
+      // A tap on an unavailable outlet must not dismiss the panel via the video.
+      RoundedRectangle(cornerRadius: 20).fill(.black.opacity(0.76))
+        .contentShape(Rectangle()).onTapGesture {}.accessibilityHidden(true)
+    }
+    .overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(.white.opacity(0.14)).allowsHitTesting(false) }
+    .task(id: reload) { await observe() }
+    .onChange(of: playing) { if !playing { confirmation = nil } }
+  }
+
+  private var status: some View {
+    HStack(spacing: 5) {
+      if busy || (unit == nil && readIssue == nil) {
+        ProgressView().controlSize(.mini).tint(PetPalette.sun).accessibilityHidden(true)
+      } else if readIssue != nil || !missing.isEmpty {
+        Image(systemName: "lock.fill").foregroundStyle(PetPalette.sun).accessibilityHidden(true)
+      }
+      Text(notice).lineLimit(unit == nil ? 2 : 1).minimumScaleFactor(0.82)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityIdentifier("live.power.status")
+    }.font(.caption.weight(.medium)).foregroundStyle(.white.opacity(0.88))
+  }
+
+  private var refresh: some View {
+    Button {
+      confirmation = nil
+      refreshing = true
+      reload += 1
+    } label: {
+      HStack(spacing: 4) {
+        if refreshing { ProgressView().controlSize(.mini).tint(PetPalette.sun) }
+        else { Image(systemName: "arrow.clockwise") }
+        Text("刷新")
+      }.font(.caption.bold()).foregroundStyle(PetPalette.sun)
+        .padding(.horizontal, 9).frame(height: 30)
+        .background(PetPalette.sun.opacity(0.14), in: Capsule())
+        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+    }.fixedSize().disabled(refreshing || sending || (unit == nil && readIssue == nil))
+      .accessibilityLabel("刷新").accessibilityHint("重新读取设备状态")
+      .accessibilityIdentifier("live.power.refresh")
+  }
+
+  private func confirm(_ outlet: PowerUnit.Outlet) -> some View {
+    HStack(spacing: 8) {
+      Text("要\(action(outlet))\(outlet.label)吗？").font(.subheadline.weight(.medium))
+        .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+      Spacer(minLength: 0)
+      Button { confirmation = nil } label: {
+        Text("取消").frame(width: 52, height: 44).background(.white.opacity(0.13), in: Capsule())
+      }
+      Button { submit(outlet) } label: {
+        Text("确认").frame(width: 64, height: 44)
+          .foregroundStyle(PetPalette.mediaShade).background(PetPalette.sun, in: Capsule())
+      }.accessibilityIdentifier("live.power.confirm")
+        .disabled(!playing || busy || refreshing || !outlet.available)
+    }.font(.subheadline.bold()).frame(minHeight: compact ? 48 : 62)
   }
 
   private func action(_ outlet: PowerUnit.Outlet) -> String { outlet.on == true ? "关闭" : "开启" }
@@ -86,28 +153,31 @@ struct UnitPowerPanel: View {
     let on = outlet.on == true
     let icon = outlet.outlet == 1 ? "thermometer.medium" : outlet.outlet == 2 ? "bubbles.and.sparkles" : "lightbulb.fill"
     let label = outlet.on == nil ? "暂无读数" : on ? "已开启" : outlet.available ? "已关闭" : "启动保护中"
-    let selected = confirmation == outlet
     let working = pending?.outlet.outlet == outlet.outlet
+    let enabled = playing && !busy && !refreshing && outlet.available
     return Button {
       if outlet.outlet == 3 { submit(outlet) }
-      else { confirmation = selected ? nil : outlet }
+      else { confirmation = outlet }
     } label: {
-      VStack(spacing: 5) {
-        HStack {
-          Image(systemName: icon).font(.title3)
-          Spacer()
-          Image(systemName: !outlet.available ? "lock.fill" : on ? "power.circle.fill" : "power.circle")
-            .font(.title3)
+      VStack(spacing: 4) {
+        HStack(spacing: 4) {
+          Image(systemName: icon).font(.footnote.weight(.semibold))
+          Text(outlet.label).font(.subheadline.bold())
         }
-        Text(outlet.label).font(.subheadline.bold()).frame(maxWidth: .infinity, alignment: .leading)
-        Text(working ? "确认中…" : label).font(.caption).frame(maxWidth: .infinity, alignment: .leading)
-      }.lineLimit(1).minimumScaleFactor(0.8).padding(10).frame(maxWidth: .infinity)
-        .foregroundStyle(on ? PetPalette.mediaShade : .white)
-        .background(on ? PetPalette.sun : .white.opacity(0.15), in: .rect(cornerRadius: 14))
-        .overlay { if selected { RoundedRectangle(cornerRadius: 14).strokeBorder(.white, lineWidth: 2) } }
-    }.disabled(!playing || busy || !outlet.available || (confirmation != nil && !selected))
+        HStack(spacing: 3) {
+          Image(systemName: !outlet.available ? "lock.fill" : on ? "power.circle.fill" : "power.circle")
+          Text(working ? "确认中…" : label)
+        }.font(.caption2.weight(.medium)).opacity(0.88)
+      }
+      .lineLimit(1).minimumScaleFactor(0.8).padding(.horizontal, 4)
+      .frame(maxWidth: .infinity, minHeight: compact ? 48 : 62)
+      .foregroundStyle(on ? PetPalette.mediaShade : .white)
+      .background(on ? PetPalette.sun : Color.white.opacity(outlet.available ? 0.16 : 0.09),
+                  in: .rect(cornerRadius: 13))
+      .contentShape(Rectangle())
+    }.disabled(!enabled)
       .accessibilityLabel(outlet.label).accessibilityValue(working ? "确认中" : label)
-      .accessibilityHint(outlet.available ? "点按\(action(outlet))" : "")
+      .accessibilityHint(enabled ? "点按\(action(outlet))" : "")
       .accessibilityIdentifier("live.power.\(outlet.outlet)")
   }
 
@@ -116,6 +186,7 @@ struct UnitPowerPanel: View {
       do {
         let current = try await PetService.shared.powerUnit(pet: pet, channel: channel, token: token)
         try Task.checkCancellation()
+        refreshing = false
         if pending == nil && unit?.outlets != current?.outlets { feedback = nil }
         unit = current
         if let current {
@@ -143,6 +214,7 @@ struct UnitPowerPanel: View {
         }
       } catch {
         guard !Task.isCancelled else { return }
+        refreshing = false
         unit = nil
         confirmation = nil
         if case PetService.Issue.api("SIGN_IN") = error { readIssue = "请重新登录后操作设备"; return }
@@ -154,7 +226,7 @@ struct UnitPowerPanel: View {
   }
 
   private func submit(_ outlet: PowerUnit.Outlet) {
-    guard let unit, !busy, playing, outlet.available, let expected = outlet.on,
+    guard let unit, !busy, !refreshing, playing, outlet.available, let expected = outlet.on,
           unit.outlets.contains(outlet) else { return }
     confirmation = nil
     feedback = nil

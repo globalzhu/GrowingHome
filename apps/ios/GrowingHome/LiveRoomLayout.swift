@@ -16,16 +16,24 @@ enum LiveFraming: String, CaseIterable {
 }
 
 struct LiveFramingPicker: View {
-  let mode: LiveFraming?
+  let mode: LiveFraming
+  let motion: LiveMotion
   let choose: (LiveFraming) -> Void
 
   var body: some View {
     HStack(spacing: 0) {
+      if let scale = motion.crop.zoom {
+        Text(String(format: "%.1f×", scale))
+          .font(.system(size: 13, weight: .bold, design: .rounded)).monospacedDigit()
+          .foregroundStyle(PetPalette.sun).frame(width: 46, height: 26)
+          .background(PetPalette.sun.opacity(0.14), in: Capsule())
+          .accessibilityIdentifier("live.framing.zoom")
+      }
       ForEach(LiveFraming.allCases, id: \.self) { item in
-        let current = mode == item
+        let current = motion.crop.zoom == nil && mode == item
         Button { choose(item) } label: {
           Text(item.title).font(.caption.bold()).lineLimit(1)
-            .frame(minWidth: 46, minHeight: 26)
+            .frame(minWidth: 44, minHeight: 26)
             .foregroundStyle(current ? PetPalette.mediaShade : .white)
             .background(current ? PetPalette.sun : Color.clear, in: Capsule())
             .frame(height: 44).contentShape(Rectangle())
@@ -45,6 +53,10 @@ struct LiveTelemetry: View {
   let water: PetService.LiveRoom.Water?
   let resolution: String?
   var narrow = false
+
+  // Keep native dimensions for VoiceOver and the quality panel. The badge
+  // uses the short side so portrait and landscape sources have the same label.
+  var shortResolution: String?
 
   var body: some View {
     HStack(spacing: narrow ? 5 : 8) {
@@ -68,7 +80,8 @@ struct LiveTelemetry: View {
         }
       }
       if let resolution {
-        Text(resolution).foregroundStyle(.white.opacity(0.92)).accessibilityIdentifier("live.resolution")
+        Text(shortResolution ?? resolution).foregroundStyle(.white.opacity(0.92))
+          .accessibilityLabel(resolution).accessibilityIdentifier("live.resolution")
       }
     }
     .font(.system(size: narrow ? 12 : 13, weight: .semibold, design: .rounded)).monospacedDigit()

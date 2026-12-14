@@ -783,11 +783,43 @@ import Vision
         let zoomed = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "value BEGINSWITH %@", "缩放 "), object: canvas)
         XCTAssertEqual(XCTWaiter.wait(for: [zoomed], timeout: 6), .completed, "Pinch did not change the zoom")
+        let scale = app.staticTexts["live.framing.zoom"]
+        XCTAssertTrue(scale.waitForExistence(timeout: 4))
+        checkLiveFrames([scale, fit, balanced, fill, app.buttons["live.rank"]])
         capture("unit-camera-zoom")
         point(0.5, 0.5).doubleTap()
         expectValue(canvas, "全缸，水平位置 50%")
+        XCTAssertFalse(scale.exists)
         tapInViewport(balanced)
         expectValue(canvas, "适中，水平位置 50%")
+    }
+
+    private func checkPowerRecovery(_ outlets: [XCUIElement], _ signal: (String) throws -> Void) throws {
+        let status = app.staticTexts["live.power.status"]
+        let refresh = app.buttons["live.power.refresh"]
+        XCTAssertTrue(status.waitForExistence(timeout: 6))
+        XCTAssertTrue(status.label.contains("暂无近期上报"), status.label)
+        XCTAssertTrue(refresh.waitForExistence(timeout: 6))
+        XCTAssertTrue(refresh.isEnabled)
+        XCTAssertFalse(app.buttons["live.gifts"].exists)
+        checkLiveFrames(outlets + [status, refresh, app.buttons["live.power"]])
+        for outlet in outlets {
+            XCTAssertFalse(outlet.isEnabled)
+            XCTAssertEqual(outlet.value as? String, "暂无读数")
+        }
+        capture("unit-camera-power-unavailable")
+        // A finger landing on a disabled one-tap switch must neither issue a
+        // command nor pass through the panel to the underlying video gesture.
+        tapInViewport(app.buttons["live.power.3"])
+        XCTAssertFalse(app.buttons["live.power.confirm"].exists)
+        XCTAssertTrue(refresh.isHittable)
+        try signal("power-online")
+        tapInViewport(refresh)
+        let lamp = app.buttons["live.power.3"]
+        XCTAssertTrue(lamp.wait(for: \.isEnabled, toEqual: true, timeout: 8))
+        XCTAssertFalse(status.label.contains("暂无近期上报"))
+        XCTAssertTrue(app.staticTexts["live.status"].exists)
+        capture("unit-camera-power-restored")
     }
 
     func testUnitCameraPlayback() throws {
@@ -846,7 +878,11 @@ import Vision
         let heater = app.buttons["live.power.1"], pump = app.buttons["live.power.2"]
         let lamp = app.buttons["live.power.3"]
         XCTAssertTrue(lamp.waitForExistence(timeout: 8))
+        try checkPowerRecovery([heater, pump, lamp], signal)
         XCTAssertFalse(heater.isEnabled)
+        XCTAssertEqual(heater.value as? String, "启动保护中")
+        XCTAssertTrue(pump.isEnabled)
+        XCTAssertEqual(pump.value as? String, "已开启")
         XCTAssertEqual(lamp.value as? String, "已关闭")
         tapInViewport(pump)
         XCTAssertTrue(app.buttons["live.power.confirm"].waitForExistence(timeout: 4))
@@ -858,6 +894,7 @@ import Vision
         capture("unit-camera-lamp-confirmed")
         tapInViewport(app.buttons["live.power"])
         XCTAssertFalse(lamp.waitForExistence(timeout: 1))
+        XCTAssertTrue(app.buttons["live.gifts"].waitForExistence(timeout: 5))
         tapInViewport(app.buttons["live.close"])
         XCTAssertTrue(app.buttons["live.enter"].waitForExistence(timeout: 15))
         press("我的爱宠")
@@ -949,6 +986,7 @@ import Vision
             tapInViewport(quality)
             let choice = app.buttons["live.quality." + key]
             if key == "high" {
+                XCTAssertTrue(app.staticTexts["live.quality.info"].label.contains(resolution.label))
                 // The first room request starts transcoding. Wait for both variants.
                 let ready = XCTNSPredicateExpectation(
                     predicate: NSPredicate(format: "exists == true AND enabled == true"), object: smooth)

@@ -156,8 +156,11 @@ let pendingTimeout: (() => void) | undefined;
 let roomStep: ((step: string) => Promise<void>) | undefined;
 const simulatorTickets = new Set<string>();
 const simulatorPlaylists = new Set<string>();
+let switchAttempts = 0;
 const bridge = createServer((req, res) => {
   const path = (req.url ?? "/").replace("/trial-check/" + fixture, "");
+  // Count even rejected commands: a disabled control must send nothing.
+  if (req.method === "POST" && path.split("?")[0] === "/app/v1/unit-power/switch") switchAttempts++;
   const playlist = req.url?.startsWith("/trial-check/" + fixture + "/app/v1/live-stream/")
     ? /^(.+)\/([^/]+\.m3u8)(?:\?.*)?$/.exec(path) : null;
   if (req.url === "/trial-check/" + fixture + "/test/playlist-count") {
@@ -319,31 +322,41 @@ async function powerFixture(adopter: string) {
   const states = [false, true, false];
   let receipt: { id: string; status: string } | undefined;
   let stop = false;
-  const loop = (async () => {
-    while (!stop) {
-      const at = Date.now();
-      const { command } = await db.tx(sql => edgePoll(sql, "Bearer " + key,
-        { device, at, states, heatReady: false, receipt }, at));
-      receipt = undefined;
-      if (command) {
-        states[command.outlet - 1] = command.on;
-        receipt = { id: command.id, status: "confirmed" };
-      }
-      await pause(600);
+  let loop: Promise<void> | undefined;
+  async function poll() {
+    const at = Date.now();
+    const { command } = await db.tx(sql => edgePoll(sql, "Bearer " + key,
+      { device, at, states, heatReady: false, receipt }, at));
+    receipt = undefined;
+    if (command) {
+      states[command.outlet - 1] = command.on;
+      receipt = { id: command.id, status: "confirmed" };
     }
-  })();
-  return async () => {
+  }
+  async function start() {
+    assert.equal(loop, undefined);
+    await poll();
+    loop = (async () => {
+      while (!stop) {
+        await pause(600);
+        if (!stop) await poll();
+      }
+    })();
+  }
+  async function close() {
     stop = true;
     await loop;
-    await db.tx(async (sql) => {
-      await sql("delete from gh_unit_switch_requests where kit_id=$1", [unit]);
+    const requests = await db.tx(async (sql) => {
+      const rows = await sql("delete from gh_unit_switch_requests where kit_id=$1 returning outlet,desired,status", [unit]);
       await sql("delete from gh_unit_power where kit_id=$1", [unit]);
       await sql("update gh_unit_kits set data=jsonb_set(data,'{parts}',$2::jsonb) where id=$1", [unit, JSON.stringify(parts)]);
       await sql("delete from equipment_assets where id=any($1::text[])", [ids]);
       await sql("delete from equipment_plans where id=any($1::text[])", [temporaryPlans]);
+      return rows;
     });
-    return states;
-  };
+    return { states, requests };
+  }
+  return { start, close };
 }
 try {
   const context = await browser.newContext();
@@ -726,11 +739,14 @@ try {
   console.log(
     "PASS scoped keeper memories, shared daily film decoded, owner-only evidence reply and idempotent history",
   );
-  const stopPower = await powerFixture(home.me.id);
+  const power = await powerFixture(home.me.id);
+  const ios = process.argv.includes("--ios");
+  if (!ios) await power.start();
   const scoped = await (await call("unit-power?pet=razor&channel=" + room.channel, token)).json();
   assert.equal(scoped.channel, room.channel);
   assert.equal(scoped.units[0].kit, unit);
-  if (process.argv.includes("--ios")) {
+  if (ios) {
+    assert.deepEqual(scoped.units[0].outlets.map((o: {on: boolean | null}) => o.on), [null, null, null]);
     // A second, independent member watches the same camera from its sibling
     // page. Exercise the real mobile routes in both directions, not UI echoes.
     const code = nonce().slice(0, 16).toUpperCase();
@@ -778,11 +794,16 @@ try {
     // Start the peer only on the UI's signal, after the host has opened the
     // full-screen room and received a snapshot. Previews must not consume the
     // short-lived arrival, follow or gift animations.
-    const steps = ["hub", "following", "unfollowed", "join", "follow", "gift", "chat"];
+    const steps = ["power-online", "hub", "following", "unfollowed", "join", "follow", "gift", "chat"];
     let completed = 0, joined = false, delivered = false;
     roomStep = async step => {
       assert.equal(step, steps[completed]);
-      if (step === "hub") {
+      if (step === "power-online") {
+        // The first heartbeat is gated on the UI observing all three disabled
+        // outlets. Return only after the regular edge readback has committed.
+        assert.equal(switchAttempts, 0);
+        await power.start();
+      } else if (step === "hub") {
         // A prior visit may still be awaiting its last heartbeat expiry.
         // Reading the directory with a different member must not add either
         // the browsing member or the current simulator preview to the room.
@@ -898,17 +919,20 @@ try {
     }
     const result = await exited;
     roomStep = undefined;
-    const finalStates = await stopPower();
+    const { states, requests } = await power.close();
     assert.equal(result, 0);
     assert.equal(completed, steps.length);
     assert.ok(joined && delivered, "Second viewer did not receive the host reply, gift and heart");
     console.log("PASS hub previews did not join, plaza kept the host online, unit follows matched across both pages, home and room avatars matched, peer exchanged chat, gifts and hearts");
-    assert.deepEqual(finalStates, [false, true, true]);
+    assert.equal(switchAttempts, 1);
+    assert.deepEqual(requests, [{ outlet: 3, desired: true, status: "confirmed" }]);
+    assert.deepEqual(states, [false, true, true]);
+    console.log("PASS unavailable outlets and cancelled pump sent nothing; only the lamp was switched and confirmed");
     for (const name of ["index.m3u8", "standard.m3u8", "smooth.m3u8", "auto.m3u8"]) {
       assert.ok(simulatorPlaylists.has(name), "Simulator did not load " + name);
     }
   } else {
-    assert.deepEqual(await stopPower(), [false, true, false]);
+    assert.deepEqual(await power.close(), { states: [false, true, false], requests: [] });
   }
   const stopped = new Promise(resolve => edge!.once("exit", resolve));
   edge.kill();

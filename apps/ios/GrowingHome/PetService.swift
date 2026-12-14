@@ -152,6 +152,8 @@ struct PowerUnit: Decodable {
     var waiting: Bool { status == "queued" || status == "sent" }
   }
   let kit, name: String
+  // Last edge observation in milliseconds, not the time the phone polled.
+  var observed: Double? = nil
   let outlets: [Outlet]
   let latest: Receipt?
 }

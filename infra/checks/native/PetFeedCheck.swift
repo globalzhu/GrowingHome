@@ -35,7 +35,7 @@ private final class FeedFixture: URLProtocol {
                     precondition(request.httpMethod == "POST")
                     payload = #"{"id":"\#(ticket)","status":"queued"}"#
                 } else {
-                    payload = #"{"channel":"\#(channel)","units":[{"kit":"k","name":"缸","outlets":[{"outlet":1,"label":"加热器","on":false,"canStart":false},{"outlet":2,"label":"氧气泵","on":null,"canStart":false},{"outlet":3,"label":"照明灯","on":false,"canStart":true}],"latest":{"id":"\#(ticket)","status":"sent"}}]}"#
+                    payload = #"{"channel":"\#(channel)","units":[{"kit":"k","name":"缸","observed":1797212812345,"outlets":[{"outlet":1,"label":"加热器","on":false,"canStart":false},{"outlet":2,"label":"氧气泵","on":null,"canStart":false},{"outlet":3,"label":"照明灯","on":false,"canStart":true}],"latest":{"id":"\#(ticket)","status":"sent"}}]}"#
                 }
             }
         case "/app/v1/account/nickname", "/app/v1/account/password":
@@ -129,6 +129,7 @@ private final class ScaleFeedFixture: URLProtocol {
         let service = PetService(configuration:config)
         let channel = "9e0b29ac-ef1c-464c-961f-aa61cf9679cc"
         let unit = try await service.powerUnit(pet: "one", channel: channel, token: "sample")!
+        precondition(unit.observed == 1_797_212_812_345)
         precondition(unit.outlets.map(\.available) == [false, false, true] && unit.latest?.waiting == true)
         let receipt = try await service.switchOutlet(pet: "one", channel: channel, kit: unit.kit,
             outlet: 3, expected: false, request: unit.latest!.id, token: "sample")

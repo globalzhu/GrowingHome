@@ -64,6 +64,10 @@ struct UnitLivePlayer: View {
     guard imageSize.width > 0, imageSize.height > 0 else { return nil }
     return "\(Int(imageSize.width)) × \(Int(imageSize.height))"
   }
+  private var shortResolution: String? {
+    let pixels = Int(min(imageSize.width, imageSize.height))
+    return pixels > 0 ? "\(pixels)p" : nil
+  }
 
   var body: some View {
     GeometryReader { geometry in
@@ -257,6 +261,7 @@ struct UnitLivePlayer: View {
   private func roomHeader(width: CGFloat, wide: Bool, adjustable: Bool) -> some View {
     let ranking = !leaders.isEmpty && !composing
     let singleRow = wide && width >= 550
+    let plazaBelow = width < 315
     return VStack(alignment: .leading, spacing: 0) {
       HStack(spacing: 6) {
         LiveHost(title: room.snapshot?.title ?? title, portrait: portrait, room: room)
@@ -276,21 +281,22 @@ struct UnitLivePlayer: View {
       HStack(spacing: 6) {
         if playing || resolution != nil || water != nil {
           LiveTelemetry(playing: playing && player != nil, water: water,
-                        resolution: resolution, narrow: width < 345)
+                        resolution: resolution, narrow: width < 355, shortResolution: shortResolution)
         }
         Spacer(minLength: 0)
         if singleRow && ranking { rankToggle }
-        if width >= 315 { plazaButton }
+        if !plazaBelow { plazaButton }
       }.frame(minHeight: 40)
-      if !singleRow && (ranking || adjustable || width < 315) {
+      if !singleRow && (ranking || adjustable || plazaBelow) {
         HStack(spacing: 4) {
           if ranking { rankToggle }
-          if width < 315 { plazaButton }
+          if plazaBelow && (!adjustable || !ranking) { plazaButton }
           Spacer(minLength: 0)
           if adjustable && !composing {
-            LiveFramingPicker(mode: motion.custom ? nil : preferred) { selectFraming($0) }
+            LiveFramingPicker(mode: preferred, motion: motion) { selectFraming($0) }
           }
         }
+        if plazaBelow && adjustable && ranking { plazaButton }
       }
       if ranking && rankExpanded, let state = room.snapshot {
         LiveRankPanel(leaders: leaders, gifts: state.gifts ?? 0, hearts: state.hearts)
@@ -376,7 +382,7 @@ struct UnitLivePlayer: View {
         toolLabel("camera.filters", "画面", selected: panel == .effects)
       }.accessibilityLabel("画面效果").accessibilityValue(look.rawValue).accessibilityIdentifier("live.effects")
       Button { toggle(.quality) } label: {
-        toolLabel("rectangle.badge.play", stream.switching == nil ? stream.quality.title : "切换中", selected: panel == .quality)
+        toolLabel("play.rectangle", stream.switching == nil ? stream.quality.title : "切换中", selected: panel == .quality)
       }.accessibilityLabel("直播清晰度").accessibilityValue(stream.quality.title)
         .accessibilityIdentifier("live.quality")
       Button { toggle(.devices) } label: {
@@ -427,38 +433,46 @@ struct UnitLivePlayer: View {
         Text(notice).font(.caption).padding(8).background(.black.opacity(0.65), in: Capsule())
           .accessibilityIdentifier("live.notice")
       }
-      HStack(spacing: 8) {
-        LiveComposer(room: room, draft: $draft, reply: $reply, focus: $composing, compact: wide && height < 210,
-                     emojiPanel: panel == .emoji, toggleEmoji: {
-          if panel == .emoji { panel = nil; composing = true }
-          else { toggle(.emoji) }
-        }, sent: { panel = nil })
-        if !composing && panel != .emoji && reply == nil && draft.isEmpty {
-          Button { room.send(.heart) } label: {
-            Image(systemName: "heart.fill").font(.title2)
-              .foregroundStyle(LinearGradient(colors: [.pink, .purple], startPoint: .top, endPoint: .bottom))
-              .overlay(Ellipse().trim(from: 0.05, to: 0.58).stroke(.pink, lineWidth: 2)
-                .frame(width: 29, height: 10).rotationEffect(.degrees(-13)))
-              .frame(width: 44, height: 44).background(.black.opacity(0.36), in: Circle())
-          }.accessibilityLabel("直播点赞").accessibilityIdentifier("live.heart").disabled(!room.canSend)
-          Button { toggle(.gifts) } label: {
-            Image(systemName: "gift.fill").font(.title2)
-              .foregroundStyle(LinearGradient(colors: [PetPalette.sun, .pink], startPoint: .top, endPoint: .bottom))
-              .frame(width: 44, height: 44).background(.black.opacity(0.36), in: Circle())
-          }.accessibilityLabel("免费礼物").accessibilityIdentifier("live.gifts").disabled(!room.connected)
-          // Only the public pet name is shareable. HLS URLs include a private room ticket.
-          ShareLink(item: "我在懒阳窝看「" + (room.snapshot?.title ?? title) + "」的直播，打开懒阳窝，在直播广场一起看吧。") {
-            Image(systemName: "arrowshape.turn.up.right.fill").font(.title3)
-              .frame(width: 44, height: 44).background(.black.opacity(0.36), in: Circle())
-          }.accessibilityLabel("分享直播间").accessibilityIdentifier("live.share")
-        }
-      }.buttonStyle(.plain).dynamicTypeSize(...DynamicTypeSize.xxLarge)
+      // Give the device controls the bottom safe area. Removing the composer
+      // also keeps the send and gift targets away from the outlet buttons.
+      if panel != .devices {
+        composer(wide: wide, height: height)
+      }
     }
     .overlay(alignment: .bottomTrailing) {
       if showHearts, let hearts = room.hearts, panel == nil && !composing {
         LiveHeartBurst(hearts: hearts).id(hearts.id).padding(.trailing, 111).padding(.bottom, 46)
       }
     }
+  }
+
+  private func composer(wide: Bool, height: CGFloat) -> some View {
+    HStack(spacing: 8) {
+      LiveComposer(room: room, draft: $draft, reply: $reply, focus: $composing, compact: wide && height < 210,
+                   emojiPanel: panel == .emoji, toggleEmoji: {
+        if panel == .emoji { panel = nil; composing = true }
+        else { toggle(.emoji) }
+      }, sent: { panel = nil })
+      if !composing && panel != .emoji && reply == nil && draft.isEmpty {
+        Button { room.send(.heart) } label: {
+          Image(systemName: "heart.fill").font(.title2)
+            .foregroundStyle(LinearGradient(colors: [.pink, .purple], startPoint: .top, endPoint: .bottom))
+            .overlay(Ellipse().trim(from: 0.05, to: 0.58).stroke(.pink, lineWidth: 2)
+              .frame(width: 29, height: 10).rotationEffect(.degrees(-13)))
+            .frame(width: 44, height: 44).background(.black.opacity(0.36), in: Circle())
+        }.accessibilityLabel("直播点赞").accessibilityIdentifier("live.heart").disabled(!room.canSend)
+        Button { toggle(.gifts) } label: {
+          Image(systemName: "gift.fill").font(.title2)
+            .foregroundStyle(LinearGradient(colors: [PetPalette.sun, .pink], startPoint: .top, endPoint: .bottom))
+            .frame(width: 44, height: 44).background(.black.opacity(0.36), in: Circle())
+        }.accessibilityLabel("免费礼物").accessibilityIdentifier("live.gifts").disabled(!room.connected)
+        // Only the public pet name is shareable. HLS URLs include a private room ticket.
+        ShareLink(item: "我在懒阳窝看「" + (room.snapshot?.title ?? title) + "」的直播，打开懒阳窝，在直播广场一起看吧。") {
+          Image(systemName: "arrowshape.turn.up.right.fill").font(.title3)
+            .frame(width: 44, height: 44).background(.black.opacity(0.36), in: Circle())
+        }.accessibilityLabel("分享直播间").accessibilityIdentifier("live.share")
+      }
+    }.buttonStyle(.plain).dynamicTypeSize(...DynamicTypeSize.xxLarge)
   }
 
   @ViewBuilder private func roomPanel(wide: Bool, height: CGFloat) -> some View {
@@ -518,8 +532,9 @@ struct UnitLivePlayer: View {
       HStack(spacing: 8) {
         Text("清晰度").font(.subheadline.bold()).fixedSize()
         Spacer(minLength: 0)
-        Text(stream.qualityNotice ?? (stream.hasChoices ? "自动模式随网络调整" : "当前仅提供高清源"))
+        Text(stream.qualityNotice ?? (stream.hasChoices ? resolution.map { "当前 \($0)" } ?? "正在读取分辨率" : "当前仅提供高清源"))
           .font(.caption).foregroundStyle(.white.opacity(0.84)).multilineTextAlignment(.trailing)
+          .accessibilityIdentifier("live.quality.info")
       }.padding(.horizontal, 3)
       HStack(spacing: 6) {
         ForEach(LiveQuality.allCases) { option in
