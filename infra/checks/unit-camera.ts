@@ -24,7 +24,8 @@ const origin = "https://petgrowing.com",
   fixture = uuid(),
   unit = uuid(),
   admin = nonce(),
-  asset = "GH-005-0001";
+  asset = "GH-005-0001",
+  waterAsset = "GH-015-0001";
 const tmp = await mkdtemp(join(tmpdir(), "unit-live-"));
 const db = await database(),
   env: Runtime = {
@@ -55,11 +56,21 @@ function fixtureAdmin(sql: Context["sql"]): Context {
 }
 await db.tx(async (sql) => {
   const c = fixtureAdmin(sql);
-  for (const [plan, model] of [
-    ["GH-002", "玻璃缸"],
-    ["GH-005", "Tapo C110"],
-    ["GH-003", "ESP32"],
-  ]) {
+  // The bootstrap leaves the probe inventory uncounted. Register one in
+  // this isolated unit so the room uses the real, time-limited water badge.
+  await equipment("equipmentChange", {
+    ...c,
+    body: {
+      kind: "plan", plan_id: "GH-015", revision: 0, request_id: uuid(),
+      planned: 2, on_hand: 1, deferred: null, zone: "龟缸", notes: "", reason: "隔离验收",
+    },
+  });
+  for (const [plan, model, initial] of [
+    ["GH-002", "玻璃缸", 0],
+    ["GH-005", "Tapo C110", 0],
+    ["GH-003", "ESP32", 0],
+    ["GH-015", "DS18B20", 1],
+  ] as const) {
     for (const [revision, fields] of [
       [0, { kind: "register", model }],
       [
@@ -80,7 +91,7 @@ await db.tx(async (sql) => {
         ...c,
         body: {
           plan_id: plan,
-          revision,
+          revision: initial + revision,
           request_id: uuid(),
           reason: "隔离验收",
           ...fields,
@@ -119,6 +130,7 @@ await db.tx(async (sql) => {
       parts: [
         { asset, role: "use" },
         { asset: "GH-003-0001", role: "use" },
+        { asset: waterAsset, role: "use" },
       ],
       pending: [],
       needs: [],
@@ -849,11 +861,21 @@ try {
         },
       },
     );
-    let finished = false;
+    let finished = false, nextReading = 0;
     const exited = new Promise((r) => run.once("exit", code => { finished = true; r(code); }));
     try {
-      while (!finished && !delivered) {
-        if (!joined) {
+      while (!finished) {
+        const at = Date.now();
+        if (at >= nextReading) {
+          const sample = await fetch(endpoint + "/water", {
+            method: "PUT",
+            headers: { authorization: "Bearer " + creds.key, "content-type": "application/json" },
+            body: JSON.stringify({ asset: waterAsset, at, celsius: 25 }),
+          });
+          assert.equal(sample.status, 204);
+          nextReading = at + 10_000;
+        }
+        if (!joined || delivered) {
           await pause(500);
           continue;
         }

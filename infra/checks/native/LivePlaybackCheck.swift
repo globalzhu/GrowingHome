@@ -50,6 +50,7 @@ enum TrialMediaAudio { static func configurePlayback() {} }
     let tall = LiveViewport(source: CGSize(width: 720, height: 1440),
                             bounds: CGRect(x: 0, y: 0, width: 852, height: 393), fill: true)
     precondition(tall.crop == CGRect(x: 0, y: 553, width: 720, height: 334))
+    checkTankFraming()
 
     let defaults = UserDefaults.standard
     let saved = defaults.object(forKey: "live.quality")
@@ -97,5 +98,81 @@ enum TrialMediaAudio { static func configurePlayback() {} }
     try await wait { service.requests > polls }
     precondition(changes == offline, "Unchanged offline state invalidated the UI")
     print("Live preview reuse, idle polls, HLS switching, cancellation, timeout and viewport checks passed")
+  }
+
+  private static func checkTankFraming() {
+    let landscape = CGRect(x: 8, y: 6, width: 926, height: 428)
+    let portrait = CGRect(x: 8, y: 6, width: 428, height: 926)
+    precondition(LiveViewport(source: .zero, bounds: portrait, fill: false).videoFrame == .zero)
+    let epsilon: CGFloat = 0.00001
+    for source in [CGSize(width: 1280, height: 720), CGSize(width: 854, height: 480),
+                   CGSize(width: 640, height: 360)] {
+      let baseline = LiveViewport(source: source, bounds: portrait, fill: false)
+      let full = LiveViewport(source: source, bounds: portrait, fill: true)
+      let zoom = LiveViewport(source: source, bounds: portrait, fill: false, fitZoom: 1.5)
+      precondition(baseline == LiveViewport(source: source, bounds: portrait, fill: false,
+                                            horizontalFocus: 0.1, fitZoom: -1))
+      precondition(full == LiveViewport(source: source, bounds: portrait, fill: true, fitZoom: 100))
+      precondition(abs(zoom.videoFrame.width - 1.5 * portrait.width) < epsilon)
+      precondition(zoom.videoFrame.height < portrait.height && zoom.videoFrame.midY == portrait.midY)
+      for bounds in [portrait, landscape] {
+        checkPinch(source: source, bounds: bounds)
+        checkPinch(source: CGSize(width: source.height, height: source.width), bounds: bounds)
+      }
+      for mode in [false, true] {
+        let reference = mode ? full : zoom
+        var previous = CGFloat.infinity
+        for n in -1...101 {
+          let focus = CGFloat(n) / 100
+          let view = LiveViewport(source: source, bounds: portrait, fill: mode, horizontalFocus: focus, fitZoom: 1.5)
+          let native = view.videoFrame
+          precondition(native.minX <= previous && native.minX <= portrait.minX + epsilon)
+          precondition(native.maxX >= portrait.maxX - epsilon)
+          previous = native.minX
+          if n <= 0 { precondition(abs(native.minX - portrait.minX) < epsilon && view.crop.minX == 0) }
+          if n >= 100 { precondition(abs(native.maxX - portrait.maxX) < epsilon && view.crop.maxX == source.width) }
+          // The shader and native fallback must agree in every position,
+          // without resizing a Metal drawable mid-gesture or exposing seams.
+          precondition(view.crop.size == reference.crop.size && view.crop == view.crop.integral)
+          precondition(view.frame.minX <= portrait.minX + epsilon && view.frame.maxX >= portrait.maxX - epsilon)
+          precondition(abs(view.frame.minX - native.minX - view.crop.minX * native.width / source.width) < epsilon)
+          precondition(abs(view.frame.width / view.crop.width - native.height / source.height) < epsilon)
+        }
+      }
+    }
+  }
+
+  private static func checkPinch(source: CGSize, bounds: CGRect) {
+    let fit = LiveViewport(source: source, bounds: bounds, fill: false)
+    let epsilon: CGFloat = 0.00001
+    precondition(fit.fittedSize.width <= bounds.width + epsilon && fit.fittedSize.height <= bounds.height + epsilon)
+    for zoom: CGFloat in [0.1, 1, 1.5, 3.25, 6, 9] {
+      let centered = LiveViewport(source: source, bounds: bounds, fill: false, fitZoom: zoom)
+      let clamped = min(6, max(1, zoom))
+      precondition(abs(centered.videoFrame.width - fit.fittedSize.width * clamped) < epsilon)
+      precondition(abs(centered.videoFrame.height - fit.fittedSize.height * clamped) < epsilon)
+      for i in -1...21 {
+        let focus = CGFloat(i) / 20
+        let view = LiveViewport(source: source, bounds: bounds, fill: false, horizontalFocus: 1 - focus,
+                                fitZoom: zoom, verticalFocus: focus)
+        let frame = view.videoFrame
+        let scale = frame.width / source.width
+        let visible = frame.intersection(bounds)
+        precondition(view.fittedSize == fit.fittedSize)
+        precondition(view.crop.size == centered.crop.size && view.crop.integral == view.crop)
+        precondition(CGRect(origin: .zero, size: source).contains(view.crop))
+        precondition(view.frame.insetBy(dx: -epsilon, dy: -epsilon).contains(visible))
+        precondition(abs(frame.minX + view.crop.minX * scale - view.frame.minX) < epsilon)
+        precondition(abs(frame.minY + (source.height - view.crop.maxY) * scale - view.frame.minY) < epsilon)
+        precondition(abs(view.frame.height / view.crop.height - scale) < epsilon)
+        if frame.height <= bounds.height + epsilon {
+          precondition(abs(frame.midY - bounds.midY) < epsilon && view.crop.height == source.height)
+        } else if i <= 0 {
+          precondition(abs(frame.minY - bounds.minY) < epsilon && view.crop.maxY == source.height)
+        } else if i >= 20 {
+          precondition(abs(frame.maxY - bounds.maxY) < epsilon && view.crop.minY == 0)
+        }
+      }
+    }
   }
 }

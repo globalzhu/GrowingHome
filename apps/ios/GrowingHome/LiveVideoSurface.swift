@@ -6,22 +6,49 @@ enum LiveLook: String, CaseIterable, Identifiable {
   var id: String { rawValue }
 }
 
-/// Match AVPlayerLayer's centered framing. Round the crop outwards so the
-/// visible pixels stay at their original scale even for fractional bounds.
+/// Both the native player and the cropped Metal texture use this transform.
+/// Each focus travels from the leading edge (left, top) to the opposite edge.
 struct LiveViewport: Equatable {
   let source: CGSize
+  let fittedSize: CGSize
+  let videoFrame: CGRect
   let crop: CGRect
   let frame: CGRect
 
-  init(source: CGSize, bounds: CGRect, fill: Bool) {
+  init(source: CGSize, bounds: CGRect, fill: Bool, horizontalFocus: CGFloat = 0.5,
+       fitZoom: CGFloat = 1, verticalFocus: CGFloat = 0.5) {
     self.source = source
+    guard source.width > 0, source.height > 0, !bounds.isEmpty else {
+      fittedSize = .zero
+      videoFrame = .zero
+      crop = .zero
+      frame = .zero
+      return
+    }
     let x = bounds.width / source.width, y = bounds.height / source.height
-    let scale = fill ? max(x, y) : min(x, y)
-    let dx = fill ? max(0, floor((source.width - bounds.width / scale) / 2)) : 0
-    let dy = fill ? max(0, floor((source.height - bounds.height / scale) / 2)) : 0
-    crop = CGRect(origin: .zero, size: source).insetBy(dx: dx, dy: dy)
+    let fit = min(x, y)
+    fittedSize = CGSize(width: source.width * fit, height: source.height * fit)
+    let scale = fill ? max(x, y) : fit * min(6, max(1, fitZoom))
+    func axis(_ pixels: CGFloat, _ length: CGFloat, _ focus: CGFloat) -> (shift: CGFloat, inset: CGFloat, offset: CGFloat) {
+      let overhang = max(0, pixels * scale - length)
+      let shift = (min(1, max(0, focus)) - 0.5) * overhang
+      // Keep a constant drawable size while panning. One spare source pixel
+      // accommodates rounding the texture origin without exposing a seam.
+      let inset = max(0, floor((overhang / scale - 1) / 2))
+      return (shift, inset, min(inset, max(-inset, (shift / scale).rounded())))
+    }
+    let h = axis(source.width, bounds.width, horizontalFocus)
+    let v = axis(source.height, bounds.height, verticalFocus)
+    videoFrame = CGRect(x: bounds.midX - source.width * scale / 2 - h.shift,
+                        y: bounds.midY - source.height * scale / 2 - v.shift,
+                        width: source.width * scale, height: source.height * scale)
+    // Core Image's source origin is bottom-left. Both layers on screen
+    // use UIKit's top-left origin, including the flipped Metal destination.
+    crop = CGRect(x: h.inset + h.offset, y: v.inset - v.offset,
+                  width: source.width - 2 * h.inset, height: source.height - 2 * v.inset)
     let width = crop.width * scale, height = crop.height * scale
-    frame = CGRect(x: bounds.midX - width / 2, y: bounds.midY - height / 2, width: width, height: height)
+    frame = CGRect(x: bounds.midX - width / 2 + (h.offset * scale - h.shift),
+                   y: bounds.midY - height / 2 + (v.offset * scale - v.shift), width: width, height: height)
   }
 }
 
@@ -34,11 +61,15 @@ struct LiveVideoSurface: UIViewRepresentable {
   let player: AVPlayer
   let fill: Bool
   let look: LiveLook
+  var horizontalFocus: CGFloat = 0.5
+  var fitZoom: CGFloat = 1
+  var verticalFocus: CGFloat = 0.5
 
   func makeUIView(context: Context) -> LiveSurfaceView { LiveSurfaceView(frame: .zero) }
 
   func updateUIView(_ view: LiveSurfaceView, context: Context) {
-    view.configure(player: player, fill: fill, look: look)
+    view.configure(player: player, fill: fill, look: look, horizontalFocus: horizontalFocus, fitZoom: fitZoom,
+                   verticalFocus: verticalFocus)
   }
 
   static func dismantleUIView(_ view: LiveSurfaceView, coordinator: ()) {
@@ -52,7 +83,11 @@ final class LiveSurfaceView: UIView {
   private let ambient = CALayer()
   private let native = AVPlayerLayer()
   private var look = LiveLook.original
+  private var horizontalFocus: CGFloat = 0.5
+  private var fitZoom: CGFloat = 1
+  private var verticalFocus: CGFloat = 0.5
   private var observation: NSKeyValueObservation?
+  private var sizeObservation: NSKeyValueObservation?
   private var playback: NSKeyValueObservation?
   private var preparation: Task<Void, Never>?
   private var gpu: LiveGPU?
@@ -64,12 +99,16 @@ final class LiveSurfaceView: UIView {
   private var rendering = false
   private var lastFrame: CFTimeInterval = 0
   private var lastAmbient: CFTimeInterval = 0
+  private var resumeFilters: CFTimeInterval = 0
+  private var extendsBackdrop = false
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     clipsToBounds = true
     isUserInteractionEnabled = false
-    ambient.opacity = 0.42
+    ambient.opacity = 0.72
+    ambient.isHidden = true
+    ambient.magnificationFilter = .linear
     layer.addSublayer(ambient)
     layer.addSublayer(native)
     for name in [Notification.Name.NSProcessInfoPowerStateDidChange, ProcessInfo.thermalStateDidChangeNotification] {
@@ -83,26 +122,47 @@ final class LiveSurfaceView: UIView {
     DispatchQueue.main.async { [weak self] in self?.synchronize() }
   }
 
-  func configure(player: AVPlayer?, fill: Bool, look: LiveLook) {
+  func configure(player: AVPlayer?, fill: Bool, look: LiveLook, horizontalFocus: CGFloat = 0.5,
+                 fitZoom: CGFloat = 1, verticalFocus: CGFloat = 0.5) {
     // Typing and chat updates must not reconfigure the player or its layers.
     let gravity: AVLayerVideoGravity = fill ? .resizeAspectFill : .resizeAspect
-    guard native.player !== player || self.look != look || native.videoGravity != gravity else { return }
+    let moved = self.horizontalFocus != horizontalFocus || self.verticalFocus != verticalFocus || self.fitZoom != fitZoom
+    guard moved || native.player !== player || self.look != look || native.videoGravity != gravity else { return }
     if native.player !== player {
       detach()
       native.player = player
       observation = player?.observe(\.currentItem, options: [.new]) { [weak self] _, _ in
-        DispatchQueue.main.async { [weak self] in self?.synchronize() }
+        DispatchQueue.main.async { [weak self] in self?.observePresentationSize(); self?.synchronize() }
       }
+      observePresentationSize()
       playback = player?.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
         DispatchQueue.main.async { [weak self] in self?.updateDisplayLink() }
       }
     }
-    if native.videoGravity != gravity {
+    if moved || native.videoGravity != gravity {
+      self.horizontalFocus = horizontalFocus
+      self.verticalFocus = verticalFocus
+      self.fitZoom = fitZoom
+      // Let the compositor move the native frame at display speed. Resume
+      // filtering after the finger settles instead of rendering stale crops.
+      resumeFilters = CACurrentMediaTime() + 0.09
+      revealEnhanced(false)
       native.videoGravity = gravity
       setNeedsLayout()
     }
+    if self.look != look {
+      revealEnhanced(false)
+      link?.preferredFramesPerSecond = look == .original ? 4 : 30
+    }
     self.look = look
     synchronize()
+  }
+
+  private func observePresentationSize() {
+    sizeObservation = native.player?.currentItem?.observe(\.presentationSize, options: [.new]) { [weak self] _, _ in
+      DispatchQueue.main.async { [weak self] in self?.setNeedsLayout() }
+    }
+    setNeedsLayout()
   }
 
   override func didMoveToWindow() {
@@ -110,24 +170,50 @@ final class LiveSurfaceView: UIView {
     synchronize()
   }
 
+  private func placement(for source: CGSize) -> LiveViewport {
+    LiveViewport(source: source, bounds: bounds, fill: native.videoGravity == .resizeAspectFill,
+                 horizontalFocus: horizontalFocus, fitZoom: fitZoom, verticalFocus: verticalFocus)
+  }
+
   override func layoutSubviews() {
     super.layoutSubviews()
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     ambient.frame = bounds
-    native.frame = bounds
+    var extend = false
+    if let source = native.player?.currentItem?.presentationSize,
+       source.width > 0, source.height > 0, !bounds.isEmpty {
+      let view = placement(for: source)
+      // Keep layer bounds at the fitted size throughout a pinch. Magnification
+      // changes only the compositor transform, never the decoded surface size.
+      let zoom = view.videoFrame.width / view.fittedSize.width
+      native.bounds = CGRect(origin: .zero, size: view.fittedSize)
+      native.position = CGPoint(x: view.videoFrame.midX, y: view.videoFrame.midY)
+      native.setAffineTransform(CGAffineTransform(scaleX: zoom, y: zoom))
+      extend = source.width > source.height && bounds.height > bounds.width
+        && view.videoFrame.height < bounds.height - 1
+    } else {
+      native.setAffineTransform(.identity)
+      native.frame = bounds
+    }
+    ambient.isHidden = !extend
     if let overlay, let viewport, !bounds.isEmpty {
-      let placement = LiveViewport(source: viewport.source, bounds: bounds, fill: native.videoGravity == .resizeAspectFill)
-      if placement.crop == viewport.crop { overlay.frame = placement.frame }
-      else { revealEnhanced(false) }
-      self.viewport = placement
+      let next = placement(for: viewport.source)
+      if next.crop != viewport.crop { revealEnhanced(false) }
+      overlay.frame = next.frame
+      self.viewport = next
     }
     CATransaction.commit()
+    if extendsBackdrop != extend {
+      extendsBackdrop = extend
+      lastAmbient = 0
+      if look == .original { synchronize() }
+    }
   }
 
   private func synchronize() {
     let process = ProcessInfo.processInfo
-    guard window != nil, look != .original, !process.isLowPowerModeEnabled,
+    guard window != nil, look != .original || extendsBackdrop, !process.isLowPowerModeEnabled,
           process.thermalState != .serious, process.thermalState != .critical,
           let current = native.player?.currentItem else {
       detach()
@@ -151,7 +237,7 @@ final class LiveSurfaceView: UIView {
     detach()
     item = current
     let display = CADisplayLink(target: self, selector: #selector(tick))
-    display.preferredFramesPerSecond = 30
+    display.preferredFramesPerSecond = look == .original ? 4 : 30
     display.add(to: .main, forMode: .common)
     link = display
     updateDisplayLink()
@@ -207,16 +293,30 @@ final class LiveSurfaceView: UIView {
     guard let output else { return }
     if link.timestamp - lastFrame > 0.3 { revealEnhanced(false) }
     // Some streams cannot vend pixels. Keep the native layer visible and probe sparingly.
-    let rate = link.timestamp - lastFrame > 2 ? 4 : 30
+    let rate = look == .original || link.timestamp - lastFrame > 2 ? 4 : 30
     if link.preferredFramesPerSecond != rate { link.preferredFramesPerSecond = rate }
-    guard !rendering else { return }
-    let time = output.itemTime(forHostTime: link.targetTimestamp)
+    let tint = extendsBackdrop && link.timestamp - lastAmbient >= 0.75
+    guard !rendering, link.timestamp >= resumeFilters, look != .original || tint else { return }
+    let time = output.itemTime(forHostTime: rate == 4 ? link.timestamp : link.targetTimestamp)
     guard time.isNumeric, output.hasNewPixelBuffer(forItemTime: time),
           let buffer = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil) else { return }
     let size = CGSize(width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer))
     guard size.width > 0, size.height > 0 else { return }
+    if tint {
+      lastAmbient = link.timestamp
+      // Reuse an already decoded frame. The wash is independent of the
+      // foreground filter, so selecting 原画 never processes the video itself.
+      gpu.backdrop(buffer) { [weak self, weak output] wash in
+        guard let self, let output, self.output === output, self.extendsBackdrop, let wash else { return }
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(0.45)
+        self.ambient.contents = wash
+        CATransaction.commit()
+      }
+    }
+    guard look != .original else { return }
     if viewport?.source != size {
-      viewport = LiveViewport(source: size, bounds: bounds, fill: native.videoGravity == .resizeAspectFill)
+      viewport = placement(for: size)
       setNeedsLayout()
     }
     guard let viewport else { return }
@@ -235,20 +335,13 @@ final class LiveSurfaceView: UIView {
     }
     guard let overlay else { return }
     let requested = look, timestamp = link.timestamp
-    // Tint unused space on a wide camera without decoding a second stream.
-    let tint = native.videoGravity == .resizeAspect && size.width > size.height
-      && bounds.height > bounds.width && timestamp - lastAmbient > 2
-    if tint { lastAmbient = timestamp }
     rendering = true
-    gpu.render(buffer, crop: viewport.crop, look: requested, to: overlay, tint: tint) { [weak self, weak overlay] success, wash in
+    gpu.render(buffer, crop: viewport.crop, look: requested, to: overlay) { [weak self, weak overlay] success in
       guard let self, let overlay, self.overlay === overlay else { return }
       self.rendering = false
       let fresh = success && self.look == requested && self.viewport == viewport && self.item === self.native.player?.currentItem
         && self.native.player?.timeControlStatus == .playing && CACurrentMediaTime() - timestamp < 0.3
-      if fresh {
-        self.lastFrame = timestamp
-        if let wash { self.ambient.contents = wash }
-      }
+      if fresh { self.lastFrame = timestamp }
       self.revealEnhanced(fresh)
     }
   }
@@ -264,11 +357,11 @@ private final class LiveGPU: Sendable {
   private let context: CIContext
   private let worker = DispatchQueue(label: "LiveVideoSurface.render", qos: .userInitiated)
 
-  // Retain one read-only decoded frame until encoding. Only nextDrawable()
-  // runs on the worker, layer configuration and layout stay on main.
+  // Retain a read-only decoded frame until encoding. Layer configuration
+  // and layout stay on the main thread.
   private struct Frame: @unchecked Sendable {
     let pixels: CVPixelBuffer
-    let layer: CAMetalLayer
+    let layer: CAMetalLayer?
   }
 
   private init?() {
@@ -277,11 +370,11 @@ private final class LiveGPU: Sendable {
     context = CIContext(mtlCommandQueue: queue, options: [.cacheIntermediates: false])
   }
 
-  func render(_ buffer: CVPixelBuffer, crop: CGRect, look: LiveLook, to layer: CAMetalLayer, tint: Bool,
-              finished: @escaping @MainActor @Sendable (Bool, CGImage?) -> Void) {
+  func render(_ buffer: CVPixelBuffer, crop: CGRect, look: LiveLook, to layer: CAMetalLayer,
+              finished: @escaping @MainActor @Sendable (Bool) -> Void) {
     worker.async { [self, frame = Frame(pixels: buffer, layer: layer)] in
-      guard let drawable = frame.layer.nextDrawable(), let command = queue.makeCommandBuffer() else {
-        DispatchQueue.main.async { finished(false, nil) }
+      guard let drawable = frame.layer?.nextDrawable(), let command = queue.makeCommandBuffer() else {
+        DispatchQueue.main.async { finished(false) }
         return
       }
       let source = CIImage(cvPixelBuffer: frame.pixels)
@@ -293,23 +386,34 @@ private final class LiveGPU: Sendable {
         // neighbors needed by the sharpen kernel at the visible edges.
         try context.startTask(toRender: look.apply(to: source), from: crop, to: destination, at: .zero)
       } catch {
-        DispatchQueue.main.async { finished(false, nil) }
+        DispatchQueue.main.async { finished(false) }
         return
       }
-      let wash = tint ? backdrop(source) : nil
       command.addCompletedHandler { buffer in
         let ok = buffer.status == .completed
-        DispatchQueue.main.async { finished(ok, wash) }
+        DispatchQueue.main.async { finished(ok) }
       }
       command.present(drawable)
       command.commit()
     }
   }
 
-  private func backdrop(_ source: CIImage) -> CGImage? {
-    let small = source.transformed(by: .init(scaleX: 24 / source.extent.width, y: 24 / source.extent.height))
-    let tint = small.clampedToExtent().applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 5])
-    return context.createCGImage(tint, from: CGRect(x: 0, y: 0, width: 24, height: 24))
+  func backdrop(_ buffer: CVPixelBuffer, finished: @escaping @MainActor @Sendable (CGImage?) -> Void) {
+    worker.async { [self, frame = Frame(pixels: buffer, layer: nil)] in
+      let source = CIImage(cvPixelBuffer: frame.pixels)
+      // Retain soft regions of colour from the tank rather than averaging
+      // the entire frame. Dark edges preserve contrast behind white controls.
+      let rect = CGRect(x: 0, y: 0, width: 64, height: 48)
+      let small = source.transformed(by: .init(scaleX: rect.width / source.extent.width,
+                                               y: rect.height / source.extent.height))
+      let tint = small.clampedToExtent()
+        .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 4.2])
+        .cropped(to: rect)
+        .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1.32, kCIInputContrastKey: 1.08])
+        .applyingFilter("CIVignette", parameters: [kCIInputIntensityKey: 0.85, kCIInputRadiusKey: 1.2])
+      let wash = context.createCGImage(tint, from: rect)
+      DispatchQueue.main.async { finished(wash) }
+    }
   }
 }
 
@@ -341,6 +445,9 @@ struct LiveVideoSurface: View {
   let player: AVPlayer
   let fill: Bool
   let look: LiveLook
+  var horizontalFocus: CGFloat = 0.5
+  var fitZoom: CGFloat = 1
+  var verticalFocus: CGFloat = 0.5
   var body: some View { VideoPlayer(player: player).allowsHitTesting(false) }
 }
 #endif

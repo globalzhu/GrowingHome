@@ -1,0 +1,262 @@
+import AVFoundation
+import SwiftUI
+
+enum LiveFraming: String, CaseIterable {
+  case fit, balanced, fill
+
+  static let key = "live.room.framing"
+  var title: String {
+    switch self {
+    case .fit: "全缸"
+    case .balanced: "适中"
+    case .fill: "铺满"
+    }
+  }
+  var zoom: CGFloat { self == .balanced ? 1.5 : 1 }
+}
+
+struct LiveFramingPicker: View {
+  let mode: LiveFraming?
+  let choose: (LiveFraming) -> Void
+
+  var body: some View {
+    HStack(spacing: 0) {
+      ForEach(LiveFraming.allCases, id: \.self) { item in
+        let current = mode == item
+        Button { choose(item) } label: {
+          Text(item.title).font(.caption.bold()).lineLimit(1)
+            .frame(minWidth: 46, minHeight: 26)
+            .foregroundStyle(current ? PetPalette.mediaShade : .white)
+            .background(current ? PetPalette.sun : Color.clear, in: Capsule())
+            .frame(height: 44).contentShape(Rectangle())
+        }.accessibilityIdentifier("live.framing." + item.rawValue)
+          .accessibilityAddTraits(current ? .isSelected : [])
+      }
+    }.padding(.horizontal, 3).buttonStyle(.plain)
+      .background { Capsule().fill(.black.opacity(0.55)).frame(height: 32) }
+      .dynamicTypeSize(...DynamicTypeSize.xLarge)
+  }
+}
+
+/// Use one line for camera telemetry. Video dimensions are the actual decoded
+/// size and remain independent of the selected quality and viewport.
+struct LiveTelemetry: View {
+  let playing: Bool
+  let water: PetService.LiveRoom.Water?
+  let resolution: String?
+  var narrow = false
+
+  var body: some View {
+    HStack(spacing: narrow ? 5 : 8) {
+      if playing {
+        HStack(spacing: 4) {
+          Image(systemName: "waveform").accessibilityHidden(true)
+          Text("直播中").bold().accessibilityIdentifier("live.status")
+        }.padding(.horizontal, 8).frame(height: 26)
+          .background(Color(red: 0.83, green: 0.08, blue: 0.24), in: Capsule())
+      }
+      if let water {
+        TimelineView(.periodic(from: .now, by: 1)) { time in
+          if time.date.timeIntervalSince1970 - water.at / 1000 < 30 {
+            HStack(spacing: 2) {
+              Image(systemName: "thermometer.medium").foregroundStyle(PetPalette.sun).accessibilityHidden(true)
+              Text(String(format: "%.1f °C", water.celsius))
+                .accessibilityLabel(String(format: "水温 %.1f °C", water.celsius))
+                .accessibilityIdentifier("live.water")
+            }
+          }
+        }
+      }
+      if let resolution {
+        Text(resolution).foregroundStyle(.white.opacity(0.92)).accessibilityIdentifier("live.resolution")
+      }
+    }
+    .font(.system(size: narrow ? 12 : 13, weight: .semibold, design: .rounded)).monospacedDigit()
+    .lineLimit(1).fixedSize().padding(.leading, playing ? 3 : 9).padding(.trailing, resolution == nil && water == nil ? 3 : 10)
+    .frame(height: 32).background(.black.opacity(0.52), in: Capsule())
+  }
+}
+
+/// Only the video and the accessibility value need a refresh for each
+/// gesture sample. The room, its chat and HLS connection stay mounted.
+@Observable final class LiveMotion {
+  struct Crop {
+    var zoom: CGFloat?
+    var x: CGFloat = 0.5
+    var y: CGFloat = 0.5
+  }
+  var crop = Crop()
+  var custom = false
+  var pinching = false
+
+  func reset() {
+    crop = Crop()
+    custom = false
+    pinching = false
+  }
+}
+
+struct LivePicture: View {
+  let player: AVPlayer
+  let mode: LiveFraming
+  let motion: LiveMotion
+  let look: LiveLook
+  var body: some View {
+    let crop = motion.crop
+    LiveVideoSurface(player: player, fill: crop.zoom == nil && mode == .fill, look: look,
+                     horizontalFocus: crop.x, fitZoom: crop.zoom ?? mode.zoom, verticalFocus: crop.y)
+      .overlay {
+        if motion.pinching, let zoom = crop.zoom {
+          Text(String(format: "%.1f×", zoom)).font(.headline.monospacedDigit())
+            .padding(.horizontal, 16).padding(.vertical, 8).background(.black.opacity(0.55), in: Capsule())
+        }
+      }.allowsHitTesting(false)
+  }
+}
+
+/// Preserve the source pixel under the pinch midpoint. Any exposed margin
+/// stays centered until the video is large enough to move in that direction.
+struct LiveCanvas: UIViewRepresentable {
+  let title: String
+  let mode: LiveFraming
+  let source: CGSize
+  let motion: LiveMotion
+  let tap: () -> Void
+  let reset: () -> Void
+  private var enabled: Bool { source.width > 0 && source.height > 0 }
+
+  final class TouchView: UIView {
+    var activate: (() -> Void)?
+    override func accessibilityActivate() -> Bool {
+      guard let activate else { return false }
+      activate()
+      return true
+    }
+  }
+
+  func makeCoordinator() -> Coordinator { Coordinator(self) }
+  func makeUIView(context: Context) -> TouchView {
+    let view = TouchView()
+    view.isMultipleTouchEnabled = true
+    view.isAccessibilityElement = true
+    view.accessibilityTraits = .button
+    view.accessibilityIdentifier = "live.canvas"
+    context.coordinator.install(on: view)
+    return view
+  }
+
+  func updateUIView(_ view: TouchView, context: Context) {
+    let coordinator = context.coordinator
+    view.activate = tap
+    coordinator.canvas = self
+    coordinator.doubleTap.isEnabled = enabled
+    coordinator.pinch.isEnabled = enabled
+    coordinator.pan.isEnabled = enabled
+    view.accessibilityLabel = title
+    let crop = motion.crop
+    let value = crop.zoom.map { String(format: "缩放 %.1f×", $0) } ?? mode.title
+    view.accessibilityValue = "\(value)，水平位置 \(Int((crop.x * 100).rounded()))%"
+    view.accessibilityHint = enabled ? "双指缩放，拖动画面，双击还原" : nil
+  }
+
+  final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+    var canvas: LiveCanvas
+    let doubleTap = UITapGestureRecognizer()
+    let pinch = UIPinchGestureRecognizer()
+    let pan = UIPanGestureRecognizer()
+    private var original = LiveMotion.Crop()
+    private var anchor = CGPoint.zero
+    private var originalZoom: CGFloat = 1
+
+    init(_ canvas: LiveCanvas) { self.canvas = canvas }
+
+    func install(on view: UIView) {
+      let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
+      doubleTap.numberOfTapsRequired = 2
+      doubleTap.addTarget(self, action: #selector(restore))
+      tap.require(toFail: doubleTap)
+      pan.maximumNumberOfTouches = 1
+      pan.addTarget(self, action: #selector(dragged))
+      pinch.addTarget(self, action: #selector(zoomed))
+      for recognizer in [tap, doubleTap, pan, pinch] as [UIGestureRecognizer] {
+        recognizer.delegate = self
+        view.addGestureRecognizer(recognizer)
+      }
+    }
+
+    @objc private func tapped() { canvas.tap() }
+    @objc private func restore() { canvas.reset() }
+
+    private func frame(_ crop: LiveMotion.Crop, in bounds: CGRect) -> CGRect {
+      LiveViewport(source: canvas.source, bounds: bounds, fill: crop.zoom == nil && canvas.mode == .fill,
+                   horizontalFocus: crop.x, fitZoom: crop.zoom ?? canvas.mode.zoom,
+                   verticalFocus: crop.y).videoFrame
+    }
+
+    func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+      guard gesture === pan else { return true }
+      guard canvas.enabled, let view = pan.view else { return false }
+      let crop = canvas.motion.crop
+      let frame = frame(crop, in: view.bounds)
+      let velocity = pan.velocity(in: view)
+      if abs(velocity.x) > abs(velocity.y) { return frame.width > view.bounds.width + 1 }
+      // At the top and bottom edges, vertical drags can page to the next room.
+      return crop.zoom != nil && frame.height > view.bounds.height + 1 &&
+        (velocity.y > 0 ? crop.y > 0 : crop.y < 1)
+    }
+
+    func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+      guard let pager = other.view as? UICollectionView else { return false }
+      return other === pager.panGestureRecognizer && (gesture === pan || gesture === pinch)
+    }
+
+    private func clamp(_ value: CGFloat) -> CGFloat { min(1, max(0, value)) }
+
+    @objc private func dragged(_ gesture: UIPanGestureRecognizer) {
+      guard let view = gesture.view, canvas.enabled else { return }
+      if gesture.state == .began { original = canvas.motion.crop }
+      guard gesture.state == .began || gesture.state == .changed || gesture.state == .ended else { return }
+      let frame = frame(original, in: view.bounds)
+      let dx = frame.width - view.bounds.width, dy = frame.height - view.bounds.height
+      let delta = gesture.translation(in: view)
+      var next = original
+      if dx > 1 { next.x = clamp(original.x - delta.x / dx) }
+      if dy > 1 { next.y = clamp(original.y - delta.y / dy) }
+      canvas.motion.crop = next
+    }
+
+    @objc private func zoomed(_ gesture: UIPinchGestureRecognizer) {
+      guard let view = gesture.view, canvas.enabled, !view.bounds.isEmpty else { return }
+      let motion = canvas.motion
+      if gesture.state == .ended || gesture.state == .cancelled || gesture.state == .failed {
+        motion.pinching = false
+        if gesture.state != .ended {
+          motion.crop = original
+          motion.custom = original.zoom != nil
+        } else if (motion.crop.zoom ?? 1) < 1.02 { canvas.reset() }
+        return
+      }
+      guard gesture.numberOfTouches >= 2 else { return }
+      let bounds = view.bounds
+      let point = gesture.location(in: view)
+      let base = min(bounds.width / canvas.source.width, bounds.height / canvas.source.height)
+      if gesture.state == .began {
+        original = motion.crop
+        let frame = frame(original, in: bounds)
+        originalZoom = frame.width / (base * canvas.source.width)
+        anchor = CGPoint(x: clamp((point.x - frame.minX) / frame.width),
+                         y: clamp((point.y - frame.minY) / frame.height))
+        motion.pinching = true
+        motion.custom = true
+      }
+      let zoom = min(6, max(1, originalZoom * gesture.scale))
+      func focus(_ anchor: CGFloat, _ finger: CGFloat, _ source: CGFloat, _ available: CGFloat) -> CGFloat {
+        let span = source * base * zoom
+        return span > available + 1 ? clamp((anchor * span - finger) / (span - available)) : 0.5
+      }
+      motion.crop = LiveMotion.Crop(zoom: zoom,
+        x: focus(anchor.x, point.x, canvas.source.width, bounds.width),
+        y: focus(anchor.y, point.y, canvas.source.height, bounds.height))
+    }
+  }
+}

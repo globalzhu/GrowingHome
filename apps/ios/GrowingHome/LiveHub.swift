@@ -15,6 +15,7 @@ struct LiveHub: View {
   let open: (PetChannel) -> Void
   @AppStorage(TrialMediaAudio.muteKey) private var muted = false
   @State private var filter: Filter?
+  @AppStorage(LiveFraming.key) private var preferred: LiveFraming = .balanced
   @AppStorage(PetPreference.rank) private var showRank = true
   @AppStorage(PetPreference.history) private var rememberHistory = true
   @Environment(\.scenePhase) private var scene
@@ -254,7 +255,10 @@ struct LiveHub: View {
             }.padding(.horizontal, 12).frame(height: 35).background(.black.opacity(0.37), in: Capsule())
           }
           Spacer(minLength: 0)
-          Button { fill.toggle() } label: {
+          Button {
+            fill.toggle()
+            preferred = fill ? .fill : .fit
+          } label: {
             Text(fill ? "看全缸" : "铺满").font(.caption.bold())
               .padding(.horizontal, 12).frame(height: 35).background(.black.opacity(0.37), in: Capsule())
           }.accessibilityIdentifier("live.hub.fill")

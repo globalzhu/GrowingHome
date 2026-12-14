@@ -14,7 +14,6 @@ struct LiveRoomFeed: View {
   let followChanged: (String, Bool) -> Void
   let refresh: () async -> Bool
   let watched: (String) -> Void
-  let hubFill: Bool?
   @State private var selected: String?
   @State private var plaza = false
 
@@ -34,7 +33,7 @@ struct LiveRoomFeed: View {
                          demo: card.capability.map { kind in
                            .init(kind: kind, busy: busy, feedback: feedback) { action(kind, card) }
                          }, portrait: card.portrait ?? PetPortrait.page(card, primary: catalogue.exactCard(current))?.image,
-                         followChanged: followChanged, showPlaza: { plaza = true }, watched: watched, hubFill: hubFill)
+                         followChanged: followChanged, showPlaza: { plaza = true }, watched: watched)
             .environment(\.memberAvatarToken, token)
         } else { Color.black }
       }

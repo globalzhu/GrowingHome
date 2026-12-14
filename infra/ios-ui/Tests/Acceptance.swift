@@ -14,6 +14,12 @@ import Vision
             app.launchEnvironment["GH_TRIAL_FIXTURE"] = fixture
             #if targetEnvironment(simulator)
             app.launchEnvironment["GH_TRIAL_LOCAL_PORT"] = ProcessInfo.processInfo.environment["GH_TRIAL_LOCAL_PORT"]
+            if id == "org.growinghome.ios", name.contains("testUnitCameraPlayback"),
+               app.launchEnvironment["GH_TRIAL_LOCAL_PORT"] != nil {
+                // Stress the live overlays without changing the user's simulator preferences.
+                app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL",
+                                        "-UIAccessibilityBoldTextEnabled", "YES"]
+            }
             #endif
         }
         app.launch()
@@ -622,6 +628,36 @@ import Vision
         pager.swipeDown(); movie("clip-a")
     }
 
+    private func checkLiveFrames(_ elements: [XCUIElement], file: StaticString = #filePath, line: UInt = #line) {
+        let screen = app.frame.insetBy(dx: -1, dy: -1)
+        let frames = elements.map { $0.frame }
+        for (index, rect) in frames.enumerated() {
+            XCTAssertTrue(!rect.isEmpty && screen.contains(rect), "Clipped live element \(index): \(rect)", file: file, line: line)
+            for other in frames[..<index] {
+                let overlap = rect.intersection(other)
+                XCTAssertTrue(overlap.width <= 1 || overlap.height <= 1,
+                              "Live elements overlap: \(rect) and \(other)", file: file, line: line)
+            }
+        }
+    }
+
+    private func checkLiveHeader(expanded: Bool) {
+        let water = app.descendants(matching: .any)["live.water"].firstMatch
+        XCTAssertTrue(water.waitForExistence(timeout: 10))
+        XCTAssertTrue(water.label.contains("25.0") || (water.value as? String)?.contains("25.0") == true)
+        let live = app.staticTexts["live.status"].firstMatch
+        XCTAssertTrue(live.waitForExistence(timeout: 6))
+        XCTAssertEqual(live.label, "直播中")
+        XCTAssertGreaterThan(live.frame.width, live.frame.height, "The live badge wrapped vertically")
+        let rank = app.buttons["live.rank"]
+        XCTAssertEqual(rank.label, "人气榜")
+        XCTAssertEqual(rank.value as? String, expanded ? "已展开" : "已收起")
+        var elements = [live, water, app.staticTexts["live.resolution"], rank, app.buttons["live.plaza"],
+                        app.buttons["live.follow"], app.buttons["live.audience"], app.buttons["live.close"]]
+        if expanded { elements.append(app.staticTexts["live.rank.card"]) }
+        checkLiveFrames(elements)
+    }
+
     private func checkRoomInteraction(_ signal: (String) throws -> Void) throws {
         func message(_ text: String) -> XCUIElement {
             app.buttons.matching(NSPredicate(
@@ -652,7 +688,7 @@ import Vision
         tapInViewport(closePlaza)
         XCTAssertTrue(closePlaza.waitForNonExistence(timeout: 6))
         XCTAssertTrue(app.buttons["live.close"].waitForExistence(timeout: 6))
-        XCTAssertTrue(app.staticTexts["直播中"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["live.status"].firstMatch.waitForExistence(timeout: 10))
         waitForFollow("已关注")
         tapInViewport(follow)
         waitForFollow("关注")
@@ -706,13 +742,52 @@ import Vision
         capture("unit-camera-social")
         let rank = app.buttons["live.rank"]
         let leaders = app.staticTexts["live.rank.card"]
-        XCTAssertTrue(leaders.waitForExistence(timeout: 8))
-        tapInViewport(rank)
-        XCTAssertTrue(leaders.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(rank.waitForExistence(timeout: 8))
+        XCTAssertFalse(leaders.exists, "A gift or heart should not automatically cover the video with the leaderboard")
+        checkLiveHeader(expanded: false)
         tapInViewport(rank)
         XCTAssertTrue(leaders.waitForExistence(timeout: 5))
+        checkLiveHeader(expanded: true)
         capture("unit-camera-live-rank")
-        XCTAssertTrue(app.staticTexts["直播中"].exists)
+        tapInViewport(rank)
+        XCTAssertTrue(leaders.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["live.status"].exists)
+    }
+
+    private func checkLandscapeSourceFraming() {
+        let canvas = app.buttons["live.canvas"]
+        let fit = app.buttons["live.framing.fit"]
+        let balanced = app.buttons["live.framing.balanced"]
+        let fill = app.buttons["live.framing.fill"]
+        XCTAssertTrue(balanced.waitForExistence(timeout: 5))
+        checkLiveFrames([fit, balanced, fill])
+        // A previous pass may have persisted the full-tank selection.
+        if fit.isSelected || fill.isSelected { tapInViewport(balanced) }
+        expectValue(canvas, "适中，水平位置 50%")
+        capture("unit-camera-balanced")
+        tapInViewport(fit)
+        expectValue(canvas, "全缸，水平位置 50%")
+        capture("unit-camera-full-tank")
+        tapInViewport(fill)
+        expectValue(canvas, "铺满，水平位置 50%")
+        point(0.73, 0.45).press(forDuration: 0.10, thenDragTo: point(0.29, 0.45))
+        let moved = NSPredicate(format: "value BEGINSWITH %@ AND value != %@", "铺满", "铺满，水平位置 50%")
+        let shifted = XCTNSPredicateExpectation(predicate: moved, object: canvas)
+        XCTAssertEqual(XCTWaiter.wait(for: [shifted], timeout: 6), .completed, "Drag did not move the crop")
+        XCTAssertTrue(app.staticTexts["live.status"].exists)
+        XCTAssertTrue(app.buttons["live.close"].exists)
+        capture("unit-camera-panned")
+        tapInViewport(balanced)
+        expectValue(canvas, "适中，水平位置 50%")
+        canvas.pinch(withScale: 1.45, velocity: 1.0)
+        let zoomed = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value BEGINSWITH %@", "缩放 "), object: canvas)
+        XCTAssertEqual(XCTWaiter.wait(for: [zoomed], timeout: 6), .completed, "Pinch did not change the zoom")
+        capture("unit-camera-zoom")
+        point(0.5, 0.5).doubleTap()
+        expectValue(canvas, "全缸，水平位置 50%")
+        tapInViewport(balanced)
+        expectValue(canvas, "适中，水平位置 50%")
     }
 
     func testUnitCameraPlayback() throws {
@@ -725,7 +800,7 @@ import Vision
         XCTAssertTrue(app.buttons["profile.follow"].waitForExistence(timeout: 6))
         press("返回")
         // The same fixture stream is available from discovery, pets and the live hub.
-        let playing = app.staticTexts["直播中"].firstMatch
+        let playing = app.staticTexts["live.status"].firstMatch
         app.swipeUp()
         XCTAssertTrue(playing.waitForExistence(timeout: 30))
         let portrait = app.buttons["看全缸"].exists
@@ -844,13 +919,16 @@ import Vision
         XCTAssertTrue(closeLive.waitForNonExistence(timeout: 4))
         point(0.5, 0.5).tap()
         XCTAssertTrue(closeLive.waitForExistence(timeout: 4))
+        if !portrait { checkLandscapeSourceFraming() }
         showTools()
-        // The hub starts edge-to-edge, and the room preserves that crop until the viewer changes it.
+        if !portrait {
+            XCTAssertTrue(app.buttons["铺满屏幕"].waitForExistence(timeout: 4))
+            tapInViewport(app.buttons["铺满屏幕"])
+        }
         XCTAssertTrue(app.buttons["看全缸"].exists)
         if !portrait {
             tapInViewport(app.buttons["看全缸"])
             XCTAssertTrue(app.buttons["铺满屏幕"].waitForExistence(timeout: 4))
-            capture("unit-camera-full-tank")
         }
         let effects = app.buttons["live.effects"]
         tapInViewport(effects)
@@ -878,7 +956,16 @@ import Vision
             }
             XCTAssertTrue(choice.waitForExistence(timeout: 6))
             XCTAssertTrue(choice.isEnabled)
-            if key == "high" { capture("unit-camera-quality-menu") }
+            if key == "high" {
+                let choices = ["auto", "high", "standard", "smooth"].map { app.buttons["live.quality." + $0] }
+                checkLiveFrames(choices + [quality, app.buttons["live.share"]])
+                let height = choices[0].frame.height
+                XCTAssertGreaterThanOrEqual(height, 44)
+                for option in choices.dropFirst() {
+                    XCTAssertEqual(option.frame.height, height, accuracy: 1, "Unequal live quality buttons")
+                }
+                capture("unit-camera-quality-menu")
+            }
             tapInViewport(choice)
             XCTAssertTrue(choice.waitForNonExistence(timeout: 5))
             // Match the new player item's actual presentation size. A selection
@@ -918,7 +1005,7 @@ import Vision
         assertAllRooms()
         press("遇见")
         press("直播间")
-        XCTAssertTrue(app.staticTexts["直播中"].waitForExistence(timeout: 35))
+        XCTAssertTrue(app.staticTexts["live.status"].waitForExistence(timeout: 35))
         showTools()
         let mute = app.buttons["live.mute"]
         XCTAssertTrue(mute.waitForExistence(timeout: 3))
@@ -940,7 +1027,7 @@ import Vision
         }.resume()
         wait(for: [interrupted], timeout: 22)
         RunLoop.current.run(until: Date().addingTimeInterval(0.4))
-        XCTAssertTrue(app.staticTexts["直播中"].exists, "Room polling interrupted a valid media stream")
+        XCTAssertTrue(app.staticTexts["live.status"].exists, "Room polling interrupted a valid media stream")
         tapInViewport(closeLive)
         XCTAssertTrue(app.buttons["遇见"].waitForExistence(timeout: 5))
         let keeper = app.buttons["keeper.open.razor"]

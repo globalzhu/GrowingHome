@@ -416,8 +416,7 @@ struct PetFeed: View {
                        busy: busy, feedback: errorText ?? notice,
                        followChanged: { pet, following in
                          if self.token == token { liveFollow(pet, following: following) }
-                       }, refresh: { await refreshRooms(token) }, watched: rememberLive,
-                       hubFill: feedMode == .live ? hubFill : nil)
+                       }, refresh: { await refreshRooms(token) }, watched: rememberLive)
         }
       }
   }
