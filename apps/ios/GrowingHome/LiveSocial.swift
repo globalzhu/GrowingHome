@@ -26,17 +26,13 @@ enum LiveGift: String, CaseIterable, Identifiable, Decodable {
   }
 }
 
-struct LiveGuest: Identifiable, Decodable, Equatable {
-  let id, nickname: String
-  let host: Bool
-}
-
 struct LiveMessage: Identifiable, Decodable, Equatable {
   let id, kind: String
   let author: LiveGuest
   let text: String?
   let gift: String?
   let reply: LiveGuest?
+  let at: Int64?
 
   var present: LiveGift? { gift.flatMap(LiveGift.init) }
   var content: String {
@@ -50,6 +46,41 @@ struct LiveSnapshot: Decodable, Equatable {
   let audience: [LiveGuest]
   let messages: [LiveMessage]
   let me: LiveGuest
+  let title: String?
+  let following: Bool?
+  let now: Int64?
+  let activity: [LiveMessage]?
+  let leaders: [LiveLeader]?
+  let gifts: Int?
+
+  // Collapse short repeat runs while keeping the most recent event as
+  // the reply target. At most two gift rows share space with the chat.
+  var rows: [LiveLine] {
+    var result = [LiveLine]()
+    var seen = Set<String>()
+    for item in messages where (item.kind == "text" || item.kind == "gift") && seen.insert(item.id).inserted {
+      var line = LiveLine(message: item)
+      if let index = result.lastIndex(where: { $0.matches(item) }), item.present != nil || index == result.count - 1 {
+        line.count += result.remove(at: index).count
+      }
+      if item.present != nil, result.filter({ $0.message.present != nil }).count >= 2,
+         let first = result.firstIndex(where: { $0.message.present != nil }) { result.remove(at: first) }
+      result.append(line)
+    }
+    return result
+  }
+}
+
+struct LiveLine: Identifiable, Equatable {
+  let message: LiveMessage
+  var count = 1
+  var id: String { message.id }
+  var content: String { message.content + (count > 1 ? "  ×\(count)" : "") }
+  func matches(_ item: LiveMessage) -> Bool {
+    guard let recent = message.at, let sent = item.at, sent >= recent, sent - recent < 5_000 else { return false }
+    return message.author.id == item.author.id && message.kind == item.kind && message.gift == item.gift
+      && message.text == item.text && message.reply?.id == item.reply?.id
+  }
 }
 
 struct LiveVisit: Equatable {
@@ -70,19 +101,20 @@ struct LiveVisit: Equatable {
 /// quality or temporarily hiding the controls keeps the same visit.
 @MainActor
 final class LiveSocial: ObservableObject {
-  struct Reaction: Identifiable {
+  struct Hearts: Identifiable {
     let id = UUID()
-    let symbol: String
+    let count: Int
   }
 
   enum Action: Equatable {
-    case text(String, replyTo: String?), gift(LiveGift), heart
+    case text(String, replyTo: String?), gift(LiveGift), heart, follow(Bool)
 
     var kind: String {
       switch self {
       case .text: "text"
       case .gift: "gift"
       case .heart: "heart"
+      case .follow(let value): value ? "follow" : "unfollow"
       }
     }
   }
@@ -90,7 +122,9 @@ final class LiveSocial: ObservableObject {
   @Published private(set) var snapshot: LiveSnapshot?
   @Published private(set) var pending: Action?
   @Published private(set) var reconnecting = false
-  @Published private(set) var reaction: Reaction?
+  @Published private(set) var hearts: Hearts?
+  @Published private(set) var gift: LiveLine?
+  @Published private(set) var activity: LiveMessage?
   @Published var notice: String?
   var connected: Bool { snapshot != nil && !reconnecting }
   var canSend: Bool { connected && pending == nil }
@@ -98,7 +132,11 @@ final class LiveSocial: ObservableObject {
   private var current: (room: LiveVisit, visit: UUID)?
   private var post: Task<Void, Never>?
   private var retry: (action: Action, request: UUID)?
-  private var reactionTimer: Task<Void, Never>?
+  private var heartTimer: Task<Void, Never>?
+  private var giftTimer: Task<Void, Never>?
+  private var activityTimer: Task<Void, Never>?
+  private var seen = [String: Int64]()
+  private var waiting: [(message: LiveMessage, until: Date)] = []
   private var revision = 0
 
   func join(_ room: LiveVisit, expired: () -> Void) async {
@@ -125,6 +163,7 @@ final class LiveSocial: ObservableObject {
           if case PetService.Issue.api("SIGN_IN") = error { expired(); return }
           if before == revision {
             if case PetService.Issue.api("LIVE_CHANGED") = error { snapshot = nil }
+            clearEffects()
             reconnecting = true
           }
         }
@@ -136,8 +175,7 @@ final class LiveSocial: ObservableObject {
   private func reset() {
     post?.cancel()
     post = nil
-    reactionTimer?.cancel()
-    reaction = nil
+    clearEffects()
     current = nil
     pending = nil
     retry = nil
@@ -157,7 +195,7 @@ final class LiveSocial: ObservableObject {
       fields["text"] = text
       fields["replyTo"] = replyTo
     case .gift(let gift): fields["gift"] = gift.rawValue
-    case .heart: break
+    case .heart, .follow: break
     }
     pending = action
     revision += 1
@@ -179,30 +217,94 @@ final class LiveSocial: ObservableObject {
         case PetService.Issue.api("INPUT"): notice = "请输入 1–120 字，请勿发送联系方式或链接"
         case PetService.Issue.api("SIGN_IN"), PetService.Issue.api("LIVE_CHANGED"):
           snapshot = nil
+          clearEffects()
           reconnecting = true
         default:
           retry = (action, request)
-          notice = "未收到发送回执，请查看公屏后重试"
+          if case .follow = action { notice = "未确认关注状态，请稍后重试" }
+          else { notice = "未收到发送回执，请查看公屏后重试" }
         }
       }
     }
   }
 
+  private func clearEffects() {
+    heartTimer?.cancel()
+    giftTimer?.cancel()
+    activityTimer?.cancel()
+    hearts = nil
+    gift = nil
+    activity = nil
+    seen.removeAll()
+    waiting.removeAll()
+  }
+
   private func received(_ next: LiveSnapshot) {
-    if let previous = snapshot {
-      let last = next.messages.last { message in
-        message.present != nil && !previous.messages.contains { $0.id == message.id }
-      }
-      if let symbol = last?.present?.symbol ?? (next.hearts > previous.hearts ? "💗" : nil) {
-        reactionTimer?.cancel()
-        reaction = Reaction(symbol: symbol)
-        reactionTimer = Task {
-          do { try await Task.sleep(for: .milliseconds(1450)) } catch { return }
-          reaction = nil
+    // Use server time. Initial history and reconnects seed the cursor only.
+    let now = next.now ?? 0
+    let events = (next.activity ?? []) + next.messages
+    seen = seen.filter { $0.value >= now - 12_000 }
+    let fresh = events.filter { item in
+      guard let at = item.at, at >= now - 12_000, at <= now else { return false }
+      return seen.updateValue(at, forKey: item.id) == nil
+    }
+    if let previous = snapshot, !reconnecting, now - (previous.now ?? now) < 12_000 {
+      if let recent = fresh.last(where: { $0.present != nil }) {
+        giftTimer?.cancel()
+        gift = next.rows.last { $0.id == recent.id }
+        giftTimer = Task {
+          do { try await Task.sleep(for: .milliseconds(4800)) } catch { return }
+          gift = nil
         }
       }
+      if next.hearts > previous.hearts {
+        heartTimer?.cancel()
+        hearts = Hearts(count: min(5, next.hearts - previous.hearts + 1))
+        heartTimer = Task {
+          do { try await Task.sleep(for: .seconds(2)) } catch { return }
+          hearts = nil
+        }
+      }
+      enqueue(fresh, snapshot: next, now: now)
     }
     if reconnecting { reconnecting = false }
     if snapshot != next { snapshot = next }
+  }
+
+  // Keep joins and follows in server order, even when both occur between
+  // two polls. Drop superseded notices and never queue a stream of likes.
+  private func enqueue(_ events: [LiveMessage], snapshot: LiveSnapshot, now: Int64) {
+    let available = Set((snapshot.activity ?? []).map(\.id))
+    waiting.removeAll { !available.contains($0.message.id) || $0.until <= Date() }
+    for event in events where event.kind == "follow" || (event.kind == "join" && event.author.id != snapshot.me.id) {
+      let age = Double(now - (event.at ?? now)) / 1000
+      waiting.append((event, Date().addingTimeInterval(12 - age)))
+    }
+    if waiting.count > 3 { waiting.removeFirst(waiting.count - 3) }
+    if let activity, activity.kind == "heart" ? !waiting.isEmpty : !available.contains(activity.id) {
+      activityTimer?.cancel()
+      self.activity = nil
+    }
+    guard activity == nil else { return }
+    if waiting.isEmpty, let heart = events.last(where: { $0.kind == "heart" }) {
+      waiting.append((heart, Date().addingTimeInterval(2)))
+    }
+    presentNext()
+  }
+
+  private func presentNext() {
+    while !waiting.isEmpty {
+      let next = waiting.removeFirst()
+      let remaining = next.until.timeIntervalSinceNow
+      guard remaining > 0.4 else { continue }
+      activity = next.message
+      activityTimer = Task {
+        do { try await Task.sleep(for: .seconds(min(remaining, waiting.isEmpty ? 3.5 : 2.4))) }
+        catch { return }
+        activity = nil
+        presentNext()
+      }
+      return
+    }
   }
 }

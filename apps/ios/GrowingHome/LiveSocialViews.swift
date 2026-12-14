@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Live profiles have a public nickname and an opaque ID. Keep avatars
 /// consistent across viewers without fetching private account pictures.
-private struct LiveAvatar: View {
+struct LiveAvatar: View {
   let guest: LiveGuest
   var size: CGFloat = 28
 
@@ -15,6 +15,77 @@ private struct LiveAvatar: View {
       .background(Self.colors[seed % Self.colors.count].gradient, in: Circle())
       .overlay(Circle().strokeBorder(.white.opacity(0.75), lineWidth: 1))
       .accessibilityHidden(true)
+  }
+}
+
+/// A read-only summary of free reactions. Only the toggle captures taps,
+/// so the viewer can still clear the screen or open a preview behind it.
+struct LiveContributionCard: View {
+  let leaders: [LiveLeader]
+  let gifts: Int
+  let hearts: Int
+  @Environment(\.verticalSizeClass) private var sizeClass
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var requested: Bool?
+  private var expanded: Bool { requested ?? (sizeClass != .compact) }
+  private var order: [Int] { leaders.count >= 3 ? [1, 0, 2] : Array(leaders.indices) }
+
+  var body: some View {
+    if !leaders.isEmpty {
+      VStack(alignment: .leading, spacing: 4) {
+        Button {
+          withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { requested = !expanded }
+        } label: {
+          HStack(spacing: 4) {
+            Text("人气榜").font(.footnote.bold())
+            Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption2.bold())
+          }.frame(width: 72, height: 32).background(.black.opacity(0.32), in: Capsule())
+        }.accessibilityIdentifier("live.rank").accessibilityLabel("人气榜")
+          .accessibilityValue(expanded ? "已展开" : "已收起")
+        if expanded {
+          panel.allowsHitTesting(false).transition(.opacity)
+        }
+      }.buttonStyle(.plain).foregroundStyle(.white).id(sizeClass)
+    }
+  }
+
+  private var panel: some View {
+    VStack(spacing: 5) {
+      HStack(spacing: 4) {
+        Image(systemName: "trophy.fill").foregroundStyle(PetPalette.sun)
+        Text("能量贡献榜").fontWeight(.bold).accessibilityIdentifier("live.rank.card")
+        Spacer(minLength: 0)
+        Image(systemName: "heart.fill").foregroundStyle(.pink)
+        Text(hearts.formatted())
+        Image(systemName: "gift.fill").foregroundStyle(PetPalette.sun)
+        Text(gifts.formatted())
+      }.font(.caption2).lineLimit(1).minimumScaleFactor(0.68)
+      HStack(alignment: .bottom, spacing: 4) {
+        ForEach(order, id: \.self) { index in
+          entry(leaders[index], rank: index + 1)
+        }
+      }
+    }.padding(.vertical, 7).padding(.horizontal, 8).frame(width: 178)
+      .background(.black.opacity(0.32), in: .rect(cornerRadius: 13))
+      .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(.white.opacity(0.12)))
+      .shadow(color: .black.opacity(0.16), radius: 3, y: 1)
+  }
+
+  private func entry(_ leader: LiveLeader, rank: Int) -> some View {
+    let color = rank == 1 ? Color.yellow : rank == 2 ? Color.white : PetPalette.sun
+    return VStack(spacing: 2) {
+      LiveAvatar(guest: leader.person, size: rank == 1 ? 32 : 26)
+        .overlay(Circle().strokeBorder(color, lineWidth: 1.3))
+        .overlay(alignment: .bottomTrailing) {
+          Text(String(rank)).font(.system(size: 9, weight: .heavy)).foregroundStyle(PetPalette.mediaShade)
+            .frame(width: 13, height: 13).background(color, in: Circle())
+            .offset(x: 2, y: 1)
+        }
+      Text(leader.person.nickname).lineLimit(1).font(.caption2)
+      Text(leader.score.formatted()).lineLimit(1).font(.caption2.bold()).monospacedDigit().foregroundStyle(color)
+    }.frame(maxWidth: .infinity).accessibilityElement(children: .ignore)
+      .accessibilityLabel("第\(rank)名，\(leader.person.nickname)，能量\(leader.score)")
+      .accessibilityHint("每次点赞和每份免费礼物各贡献一点能量")
   }
 }
 
@@ -93,9 +164,10 @@ struct LiveChat: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var reading = false
   @State private var unread = false
+  @State private var contentHeight: CGFloat = 0
 
   var body: some View {
-    let items = snapshot.messages.filter { $0.kind == "text" || $0.kind == "gift" }
+    let items = snapshot.rows
     if items.isEmpty {
       Label(snapshot.me.host ? "你是主播，和大家打个招呼吧" : "来和大家聊聊吧", systemImage: "bubble.left.and.bubble.right.fill")
         .font(.footnote.weight(.medium)).padding(.horizontal, 11).padding(.vertical, 8)
@@ -106,12 +178,18 @@ struct LiveChat: View {
           VStack(alignment: .leading, spacing: 5) {
             ForEach(items) { message in bubble(message).id(message.id) }
           }.frame(maxWidth: .infinity, alignment: .leading)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
         }
-        .defaultScrollAnchor(.bottom)
+        .defaultScrollAnchor(.bottom, for: .initialOffset)
+        .defaultScrollAnchor(.bottom, for: .alignment)
         .scrollIndicators(.hidden)
         .scrollBounceBehavior(.basedOnSize)
-        .onScrollPhaseChange { _, phase in
+        .onScrollPhaseChange { _, phase, context in
           if phase == .interacting { reading = true }
+          if phase == .idle && context.geometry.visibleRect.maxY >= context.geometry.contentSize.height - 6 {
+            reading = false
+            unread = false
+          }
         }
         .onScrollGeometryChange(for: Bool.self) { geometry in
           geometry.visibleRect.maxY >= geometry.contentSize.height - 6
@@ -120,7 +198,7 @@ struct LiveChat: View {
         }
         .onChange(of: items.last?.id) {
           guard let last = items.last else { return }
-          if reading && last.author.id != snapshot.me.id { unread = true; return }
+          if reading && last.message.author.id != snapshot.me.id { unread = true; return }
           reading = false
           unread = false
           withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { scroll.scrollTo(last.id, anchor: .bottom) }
@@ -137,24 +215,29 @@ struct LiveChat: View {
             }.buttonStyle(.plain)
           }
         }
-      }.frame(height: height)
+      }.frame(height: contentHeight > 0 ? min(height, contentHeight) : height)
     }
   }
 
-  private func bubble(_ item: LiveMessage) -> some View {
+  private func bubble(_ line: LiveLine) -> some View {
+    let item = line.message
     let nickname = item.author.nickname
-    let nameColor = item.author.id == snapshot.me.id ? PetPalette.sun : Color(red: 0.56, green: 0.91, blue: 1)
-    let content = Text(verbatim: item.content).foregroundColor(item.present == nil ? .white : PetPalette.sun)
-    let name = Text(verbatim: nickname + "  ").foregroundColor(nameColor).bold()
+    let nameColor = item.author.host ? PetPalette.sun : Color(red: 0.58, green: 0.93, blue: 1)
+    let content = Text(verbatim: line.content).foregroundColor(item.present == nil ? .white : PetPalette.sun)
+    let name = Text(verbatim: nickname + "：").foregroundColor(nameColor).bold()
     return Button { reply(item) } label: {
       HStack(alignment: .firstTextBaseline, spacing: 5) {
         if item.author.host { HostTag().fixedSize() }
-        Text("\(name)\(content)").font(.subheadline.weight(.medium)).multilineTextAlignment(.leading)
+        else {
+          LiveAvatar(guest: item.author, size: 18)
+            .alignmentGuide(.firstTextBaseline) { $0.height - 3 }
+        }
+        Text("\(name)\(content)").font(.subheadline.weight(.semibold)).multilineTextAlignment(.leading)
           .fixedSize(horizontal: false, vertical: true)
       }.padding(.vertical, 6).padding(.horizontal, 10)
-        .background(.black.opacity(0.48), in: .rect(cornerRadius: 14))
+        .background(.black.opacity(0.38), in: .rect(cornerRadius: 15))
     }.buttonStyle(.plain).accessibilityIdentifier("live.message")
-      .accessibilityLabel((item.author.host ? "主播 " : "") + nickname + " " + item.content)
+      .accessibilityLabel((item.author.host ? "主播 " : "") + nickname + " " + line.content)
       .accessibilityHint("回复这条消息")
   }
 }
@@ -198,19 +281,139 @@ struct LiveGiftPicker: View {
   }
 }
 
-struct LiveReaction: View {
-  let symbol: String
+struct LiveHeartBurst: View {
+  let hearts: LiveSocial.Hearts
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var rising = false
+  private static let tints = [Color.pink, .orange, .red, .purple, .pink]
+
   var body: some View {
-    Text(symbol).font(.system(size: 46)).shadow(color: .black.opacity(0.3), radius: 6)
-      .scaleEffect(reduceMotion ? 1 : (rising ? 1.2 : 0.65))
+    ZStack {
+      ForEach(0..<(reduceMotion ? 1 : hearts.count), id: \.self) { i in heart(i) }
+    }.onAppear { rising = true }.allowsHitTesting(false).accessibilityHidden(true)
+  }
+
+  private func heart(_ i: Int) -> some View {
+    let even = i.isMultiple(of: 2)
+    let drift: CGFloat = even ? 24 : -28
+    let angle: Double = rising ? 16 : -12
+    let scale: CGFloat = rising ? 1.35 : 0.64
+    let delay = 0.12 * Double(i + 1)
+    return Image(systemName: "heart.fill")
+      .font(.system(size: even ? 30 : 22))
+      .foregroundStyle(Self.tints[i].gradient).shadow(color: .black.opacity(0.24), radius: 4)
+      .scaleEffect(reduceMotion ? 1 : scale)
+      .rotationEffect(.degrees(reduceMotion ? 0 : even ? angle : -angle))
       .opacity(rising ? 0 : 1)
-      .offset(y: !reduceMotion && rising ? -114 : 0)
-      .onAppear {
-        withAnimation(.easeInOut(duration: 1.2).delay(0.22)) { rising = true }
+      .offset(x: rising && !reduceMotion ? drift : 0, y: rising && !reduceMotion ? -155 : 0)
+      .animation(.easeOut(duration: 1.3).delay(delay), value: rising)
+  }
+}
+
+struct LiveActivity: View {
+  let event: LiveMessage
+
+  private var action: String {
+    switch event.kind {
+    case "follow": "关注了" + (event.text ?? "主播")
+    case "join": "进入了直播间"
+    default: "为直播点赞"
+    }
+  }
+
+  var body: some View {
+    HStack(spacing: 6) {
+      LiveAvatar(guest: event.author, size: 24)
+      let name = Text(verbatim: event.author.nickname).bold().foregroundColor(Color(red: 0.58, green: 0.93, blue: 1))
+      Text("\(name)  \(action)").font(.footnote.weight(.medium)).lineLimit(1)
+        .accessibilityIdentifier("live.activity")
+        .accessibilityLabel(event.author.nickname + " " + action)
+    }.padding(.leading, 4).padding(.trailing, 12).frame(height: 32)
+      .background(.black.opacity(0.32), in: Capsule())
+  }
+}
+
+struct LiveGiftBanner: View {
+  let line: LiveLine
+  @ObservedObject var room: LiveSocial
+  @State private var readyID: String?
+  private var sender: LiveGuest { line.message.author }
+
+  var body: some View {
+    if let gift = line.message.present {
+      HStack(spacing: 8) {
+        LiveAvatar(guest: sender, size: 38)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(sender.nickname).font(.footnote.bold()).lineLimit(1)
+            .accessibilityIdentifier("live.gift.banner")
+            .accessibilityLabel(sender.nickname + " 送出 " + gift.name + " ×" + String(line.count))
+          Text("送出 " + gift.name).font(.caption.bold()).foregroundStyle(.white.opacity(0.83))
+            .accessibilityHidden(true)
+        }
+        Text(gift.symbol).font(.system(size: 32)).accessibilityHidden(true)
+        Text("×\(line.count)").font(.title3.bold().italic()).monospacedDigit().foregroundStyle(PetPalette.sun)
+          .contentTransition(.numericText()).accessibilityHidden(true)
+        if sender.id == room.snapshot?.me.id {
+          Button { room.send(.gift(gift)) } label: {
+            Text("连送").font(.footnote.bold()).frame(width: 48, height: 34)
+              .foregroundStyle(PetPalette.mediaShade).background(PetPalette.sun, in: Capsule())
+              .frame(height: 44)
+          }.buttonStyle(.plain).accessibilityIdentifier("live.gift.again")
+            .accessibilityHint("再送一份免费的" + gift.name)
+            .disabled(!room.canSend || readyID != line.id).opacity(readyID == line.id ? 1 : 0.6)
+            .task(id: line.id) {
+              do { try await Task.sleep(for: .milliseconds(820)) } catch { return }
+              readyID = line.id
+            }
+        }
+      }.padding(.leading, 5).padding(.trailing, 12).frame(height: 50)
+        .background(LinearGradient(colors: [Color(red: 0.53, green: 0.19, blue: 0.53),
+                                           Color(red: 0.32, green: 0.08, blue: 0.18).opacity(0.83)],
+                                   startPoint: .leading, endPoint: .trailing), in: Capsule())
+        .overlay(Capsule().strokeBorder(.white.opacity(0.2)).allowsHitTesting(false))
+    }
+  }
+}
+
+struct LiveHost: View {
+  let title: String
+  let portrait: String?
+  @ObservedObject var room: LiveSocial
+
+  var body: some View {
+    HStack(spacing: 6) {
+      Group {
+        if let portrait {
+          ProfilePhoto(page: TrialPage(image: portrait, text: ""), species: title)
+        } else {
+          Image(systemName: "pawprint.fill").font(.headline).foregroundStyle(PetPalette.mediaShade)
+            .frame(maxWidth: .infinity, maxHeight: .infinity).background(PetPalette.sun.gradient)
+        }
+      }.frame(width: 36, height: 36).clipShape(Circle())
+        .overlay(Circle().strokeBorder(.white.opacity(0.7))).accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: 1) {
+        Text(title).font(.subheadline.bold()).lineLimit(1)
+        if let state = room.snapshot {
+          Text("\(state.hearts) 本场点赞").font(.caption2.weight(.medium)).monospacedDigit()
+            .foregroundStyle(.white.opacity(0.9)).lineLimit(1).minimumScaleFactor(0.75)
+            .accessibilityIdentifier("live.hearts")
+        }
       }
-      .accessibilityHidden(true).allowsHitTesting(false)
+      if let following = room.snapshot?.following {
+        Button { room.send(.follow(!following)) } label: {
+          HStack(spacing: 2) {
+            if !following { Image(systemName: "plus").font(.caption.bold()) }
+            Text(following ? "已关注" : "关注").font(.footnote.bold())
+          }.lineLimit(1).minimumScaleFactor(0.8).frame(width: 58, height: 34)
+            .background(following ? Color.white.opacity(0.18) : Color(red: 0.96, green: 0.15, blue: 0.34),
+                        in: Capsule())
+            .frame(height: 44)
+        }.buttonStyle(.plain).disabled(!room.canSend)
+          .accessibilityIdentifier("live.follow").accessibilityLabel("关注" + title)
+          .accessibilityValue(following ? "已关注" : "关注")
+          .accessibilityHint(following ? "点按取消关注饲养单元" : "点按关注饲养单元")
+      }
+    }.padding(.horizontal, 4).frame(height: 44).background(.black.opacity(0.42), in: Capsule())
   }
 }
 

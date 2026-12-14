@@ -22,9 +22,17 @@
 
 ## 运行与恢复
 
-[员工专用进程](../services/api/ecs-staff.ts)以受限用户运行。[systemd 服务](../infra/ecs/ghstaff.service)通过独占锁保护 `/var/lib/ghstaff/postgres`，只监听 ECS 回环 4100。代码目录为 `/opt/growinghome/staff-current`，当前版本为 `20261214-social30`。Nginx 在现有域名 HTTPS 站点引入[后台路由](../infra/ecs/staff.conf)，登录限流复用[网关配置](../GrowingHome-ECS/deploy/http-map.conf)。后台和移动端共用服务进程，各自使用独立的认证方式。更换服务密码后须撤销未过期的后台会话。
+[员工专用进程](../services/api/ecs-staff.ts)以受限用户运行。[systemd 服务](../infra/ecs/ghstaff.service)通过独占锁保护 `/var/lib/ghstaff/postgres`，只监听 ECS 回环 4100。代码目录为 `/opt/growinghome/staff-current`，当前版本为 `20261214-unit31`。Nginx 在现有域名 HTTPS 站点引入[后台路由](../infra/ecs/staff.conf)，登录限流复用[网关配置](../GrowingHome-ECS/deploy/http-map.conf)。后台和移动端共用服务进程，各自使用独立的认证方式。更换服务密码后须撤销未过期的后台会话。
 
 升级时先停唯一写入进程，备份当前主库、媒体与受限配置，核对可恢复性后再切版本。禁止在运行中用另一进程打开同一 PGlite 目录。冷启动后核对健康检查、角色权限、资产与审计。回退前保留最新业务写入并校验数据库兼容性。迁移时备份位于 ECS 的 `/var/backups/ghstaff/20261208a` 和原 Mac 的 `.local/cutover-backup/ecs-20261208a`。[历史导入脚本](../infra/ecs/import-history.mjs)仅用于首次离线迁移，不随服务启动，不可覆盖运营库。
+
+### 2026-12-14 饲养单元关注与直播动态
+
+[Build 31](mobile-trial.md) 的直播广场、个人关注和同缸作品使用同一条饲养单元关注记录。目录只对登录用户开放，公开标识独立于摄像头和推流频道。标题优先使用已发布的单元账号名称，缺省时组合已发布页面名称。预览不加入房间。进场和关注只作短时展示，贡献榜只统计本场成功接收的点赞和免费礼物。关注关系单独持久保存。
+
+`111_unit_follows.sql` 按账号和饲养单元归并旧关注。正式账号以单元绑定为准，旧页面以直播关联为准。未绑定页面继续使用原关注记录。后续绑定或导入也按上述规则处理。热度、评论、收藏及认养数据不参与合并。
+
+本次停写备份和核验记录位于 `/var/backups/ghstaff/20261214-unit31`。程序切回 `20261214-social30` 不能恢复旧关注行为，旧程序无法读取单元关注表。若需回退，先暂停关注写入、保留新数据并核对关注关系的兼容方案。不得用旧备份覆盖切换后的业务写入。
 
 ### 2026-12-14 作品评论与直播互动
 

@@ -79,7 +79,7 @@ struct PetActionStyle: ButtonStyle {
 struct PetAppearanceRoot: View {
   @AppStorage(PetAppearance.key) private var appearance = PetAppearance.apricot
   var body: some View {
-    PetFeed().preferredColorScheme(appearance.scheme)
+    PetFeed(appearance: appearance)
   }
 }
 

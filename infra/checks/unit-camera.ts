@@ -141,6 +141,7 @@ await app.listen(0, "127.0.0.1");
 const backend = await app.getUrl();
 // The simulator can time out one room-status request while HLS keeps delivering.
 let pendingTimeout: (() => void) | undefined;
+let roomStep: ((step: string) => Promise<void>) | undefined;
 const simulatorTickets = new Set<string>();
 const simulatorPlaylists = new Set<string>();
 const bridge = createServer((req, res) => {
@@ -150,6 +151,17 @@ const bridge = createServer((req, res) => {
   if (req.url === "/trial-check/" + fixture + "/test/playlist-count") {
     // The original, adaptive master and variants share one signed directory.
     res.writeHead(200).end(String(simulatorTickets.size));
+    return;
+  }
+  const peerPrefix = "/trial-check/" + fixture + "/test/room-peer/";
+  if (roomStep && req.method === "POST" && req.url?.startsWith(peerPrefix)) {
+    void roomStep(req.url.slice(peerPrefix.length)).then(
+      () => res.writeHead(204).end(),
+      error => {
+        console.error("Isolated live room step failed", error);
+        res.writeHead(500).end();
+      },
+    );
     return;
   }
   if (req.url === "/trial-check/" + fixture + "/test/room-timeout" && req.method === "POST") {
@@ -449,7 +461,17 @@ try {
   const room = await onAir();
   assert.equal((await call("live-directory")).status, 401);
   const directory = await (await call("live-directory", token)).json();
-  assert.deepEqual(directory.rooms.map((room: {pets: {id: string}[]}) => room.pets.map(p => p.id).sort()), [["razor", "sibling"]]);
+  const publicTitle = "栗子、同缸伙伴";
+  type MemberCard = { id: string; following: boolean };
+  function assertUnitDirectory(rooms: {title: string; following: boolean; pets: MemberCard[]}[], following: boolean) {
+    assert.equal(rooms.length, 1);
+    const [channel] = rooms;
+    assert.equal(channel.title, publicTitle);
+    assert.equal(channel.following, following);
+    assert.deepEqual(channel.pets.map(p => p.id), ["razor", "sibling"]);
+    for (const pet of channel.pets) assert.equal(pet.following, following);
+  }
+  assertUnitDirectory(directory.rooms, false);
   assert.equal((await status("sibling")).channel, room.channel);
   assert.equal((await status("guppy")).state, "closed");
   assert.equal(
@@ -710,6 +732,12 @@ try {
     });
     assert.equal(peer.status, 200);
     const other = await peer.json();
+    const renamed = await fetch(base + "/app/v1/account/nickname", {
+      method: "POST",
+      headers: { origin, "content-type": "application/json", authorization: "Bearer " + other.token },
+      body: JSON.stringify({ nickname: "泡泡" }),
+    });
+    assert.equal(renamed.status, 200);
     const visit = uuid();
     async function social(action: Record<string, string>) {
       const response = await fetch(base + "/app/v1/live-social", {
@@ -720,6 +748,65 @@ try {
       assert.equal(response.status, 200);
       return response.json();
     }
+    // Start the peer only on the UI's signal, after the host has opened the
+    // full-screen room and received a snapshot. Previews must not consume the
+    // short-lived arrival, follow or gift animations.
+    const steps = ["hub", "following", "unfollowed", "join", "follow", "gift", "chat"];
+    let completed = 0, joined = false, delivered = false;
+    roomStep = async step => {
+      assert.equal(step, steps[completed]);
+      if (step === "hub") {
+        // A prior visit may still be awaiting its last heartbeat expiry.
+        // Reading the directory with a different member must not add either
+        // the browsing member or the current simulator preview to the room.
+        const deadline = Date.now() + 15_000;
+        for (;;) {
+          const response = await call("live-directory", other.token);
+          assert.equal(response.status, 200);
+          const { rooms } = await response.json();
+          assertUnitDirectory(rooms, false);
+          const [channel] = rooms;
+          if (channel.viewers === 0) {
+            assert.deepEqual(channel.audience, []);
+            break;
+          }
+          assert.ok(Date.now() < deadline, "Browsing the live hub counted as an active visit");
+          await pause(500);
+        }
+      } else if (step === "following" || step === "unfollowed") {
+        const following = step === "following";
+        // Read from the original host session, independent of the simulator.
+        const catalog = await (await call("home", token)).json();
+        const directory = await (await call("live-directory", token)).json();
+        assertUnitDirectory(directory.rooms, following);
+        const [channel] = directory.rooms;
+        assert.equal(channel.viewers, 1, "Opening the plaza must keep the current visit");
+        assert.equal(channel.audience[0].id, home.me.id);
+        for (const id of ["razor", "sibling"]) {
+          assert.equal(catalog.groups.find((p: MemberCard) => p.id === id)?.following, following);
+        }
+      } else if (step === "join") {
+        const snapshot = await social({kind: "watch"});
+        assert.equal(snapshot.viewers, 2);
+        assert.equal(snapshot.me.nickname, "泡泡");
+        joined = true;
+      } else if (step === "follow") {
+        // This member joined via the sibling page. The public announcement
+        // and both page marks must refer to the same unit as the host saw.
+        const marked = await social({kind: "follow", request: uuid()});
+        assert.equal(marked.following, true);
+        assert.equal(marked.activity.find((e: {kind: string; author: {id: string}}) =>
+          e.kind === "follow" && e.author.id === other.home.me.id)?.text, publicTitle);
+      } else if (step === "gift") {
+        await social({kind: "gift", request: uuid(), gift: "fish"});
+      } else if (step === "chat") {
+        await social({kind: "text", request: uuid(), text: "好可爱呀"});
+        // Do not hold up the previous transient-banner assertions with extra reads.
+        assertUnitDirectory((await (await call("live-directory", other.token)).json()).rooms, true);
+        assertUnitDirectory((await (await call("live-directory", token)).json()).rooms, false);
+      }
+      completed++;
+    };
     const file = join(tmp, "ui.json");
     await writeFile(
       file,
@@ -746,16 +833,15 @@ try {
     );
     let finished = false;
     const exited = new Promise((r) => run.once("exit", code => { finished = true; r(code); }));
-    let joined = false, delivered = false;
     try {
       while (!finished && !delivered) {
-        const snapshot = await social({ kind: "watch" });
-        if (!joined && snapshot.viewers === 2) {
-          await social({ kind: "text", request: uuid(), text: "好可爱呀" });
-          joined = true;
+        if (!joined) {
+          await pause(500);
+          continue;
         }
+        const snapshot = await social({ kind: "watch" });
         const events = snapshot.messages.filter((event: {author: {id: string}}) => event.author.id === home.me.id);
-        if (events.some((event: {gift?: string}) => event.gift === "flower") && snapshot.hearts > 0) {
+        if (events.filter((event: {gift?: string}) => event.gift === "flower").length === 2 && snapshot.hearts > 0) {
           const reply = events.find((event: {text?: string}) => event.text === "一起看栗子");
           assert.equal(reply?.reply?.id, other.home.me.id);
           assert.equal(reply?.author.host, true);
@@ -769,10 +855,12 @@ try {
       throw error;
     }
     const result = await exited;
+    roomStep = undefined;
     const finalStates = await stopPower();
     assert.equal(result, 0);
+    assert.equal(completed, steps.length);
     assert.ok(joined && delivered, "Second viewer did not receive the host reply, gift and heart");
-    console.log("PASS separate viewer received iOS host reply, gift and heart across sibling pages");
+    console.log("PASS hub previews did not join, plaza kept the host online, unit follows matched across both pages, peer joined and exchanged chat, gifts and hearts");
     assert.deepEqual(finalStates, [false, true, true]);
     for (const name of ["index.m3u8", "standard.m3u8", "smooth.m3u8", "auto.m3u8"]) {
       assert.ok(simulatorPlaylists.has(name), "Simulator did not load " + name);

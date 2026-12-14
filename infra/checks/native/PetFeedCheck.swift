@@ -185,6 +185,28 @@ private final class ScaleFeedFixture: URLProtocol {
                 return row
             }
         ]))
+        let directory = try JSONDecoder().decode([FeedLiveRoom].self, from: Data(#"""
+          [{"unit":"public-unit","title":"小鱼之家","following":true,"pets":[{"id":"a","name":"阿鱼"},{"id":"other","name":"小东东们","following":true,"species":"龟","portrait":"dawn"}],
+            "viewers":2,"hearts":7,"gifts":1,"leaders":[{"person":{"id":"public-id","nickname":"泡泡","host":false},"score":8}],
+            "audience":[{"id":"public-id","nickname":"泡泡","host":false}]},
+           {"pets":[{"id":"b","name":"栗子"}]}]
+          """#.utf8))
+        precondition(directory[0].contains("other") && directory[0].followed)
+        precondition(directory[0].viewers == 2 && directory[0].hearts == 7)
+        precondition(directory[0].audience?.first?.nickname == "泡泡")
+        precondition(directory[0].gifts == 1 && directory[0].leaders?.first?.score == 8)
+        precondition(directory[0].leaders?.first?.person == directory[0].audience?.first)
+        let livePet = directory[0].card(for: directory[0].pets[1])
+        precondition(livePet.following && livePet.species == "龟" && livePet.portrait == "dawn")
+        precondition(!directory[1].followed && directory[1].viewers == nil)
+        precondition(directory[0].identity == "public-unit" && livePet.displayName == "小鱼之家")
+        let unitPages = Set(directory[0].pets.map(\.id))
+        let followed = family.applying(family.followPatch(pages: unitPages, following: true))
+        precondition(followed.favorites.map(\.id) == ["a", "a1", "other", "other1"])
+        let unfollowed = followed.applying(followed.followPatch(pages: unitPages, following: false))
+        precondition(unfollowed.favorites.isEmpty)
+        precondition(unfollowed.groups[4].owner?.id == "another")
+        print("PASS: live directory, partial rollout and unit-wide follow receipts")
         var order = FeedRecommendations()
         precondition(order.ordered(family.groups, member: family.me).first?.petIdentity == "b")
         order.visit(family.groups[0], seconds: 0.5)

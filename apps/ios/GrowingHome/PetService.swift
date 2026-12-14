@@ -150,14 +150,44 @@ struct PowerUnit: Decodable {
   let latest: Receipt?
 }
 
+struct LiveGuest: Identifiable, Decodable, Equatable {
+  let id, nickname: String
+  let host: Bool
+}
+
+struct LiveLeader: Decodable, Equatable {
+  let person: LiveGuest
+  let score: Int
+}
+
 struct FeedLiveRoom: Decodable, Equatable {
-  struct Pet: Decodable, Equatable { let id, name: String }
-  let pets: [Pet]
+  struct Pet: Decodable, Equatable {
+    let id, name: String
+    var following: Bool?
+    let species, portrait: String?
+  }
+  let unit, title: String?
+  var following: Bool?
+  var pets: [Pet]
+  let viewers, hearts, gifts: Int?
+  let audience: [LiveGuest]?
+  let leaders: [LiveLeader]?
+
+  func contains(_ pet: String) -> Bool { pets.contains { $0.id == pet } }
+  // The public unit identifies the room across page/stream changes. Older
+  // directories only carried the published playback routes.
+  var identity: String { unit ?? pets.first?.id ?? "" }
+  var displayName: String { title ?? pets.map(\.name).joined(separator: "、") }
+  var followed: Bool { following ?? pets.contains { $0.following == true } }
+  mutating func setFollowed(_ value: Bool) {
+    following = value
+    for i in pets.indices { pets[i].following = value }
+  }
 
   func card(for pet: Pet) -> PetChannel {
-    PetChannel(id: "unit-live:" + pet.id, species: "", age: "", count: 0, hearts: 0, days: 0,
-               following: false, loved: false, greeted: false, petId: pet.id, clip: nil,
-               name: pet.name, title: pets.map(\.name).joined(separator: " · "), intro: nil,
+    PetChannel(id: "unit-live:" + pet.id, species: pet.species ?? "", age: "", count: 0, hearts: 0, days: 0,
+               following: followed, loved: false, greeted: false, portrait: pet.portrait, petId: pet.id, clip: nil,
+               name: displayName, title: displayName, intro: nil,
                format: "live", liveNote: nil, capability: nil, pages: nil, saves: nil, saved: nil,
                adoption: nil, owner: nil)
   }
@@ -174,6 +204,17 @@ struct PetTimeline: Codable {
   let threads: [TrialThread]?
   var signedIn: Bool { !username.isEmpty }
   var favorites: [PetChannel] { groups.filter(\.following) }
+  // Apply the unit receipt to every loaded page and work sharing that room.
+  func followPatch(pages: Set<String>, following: Bool) -> PetTimeline {
+    var patch = self
+    patch.catalogMode = "patch"
+    patch.groups = groups.filter { pages.contains($0.petIdentity) }.map { card in
+      var updated = card
+      updated.following = following
+      return updated
+    }
+    return patch
+  }
   mutating func updateProfile(_ profile: TrialPerson) {
     guard me?.id == profile.id else { return }
     me = profile

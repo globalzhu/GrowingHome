@@ -83,7 +83,7 @@ const eligible = `select k.id kit, a.id asset, coalesce(a.data->>'model',p.data-
  and a.data->>'state' not in ('disabled','retired','returned','maintenance')`;
 const active = `select l.* from gh_unit_live l join (${eligible}) e on e.kit=l.kit_id and e.asset=l.asset_id where l.enabled`;
 export const publishedUnitCamera = `select l.* from (${active}) l join gh_unit_live_pages m using(kit_id)
- join gh_trial_pets p on p.id=m.pet_id where p.published and p.id=$1`;
+ join gh_trial_pets p on p.id=m.pet_id where p.published and p.id=$1 and (p.kit_id is null or p.kit_id=l.kit_id)`;
 // Authorize measurements against the current unit, publication and installed probe.
 const waterProbe = `select l.kit_id, l.channel, a.id asset_id from (${active}) l
  join gh_unit_kits k on k.id=l.kit_id cross join lateral jsonb_array_elements(k.data->'parts') part
@@ -280,14 +280,28 @@ const ticket = (
   sid: string,
   exp: number,
 ) => sign(env.secret, ["unit-view", channel, pet, sid, exp].join(":"));
-export async function liveDirectory(sql: SQL, env: Runtime) {
-  const rooms = await sql<{ channel: string; pets: { id: string; name: string }[] }>(
-    `select l.channel, jsonb_agg(jsonb_build_object('id',p.id,'name',coalesce(p.content->>'name',p.id)) order by p.sort_order,p.id) pets
+export async function liveChannels(sql: SQL, env: Runtime, uid: string) {
+  type Pet = { id: string; name: string; species: string; portrait: string | null; following: boolean };
+  const rows = await sql<{ channel: string; kit_id: string; title: string; following: boolean; pets: Pet[] }>(
+    `select l.channel,l.kit_id,t.title,f.user_id is not null as following,
+       jsonb_agg(jsonb_build_object('id',p.id,'name',coalesce(p.content->>'name',t.title),
+       'species',p.species,'portrait',p.content->'pages'->0->>'image',
+       'following',f.user_id is not null) order by p.sort_order,p.id) pets
      from (${active}) l join gh_unit_live_pages m using(kit_id) join gh_trial_pets p on p.id=m.pet_id
-     where p.published group by l.channel order by min(p.sort_order),l.channel`,
+     join gh_public_unit_titles t on t.kit_id=l.kit_id
+     left join gh_unit_follows f on f.user_id=$1 and f.kit_id=l.kit_id
+     where p.published and (p.kit_id is null or p.kit_id=l.kit_id)
+     group by l.channel,l.kit_id,t.title,f.user_id order by min(p.sort_order),l.channel`,
+    [uid],
   );
   const media = ring(env);
-  return { rooms: rooms.filter(r => (media.get(r.channel)?.length ?? 0) >= 2).map(r => ({ pets: r.pets })) };
+  return rows.flatMap(row => {
+    const items = media.get(row.channel);
+    return items && items.length >= 2 ? [{
+      kit: row.kit_id, unit: sign(env.secret, "live-unit:" + row.kit_id), title: row.title,
+      pets: row.pets, following: row.following, broadcast: items[0].broadcast,
+    }] : [];
+  });
 }
 export async function liveRoom(
   sql: SQL,

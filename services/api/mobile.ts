@@ -6,8 +6,8 @@ import {
   mountKeeperFilms,
 } from "./pet-keeper";
 import { edgePoll, memberPower } from "./unit-power";
-import { liveDirectory, liveRoom } from "./unit-live";
-import { liveSocial } from "./live-social";
+import { liveRoom } from "./unit-live";
+import { liveDirectory, liveSocial } from "./live-social";
 import type { Express } from "express";
 import { z } from "zod";
 import { trialInteraction } from "../../packages/contracts/mobile-trial";
@@ -234,7 +234,7 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
           question = pending.job;
           return pending.job ? null : pending;
         }
-        if (route === "GET /live-directory") return liveDirectory(sql, env);
+        if (route === "GET /live-directory") return liveDirectory(sql, env, u.user_id);
         if (route === "POST /live-social")
           return liveSocial(sql, env, u, req.body);
         if (route === "GET /live")
@@ -270,7 +270,7 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
           );
         }
         const selection = windowed && route !== "GET /home"
-          ? await trialFeedPatch(sql, route === "POST /interact" ? req.body.group : undefined)
+          ? await trialFeedPatch(sql, route === "POST /interact" ? req.body.group : undefined, req.body?.kind)
           : windowed || limit !== undefined || after !== undefined
             ? await trialFeedPage(sql, limit, after) : undefined;
         return home(sql, u.user_id, u.username, today, selection);

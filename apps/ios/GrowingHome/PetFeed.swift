@@ -19,6 +19,7 @@ private struct FriendsTabPress: ButtonStyle {
 }
 
 struct PetFeed: View {
+  var appearance: PetAppearance = .apricot
   enum Tab: String, CaseIterable {
     case home = "首页"
     case friends = "朋友"
@@ -81,6 +82,12 @@ struct PetFeed: View {
   @State private var feedMode = FeedMode.discover
   private var mine: Bool { feedMode == .mine }
   @State private var rooms: [FeedLiveRoom] = []
+  @State private var directoryRequest = UUID()
+  @State private var liveMarksChanged = false
+  @State private var hubDirectory = false
+  @State private var hubFill = true
+  @State private var hubUnit: String?
+  @State private var recentLiveUnits: [String] = []
   @State private var liveCards = PetFeedCards()
   @State private var discoverCards = PetFeedCards()
   @State private var recommendations = FeedRecommendations()
@@ -177,7 +184,7 @@ struct PetFeed: View {
     memberLiveCards = member
   }
   private var channels: [PetChannel] { cardList.channels }
-  private var overMedia: Bool { tab == .home && (timeline == nil || !channels.isEmpty) }
+  private var overMedia: Bool { tab == .home && (feedMode == .live || timeline == nil || !channels.isEmpty) }
   private var current: PetChannel? { cardList.card(selected) }
   @AppStorage("trial.video.quality") private var quality = "auto"
   private func movie(for card: PetChannel) -> URL? {
@@ -206,7 +213,16 @@ struct PetFeed: View {
         ZStack {
           // Keep the bounded collection view across tab switches. Playback still stops
           // off Home. Backgrounding or a memory warning releases the hidden pager.
-          if tab == .home || (scene == .active && !pressured && signedIn && current?.format != "live") {
+          if feedMode == .live, tab == .home, let token {
+            LiveHub(rooms: rooms, catalogue: allCards, recent: recentLiveUnits,
+                    token: token, stream: session.live, playing: canPlay && live == nil && !hubDirectory,
+                    focus: $hubUnit, directory: $hubDirectory, fill: $hubFill, refresh: { await refreshRooms(token) },
+                    open: openLive)
+              .padding(.top, max(30, safe.safeAreaInsets.top - 2) + 44)
+              .padding(.bottom, bottom)
+              .background(LiveHub.background)
+              .accessibilityHidden(live != nil)
+          } else if tab == .home || (scene == .active && !pressured && signedIn && current?.format != "live") {
             pager(footerHeight: bottom)
               .foregroundStyle(timeline == nil || !channels.isEmpty ? Color.white : PetPalette.text)
               .tint(timeline == nil || !channels.isEmpty ? Color.white : PetPalette.accent)
@@ -222,7 +238,7 @@ struct PetFeed: View {
                   if browsingRelated { workHeader } else { header }
                 }.padding(.top, max(30, safe.safeAreaInsets.top - 2))
                   .background(alignment: .top) {
-                    if overMedia {
+                    if overMedia && feedMode != .live {
                       LinearGradient(stops: [
                         .init(color: PetPalette.bar, location: 0),
                         .init(color: PetPalette.mediaShade.opacity(0.68), location: 0.53),
@@ -255,7 +271,9 @@ struct PetFeed: View {
           if tab != .home || (!quiet && workOrigin == nil) {
             footer.frame(height: 48).padding(.bottom, safe.safeAreaInsets.bottom)
               .background {
-                if overMedia {
+                if overMedia && feedMode == .live {
+                  Color(white: 0.085)
+                } else if overMedia {
                   LinearGradient(colors: [.clear, .black.opacity(0.65), .black.opacity(0.72)],
                                  startPoint: .top, endPoint: .bottom).padding(.top, -18)
                 } else { footerSurface }
@@ -379,14 +397,23 @@ struct PetFeed: View {
         }
       }
       .fullScreenCover(item: $live, onDismiss: {
+        if liveMarksChanged {
+          liveMarksChanged = false
+          if signedIn { Task { await load() } }
+        }
         if loginAfterRoom {
           loginAfterRoom = false
           if token == nil { sheet = true }
         }
       }) { c in
         if let token {
-          LiveRoomFeed(entry: c, rooms: rooms, token: token, stream: session.live, close: { live = nil },
-                       action: { kind, card in act(kind, card) }, busy: busy, feedback: errorText ?? notice)
+          LiveRoomFeed(entry: c, rooms: rooms, catalogue: allCards, token: token, stream: session.live,
+                       close: { live = nil }, action: { kind, card in act(kind, card) },
+                       busy: busy, feedback: errorText ?? notice,
+                       followChanged: { pet, following in
+                         if self.token == token { liveFollow(pet, following: following) }
+                       }, refresh: { await refreshRooms(token) }, watched: rememberLive,
+                       hubFill: feedMode == .live ? hubFill : nil)
         }
       }
   }
@@ -399,24 +426,8 @@ struct PetFeed: View {
       .task(id: scene == .active && tab == .home && signedIn && online ? token : nil) {
         guard scene == .active, tab == .home, signedIn, online, let token else { return }
         while !Task.isCancelled {
-          do {
-            let list = try await api.liveDirectory(token: token)
-            guard !Task.isCancelled, self.token == token else { return }
-            if rooms != list {
-              let previous = cardList
-              rooms = list
-              rebuildLiveCards()
-              selected = cardList.retainedSelection(selected, from: previous)
-              if feedMode == .live, live == nil, let first = liveCards.channels.first {
-                selectFeed(.discover)
-                openLive(first)
-              }
-            }
-          } catch PetService.Issue.api("SIGN_IN") {
-            if self.token == token { handle(PetService.Issue.api("SIGN_IN")) }
-            return
-          } catch { /* Keep the current directory during transient network failures. */ }
-          do { try await Task.sleep(for: .seconds(12)) } catch { return }
+          _ = await refreshRooms(token)
+          do { try await Task.sleep(for: .seconds(feedMode == .live && live == nil ? 6 : 12)) } catch { return }
         }
       }
       .task(id: coverPages.compactMap(\.url)) { updateCovers() }
@@ -517,6 +528,7 @@ struct PetFeed: View {
   }
   var body: some View {
     playbackChanges
+      .preferredColorScheme(tab == .home && feedMode == .live ? .dark : appearance.scheme)
       #if DEBUG
       .onAppear { FriendsSwitchProbe.shared.prepareScreenMeasurement() }
       #endif
@@ -835,11 +847,14 @@ struct PetFeed: View {
         Button { selectFeed(mode) } label: {
           Text(mode.rawValue)
             .font(.system(size: 17, weight: feedMode == mode ? .bold : .medium))
-            .foregroundStyle(overMedia ? .white : (feedMode == mode ? PetPalette.text : PetPalette.secondary))
+            .foregroundStyle(overMedia ? .white.opacity(feedMode == mode || feedMode != .live ? 1 : 0.68) : (feedMode == mode ? PetPalette.text : PetPalette.secondary))
             .frame(minWidth: 52, minHeight: 44)
             .contentShape(Rectangle())
             .overlay(alignment: .bottom) {
-              if feedMode == mode { Capsule().fill(overMedia ? PetPalette.sun : PetPalette.accent).frame(width: 24, height: 2.5) }
+              if feedMode == mode {
+                Capsule().fill(feedMode == .live ? .white : (overMedia ? PetPalette.sun : PetPalette.accent))
+                  .frame(width: 24, height: 2.5)
+              }
             }
         }
         .accessibilityIdentifier("feed." + String(describing: mode))
@@ -856,7 +871,11 @@ struct PetFeed: View {
           .padding(.trailing, 8)
       }
       .overlay(alignment: .leading) {
-        if let origin = profileOrigin {
+        if feedMode == .live {
+          Button { hubDirectory = true } label: {
+            Image(systemName: "line.3.horizontal").font(.title3).frame(width: 44, height: 44)
+          }.accessibilityLabel("直播广场").accessibilityIdentifier("live.hub.directory").padding(.leading, 8)
+        } else if let origin = profileOrigin {
           Button {
             searchPreview = origin.preview
             feedMode = origin.mode
@@ -909,15 +928,14 @@ struct PetFeed: View {
       account()
       return
     }
-    if mode == .live, let first = liveCards.channels.first {
-      let same = liveCards.channels.first { $0.petIdentity == current?.petIdentity }
-      openLive(same ?? first)
-      return
+    if mode == .live {
+      if feedMode != .live, let pet = current?.petIdentity { hubUnit = rooms.first { $0.contains(pet) }?.identity }
+      if let token { Task { _ = await refreshRooms(token) } }
     }
     if profileOrigin != nil { closeAuthor(); profileOrigin = nil }
     searchOrigin = nil
     searchPreview = nil
-    if feedMode == mode { Task { await load(rerank: mode == .discover) } }
+    if feedMode == mode && mode != .live { Task { await load(rerank: mode == .discover) } }
     if mode == .mine, selectedPetID.flatMap({ memberPets.works[$0] }) == nil {
       selectedPetID = memberPets.cards(for: current?.petIdentity).channels.first?.petIdentity
     }
@@ -1238,6 +1256,47 @@ struct PetFeed: View {
       }
     }.frame(maxWidth: .infinity, maxHeight: .infinity)
   }
+  private func liveFollow(_ pet: String, following: Bool) {
+    directoryRequest = UUID() // Invalidate reads started before the follow receipt.
+    var pages: Set<String> = [pet]
+    if let index = rooms.firstIndex(where: { $0.contains(pet) }) {
+      rooms[index].setFollowed(following)
+      pages.formUnion(rooms[index].pets.map(\.id))
+    }
+    liveMarksChanged = true
+    guard let timeline else { return }
+    let patch = timeline.followPatch(pages: pages, following: following)
+    if !patch.groups.isEmpty { apply(patch) }
+  }
+
+  private func refreshRooms(_ token: String) async -> Bool {
+    let request = UUID()
+    directoryRequest = request
+    do {
+      let list = try await api.liveDirectory(token: token)
+      guard !Task.isCancelled, self.token == token, directoryRequest == request else { return true }
+      if rooms != list {
+        let previous = cardList
+        let changed = rooms.map(\.pets) != list.map(\.pets) || rooms.map(\.title) != list.map(\.title)
+        rooms = list
+        // Audience changes should not reorder the mixed feed or reset its player.
+        if changed {
+          rebuildLiveCards()
+          selected = cardList.retainedSelection(selected, from: previous)
+        }
+      }
+      return true
+    } catch PetService.Issue.api("SIGN_IN") {
+      if self.token == token { handle(PetService.Issue.api("SIGN_IN")) }
+    } catch { /* Retain the last good room list while reconnecting. */ }
+    return false
+  }
+
+  private func rememberLive(_ pet: String) {
+    guard let unit = rooms.first(where: { $0.contains(pet) })?.identity else { return }
+    recentLiveUnits = [unit] + recentLiveUnits.filter { $0 != unit }.prefix(19)
+    if feedMode == .live { hubUnit = unit }
+  }
   private func openLive(_ c: PetChannel) {
     guard signedIn else {
       account()
@@ -1535,6 +1594,11 @@ struct PetFeed: View {
     searchPreview = nil
     searchAfterLogin = false
     liveAfterLogin = false
+    liveMarksChanged = false
+    hubDirectory = false
+    hubFill = true
+    hubUnit = nil
+    recentLiveUnits = []
     adoptionAfterLogin = nil
     sheet = false
     feedMode = .discover
@@ -1599,6 +1663,15 @@ struct PetFeed: View {
       do {
         let data = try await api.interact(kind, group: group, token: token, request: requestIDs[key])
         guard self.token == token else { return }
+        if kind == "follow" || kind == "unfollow" {
+          directoryRequest = UUID()
+          let changed = Set(data.groups.map(\.petIdentity))
+          for i in rooms.indices where rooms[i].pets.contains(where: { changed.contains($0.id) }) {
+            if let state = data.groups.first(where: { rooms[i].contains($0.petIdentity) })?.following {
+              rooms[i].setFollowed(state)
+            }
+          }
+        }
         guard await applyCatalogue(data) else { return }
         requestIDs[key] = nil
         errorText = nil

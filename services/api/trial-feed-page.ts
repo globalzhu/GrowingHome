@@ -24,6 +24,7 @@ export async function publicationRevision(sql: SQL): Promise<string> {
 export async function trialFeedPatch(
   sql: SQL,
   group?: string,
+  kind?: string,
 ): Promise<TrialFeedSelection> {
   const rows: TrialFeedSelection["rows"] = [];
   if (group) {
@@ -33,6 +34,16 @@ export async function trialFeedPatch(
     );
     const pet = work?.pet_id ?? group;
     rows.push({ section: 0, id: pet, pet });
+    if (kind === "follow" || kind === "unfollow") {
+      // Return every public parent card so already-loaded works inherit the
+      // same follow state, including pages outside the current feed window.
+      const siblings = await sql<{ id: string }>(
+        `select p.id from gh_trial_pet_units a join gh_trial_pet_units b using(kit_id)
+         join gh_trial_pets p on p.id=b.pet_id where a.pet_id=$1 and p.id<>$1 and p.published
+         order by p.sort_order,p.id`, [pet],
+      );
+      for (const { id } of siblings) rows.push({ section: 0, id, pet: id });
+    }
     if (work) rows.push({ section: 1, id: group, pet });
   }
   return { rows, catalogMode: "patch" };

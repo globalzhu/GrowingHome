@@ -622,11 +622,54 @@ import Vision
         pager.swipeDown(); movie("clip-a")
     }
 
-    private func checkRoomInteraction() {
+    private func checkRoomInteraction(_ signal: (String) throws -> Void) throws {
         func message(_ text: String) -> XCUIElement {
             app.buttons.matching(NSPredicate(
                 format: "identifier == 'live.message' AND label CONTAINS %@", text)).firstMatch
         }
+        func banner(_ id: String, _ text: String) {
+            let shown = app.staticTexts.matching(NSPredicate(
+                format: "identifier == %@ AND label CONTAINS %@ AND label CONTAINS %@", id, "泡泡", text)).firstMatch
+            XCTAssertTrue(shown.waitForExistence(timeout: 15), "Missing peer banner: " + text)
+        }
+        let follow = app.buttons["live.follow"]
+        func waitForFollow(_ value: String) {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(
+                format: "exists == true AND enabled == true AND value == %@", value), object: follow)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed, "Expected " + value)
+        }
+        waitForFollow("关注")
+        tapInViewport(follow)
+        waitForFollow("已关注")
+        tapInViewport(app.buttons["live.plaza"])
+        let closePlaza = app.buttons["live.plaza.close"]
+        XCTAssertTrue(closePlaza.waitForExistence(timeout: 8))
+        try signal("following")
+        tapInViewport(app.buttons["live.plaza.followed"])
+        XCTAssertTrue(app.buttons["live.plaza.room.razor"].waitForExistence(timeout: 6))
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'live.plaza.room.'")).count, 1)
+        capture("unit-camera-plaza")
+        tapInViewport(closePlaza)
+        XCTAssertTrue(closePlaza.waitForNonExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["live.close"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["直播中"].firstMatch.waitForExistence(timeout: 10))
+        waitForFollow("已关注")
+        tapInViewport(follow)
+        waitForFollow("关注")
+        try signal("unfollowed")
+
+        // Each real peer action starts only after the previous transient UI
+        // has been observed. Nothing depends on simulator boot/decoder speed.
+        try signal("join")
+        banner("live.activity", "进入了直播间")
+        capture("unit-camera-peer-joined")
+        try signal("follow")
+        banner("live.activity", "关注了栗子、同缸伙伴")
+        capture("unit-camera-peer-followed")
+        try signal("gift")
+        banner("live.gift.banner", "小鱼干")
+        capture("unit-camera-peer-gift")
+        try signal("chat")
         let welcome = message("好可爱呀")
         XCTAssertTrue(welcome.waitForExistence(timeout: 15))
         tapInViewport(app.buttons["live.audience"])
@@ -646,8 +689,23 @@ import Vision
         tapInViewport(app.buttons["live.gift.flower"])
         capture("unit-camera-gifts")
         tapInViewport(app.buttons["live.gift.send"])
-        XCTAssertTrue(message("小花").waitForExistence(timeout: 8))
+        let again = app.buttons["live.gift.again"]
+        XCTAssertTrue(again.waitForExistence(timeout: 6))
+        XCTAssertTrue(again.wait(for: \.isEnabled, toEqual: true, timeout: 3))
+        again.tap()
+        XCTAssertTrue(message("小花").waitForExistence(timeout: 6))
+        let combo = app.staticTexts.matching(NSPredicate(
+            format: "identifier == 'live.gift.banner' AND label CONTAINS '小花' AND label CONTAINS '×2'")).firstMatch
+        XCTAssertTrue(combo.waitForExistence(timeout: 6))
         capture("unit-camera-social")
+        let rank = app.buttons["live.rank"]
+        let leaders = app.staticTexts["live.rank.card"]
+        XCTAssertTrue(leaders.waitForExistence(timeout: 8))
+        tapInViewport(rank)
+        XCTAssertTrue(leaders.waitForNonExistence(timeout: 5))
+        tapInViewport(rank)
+        XCTAssertTrue(leaders.waitForExistence(timeout: 5))
+        capture("unit-camera-live-rank")
         XCTAssertTrue(app.staticTexts["直播中"].exists)
     }
 
@@ -660,7 +718,7 @@ import Vision
         point(0.8, 0.40).press(forDuration: 0.06, thenDragTo: point(0.2, 0.41))
         XCTAssertTrue(app.buttons["profile.follow"].waitForExistence(timeout: 6))
         press("返回")
-        // The same real fixture stream must play in all three paged feeds.
+        // The same fixture stream is available from discovery, pets and the live hub.
         let playing = app.staticTexts["直播中"].firstMatch
         app.swipeUp()
         XCTAssertTrue(playing.waitForExistence(timeout: 30))
@@ -679,12 +737,30 @@ import Vision
         let port = try XCTUnwrap(env["GH_TRIAL_LOCAL_PORT"])
         let fixtureID = try XCTUnwrap(env["GH_TRIAL_FIXTURE"])
         let fixtureBase = "http://127.0.0.1:" + port + "/trial-check/" + fixtureID + "/test/"
+        func signal(_ step: String) throws {
+            let url = try XCTUnwrap(URL(string: fixtureBase + "room-peer/" + step))
+            let timeout: TimeInterval = step == "hub" ? 24 : 12
+            var request = URLRequest(url: url, timeoutInterval: timeout)
+            request.httpMethod = "POST"
+            let done = expectation(description: "isolated room step " + step)
+            URLSession.shared.dataTask(with: request) { _, response, error in
+                XCTAssertNil(error)
+                XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204, step)
+                done.fulfill()
+            }.resume()
+            wait(for: [done], timeout: timeout + 3)
+        }
+        func showTools() {
+            tapInViewport(app.buttons["live.more"])
+            XCTAssertTrue(app.buttons["live.power"].waitForExistence(timeout: 6))
+        }
         let count = try XCTUnwrap(URL(string: fixtureBase + "playlist-count"))
         let reused = expectation(description: "preview and room share one HLS authorization across variants")
         URLSession.shared.dataTask(with: count) { data, _, _ in
             if data == Data("1".utf8) { reused.fulfill() }
         }.resume()
         wait(for: [reused], timeout: 6)
+        showTools()
         tapInViewport(app.buttons["live.power"])
         let heater = app.buttons["live.power.1"], pump = app.buttons["live.power.2"]
         let lamp = app.buttons["live.power.3"]
@@ -707,6 +783,28 @@ import Vision
         XCTAssertTrue(playing.waitForExistence(timeout: 30))
         press("直播")
         let closeLive = app.buttons["live.close"]
+        let preview = app.buttons["live.hub.open"]
+        let unitPreview = app.buttons["live.hub.pet.razor"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 15))
+        XCTAssertTrue(unitPreview.waitForExistence(timeout: 8))
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'live.hub.pet.'")).count, 1,
+                       "Two public pet pages in one tank must share a preview")
+        XCTAssertFalse(closeLive.exists)
+        let connecting = app.staticTexts.matching(NSPredicate(
+            format: "label CONTAINS '连接直播间' OR label CONTAINS '缓冲'")).firstMatch
+        XCTAssertTrue(connecting.waitForNonExistence(timeout: 25))
+        XCTAssertTrue(app.activityIndicators.firstMatch.waitForNonExistence(timeout: 25))
+        capture("unit-camera-live-hub")
+        tapInViewport(app.buttons["live.hub.followed"])
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["关注的饲养单元暂未开播"].firstMatch.waitForExistence(timeout: 6))
+        tapInViewport(app.buttons["live.hub.featured"])
+        XCTAssertTrue(preview.waitForExistence(timeout: 10))
+        XCTAssertTrue(unitPreview.waitForExistence(timeout: 8))
+        tapInViewport(unitPreview)
+        try signal("hub")
+        XCTAssertFalse(closeLive.exists)
+        tapInViewport(preview)
         XCTAssertTrue(closeLive.waitForExistence(timeout: 8))
         XCTAssertTrue(playing.waitForExistence(timeout: 30))
         let resolution = app.staticTexts["live.resolution"]
@@ -718,14 +816,22 @@ import Vision
         let smoothSizes = [portrait ? "360 × 720" : "640 × 360"]
         let sizes = highSizes + standardSizes + smoothSizes
         XCTAssertTrue(sizes.contains(resolution.label), "Unexpected live size: \(resolution.label)")
-        XCTAssertTrue(app.buttons[portrait ? "看全缸" : "铺满屏幕"].exists)
-        XCTAssertTrue(app.buttons["live.power"].exists)
+        XCTAssertTrue(app.buttons["live.more"].exists)
+        XCTAssertTrue(app.buttons["live.share"].waitForExistence(timeout: 5))
         capture("unit-camera-live-tab")
-        checkRoomInteraction()
+        try checkRoomInteraction(signal)
         point(0.5, 0.5).tap()
         XCTAssertTrue(closeLive.waitForNonExistence(timeout: 4))
         point(0.5, 0.5).tap()
         XCTAssertTrue(closeLive.waitForExistence(timeout: 4))
+        showTools()
+        // The hub starts edge-to-edge, and the room preserves that crop until the viewer changes it.
+        XCTAssertTrue(app.buttons["看全缸"].exists)
+        if !portrait {
+            tapInViewport(app.buttons["看全缸"])
+            XCTAssertTrue(app.buttons["铺满屏幕"].waitForExistence(timeout: 4))
+            capture("unit-camera-full-tank")
+        }
         let effects = app.buttons["live.effects"]
         tapInViewport(effects)
         for look in ["暖阳", "柔光", "原画", "清透"] {
@@ -780,9 +886,19 @@ import Vision
         XCUIDevice.shared.orientation = .portrait
         XCTAssertLessThan(app.frame.width, app.frame.height)
         tapInViewport(closeLive)
+        XCTAssertTrue(preview.waitForExistence(timeout: 12))
+        let recent = app.buttons["live.hub.recent"]
+        tapInViewport(recent)
+        XCTAssertTrue(recent.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        XCTAssertTrue(preview.waitForExistence(timeout: 8))
+        XCTAssertTrue(unitPreview.isSelected)
+        XCTAssertFalse(closeLive.exists)
+        capture("unit-camera-live-recent")
+        tapInViewport(app.buttons["live.hub.featured"])
         press("遇见")
         press("直播间")
         XCTAssertTrue(app.staticTexts["直播中"].waitForExistence(timeout: 35))
+        showTools()
         let mute = app.buttons["live.mute"]
         XCTAssertTrue(mute.waitForExistence(timeout: 3))
         let initial = mute.value as? String

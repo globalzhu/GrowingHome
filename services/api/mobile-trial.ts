@@ -190,8 +190,12 @@ export async function trialCards(sql: SQL, uid: string, page?: TrialFeedSelectio
     (select adopted_ms::float8 from gh_trial_adoptions where pet_id=p.id and user_id=$1) adopted,
     (select count(*)::int from gh_trial_marks where pet_id=p.id and kind='heart') hearts,
     (select count(*)::int from gh_trial_marks where pet_id=p.id and kind='save') saves,
-    array(select kind from gh_trial_marks where pet_id=p.id and user_id=$1) marks
-    from gh_trial_pets p left join gh_trial_renditions r on r.master=coalesce(p.play_clip,p.content->>'clip') left join (${activeProfiles}) a on a.id=p.adopter where published
+    array(select kind from gh_trial_marks where pet_id=p.id and user_id=$1) marks,
+    f.user_id is not null as unit_follow
+    from gh_trial_pets p left join gh_trial_renditions r on r.master=coalesce(p.play_clip,p.content->>'clip')
+    left join (${activeProfiles}) a on a.id=p.adopter
+    left join gh_trial_pet_units u on u.pet_id=p.id
+    left join gh_unit_follows f on f.kit_id=u.kit_id and f.user_id=$1 where p.published
     ${page ? "and p.id=any($2::text[])" : ""} order by sort_order,p.id`,
     page ? [uid, [...new Set(page.rows.map((row) => row.pet))]] : [uid],
   );
@@ -213,6 +217,7 @@ export async function trialCards(sql: SQL, uid: string, page?: TrialFeedSelectio
       hearts,
       saves,
       marks,
+      unit_follow,
       adoptable,
       adopted,
       owner,
@@ -235,7 +240,7 @@ export async function trialCards(sql: SQL, uid: string, page?: TrialFeedSelectio
         capability: capability(species, binding),
         hearts,
         saves,
-        following: marks.includes("follow"),
+        following: unit_follow || marks.includes("follow"),
         loved: marks.includes("heart"),
         saved: marks.includes("save"),
         age: fields.members?.length ? "同缸日常" : "内测素材",
@@ -380,22 +385,40 @@ export async function trialAction(
     );
     return;
   }
+  await trialPetMark(sql, uid, group, name, kind, now);
+}
+
+// Both the regular feed and the authenticated live room resolve the published
+// pet first. Only a freshly inserted follow produces a receipt and social event.
+export async function trialPetMark(
+  sql: SQL, uid: string, group: string, name: string, kind: string, now: number,
+  unit?: { kit: string; title: string },
+) {
   const remove = kind.startsWith("un");
   const mark = remove ? kind.slice(2) : kind;
-  if (remove)
-    await sql(
-      "delete from gh_trial_marks where user_id=$1 and pet_id=$2 and kind=$3",
-      [uid, group, mark],
+  if (mark === "follow" && !unit)
+    [unit] = await sql<{ kit: string; title: string }>(
+      "select u.kit_id kit,t.title from gh_trial_pet_units u join gh_public_unit_titles t using(kit_id) where pet_id=$1",
+      [group],
     );
-  else {
-    const inserted = await sql(
-      "insert into gh_trial_marks values($1,$2,$3) on conflict do nothing returning kind",
-      [uid, group, mark],
-    );
-    if (mark === "follow" && inserted.length)
-      await sql(
-        "insert into gh_trial_messages(id,user_id,pet_id,body,created_ms) values($1,$2,$3,$4,$5)",
-        [uuid(), uid, group, "已关注" + name + "，可以在朋友页找到它。", now],
-      );
+  if (remove) {
+    if (unit) await sql("delete from gh_unit_follows where user_id=$1 and kit_id=$2", [uid, unit.kit]);
+    else await sql("delete from gh_trial_marks where user_id=$1 and pet_id=$2 and kind=$3", [uid, group, mark]);
+    return;
   }
+  const [inserted] = unit
+    ? await sql<{ subscription: string }>(
+        "insert into gh_unit_follows(user_id,kit_id) values($1,$2) on conflict do nothing returning subscription",
+        [uid, unit.kit],
+      )
+    : await sql<{ subscription: null }>(
+        "insert into gh_trial_marks values($1,$2,$3) on conflict do nothing returning null as subscription",
+        [uid, group, mark],
+      );
+  if (mark === "follow" && inserted)
+    await sql(
+      "insert into gh_trial_messages(id,user_id,pet_id,body,created_ms) values($1,$2,$3,$4,$5)",
+      [uuid(), uid, group, "已关注" + (unit?.title ?? name) + "，可以在朋友页找到它。", now],
+    );
+  return inserted?.subscription;
 }
