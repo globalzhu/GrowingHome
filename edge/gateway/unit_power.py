@@ -3,10 +3,11 @@ import json
 import sys
 import time
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from urllib.parse import urlsplit
 
-from growinghome.devices.tuya import TuyaSwitch, probe
+from growinghome.devices.tuya import TuyaReadError, TuyaSwitch, probe
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -35,6 +36,26 @@ def states(cfg):
     if not all(type(v) is bool for v in values):
         raise ValueError("Incomplete outlet report")
     return values
+
+
+# Never log a driver exception, its payload, a device identifier or a URL.
+_READ_FAILURES = {
+    "connect": "局域网连接失败",
+    "offline": "局域网设备不可达",
+    "timeout": "设备响应超时",
+    "session": "设备会话未建立，请核对密钥与协议版本",
+    "decode": "设备回复解码失败",
+    "no_data": "设备未返回读数",
+    "reply": "设备回复异常",
+}
+
+
+def _read_failure(error):
+    if isinstance(error, TuyaReadError):
+        return _READ_FAILURES.get(error.reason, "设备回复异常")
+    if isinstance(error, ValueError):
+        return "三路开关状态不完整"
+    return "设备读取失败"
 
 
 def heater_bound(cfg):
@@ -84,21 +105,47 @@ def run(cfg):
     if urlsplit(cfg["endpoint"]).scheme != "https":
         raise ValueError("HTTPS required")
     receipt = None
+    failures = 0
+    last_issue = None
+    next_log = 0
     while True:
+        delay = 2
+        stage = "read"
         try:
             reading = states(cfg)
+            failures = 0
+            stage = "report"
             payload = {"device": cfg["device_id"], "states": reading, "at": int(time.time() * 1000),
                        "heatReady": heat_ready(cfg)}
             if receipt:
                 payload["receipt"] = receipt
             cmd = api(remote, cfg["endpoint"], cfg["key"], payload)["command"]
             receipt = None
+            if last_issue:
+                print("插排三路读取及上报已恢复", file=sys.stderr, flush=True)
+                last_issue = None
             if cmd:
+                stage = "command"
                 receipt = {"id": cmd["id"], "status": "unknown"}
                 receipt["status"] = execute(cfg, cmd)
         except Exception as exc:
-            print("插排采集暂缓", type(exc).__name__, file=sys.stderr, flush=True)
-        time.sleep(2)
+            if stage == "read":
+                # Keep a pending receipt until a full read can accompany it.
+                # It must not force fast retries for the duration of an outage.
+                failures += 1
+                if failures > 4:
+                    delay = (4, 8, 16, 30)[min(failures - 5, 3)]
+                issue = _read_failure(exc)
+            elif stage == "report":
+                issue = "云端拒绝上报" if isinstance(exc, HTTPError) and 400 <= exc.code < 500 else "云端上报失败"
+            else:
+                issue = "开关操作结果不确定，等待回读"
+            now = time.monotonic()
+            if issue != last_issue or now >= next_log:
+                print("插排采集暂缓", issue, file=sys.stderr, flush=True)
+                last_issue = issue
+                next_log = now + 300
+        time.sleep(delay)
 
 
 if __name__ == "__main__":

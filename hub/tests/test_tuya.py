@@ -7,7 +7,7 @@ from unittest.mock import Mock, call
 import pytest
 
 from growinghome.devices import DeviceError, Switch, build_devices, poll_switches, probe, tuya
-from growinghome.devices.tuya import TuyaFeeder, TuyaSwitch
+from growinghome.devices.tuya import TuyaFeeder, TuyaReadError, TuyaSwitch
 
 
 CFG = dict(driver="tuya", device_id="strip", ip="192.168.1.70", local_key="private-test-key")
@@ -70,6 +70,40 @@ def test_probe_only_returns_dps_and_configures_timeout(device):
     device.set_version.assert_called_once_with(3.5)
     device.set_status.assert_not_called()
     device.set_value.assert_not_called()
+
+
+@pytest.mark.parametrize("code, reason", [
+    ("901", "connect"), (905, "offline"), ("902", "timeout"), ("914", "session"),
+    ("900", "decode"), (904, "decode"), ("999", "reply"), (CFG["local_key"], "reply"),
+    (["905"], "reply"), (None, "reply"),
+])
+def test_probe_only_exposes_known_read_reasons(device, code, reason):
+    device.status.return_value = {"Err": code, "Error": CFG["local_key"], "Payload": CFG}
+    with pytest.raises(DeviceError) as err:
+        probe(CFG)
+    assert isinstance(err.value, TuyaReadError)
+    assert err.value.reason == reason
+    assert str(err.value) == "涂鸦设备未确认请求，请检查连接和配网信息"
+    assert vars(err.value) == {"reason": reason}
+    device.status.assert_called_once()
+
+
+@pytest.mark.parametrize("reply", [None, {}, {"dps": {}}, {"dps": None}])
+def test_empty_read_is_classified_without_changing_message(device, reply):
+    device.status.return_value = reply
+    with pytest.raises(TuyaReadError) as err:
+        probe(CFG)
+    assert err.value.reason == "no_data"
+    assert str(err.value) == ("涂鸦设备未确认请求，请检查连接和配网信息" if reply is None else "涂鸦设备未返回数据点")
+
+
+def test_write_error_is_not_classified_as_read_failure(device):
+    device.set_status.return_value = {"Err": "905", "Error": CFG["local_key"]}
+    with pytest.raises(DeviceError) as err:
+        TuyaSwitch("heater", CFG).set(True)
+    assert not isinstance(err.value, TuyaReadError)
+    assert str(err.value) == "涂鸦设备未确认请求，请检查连接和配网信息"
+    device.status.assert_not_called()
 
 
 @pytest.mark.parametrize("reply", [None, {}, {"dps": {}}, {"Err": "900", "Error": CFG["local_key"]},

@@ -23,6 +23,18 @@ except Exception:  # noqa: BLE001
 
 _locks = WeakValueDictionary()
 _registry_lock = threading.Lock()
+_READ_REASONS = {
+    "900": "decode", "901": "connect", "902": "timeout", "904": "decode",
+    "905": "offline", "914": "session",
+}
+
+
+class TuyaReadError(DeviceError):
+    """状态读取失败。reason 仅用于脱敏诊断，保留原来的界面提示。"""
+
+    def __init__(self, message: str, reason: str):
+        super().__init__(message)
+        self.reason = reason
 
 
 @contextmanager
@@ -67,16 +79,24 @@ def _connection(cfg: dict, *, feeder: bool = False):
         raise DeviceError("涂鸦通信失败，请核对网络、协议版本和本地密钥") from None
 
 
-def _check(res) -> dict:
+def _check(res, *, reading: bool = False) -> dict:
     if not isinstance(res, dict) or "Error" in res or "Err" in res:
-        raise DeviceError("涂鸦设备未确认请求，请检查连接和配网信息")
+        message = "涂鸦设备未确认请求，请检查连接和配网信息"
+        if reading:
+            # 只识别 TinyTuya 的数字错误码，不记录原始错误或请求内容。
+            code = res.get("Err") if isinstance(res, dict) else None
+            if type(code) is int and 900 <= code < 1000:
+                code = str(code)
+            reason = _READ_REASONS.get(code, "reply") if type(code) is str else "reply"
+            raise TuyaReadError(message, "no_data" if res is None else reason)
+        raise DeviceError(message)
     return res
 
 
 def _read_dps(device) -> dict:
-    dps = _check(device.status()).get("dps")
+    dps = _check(device.status(), reading=True).get("dps")
     if not isinstance(dps, dict) or not dps:
-        raise DeviceError("涂鸦设备未返回数据点")
+        raise TuyaReadError("涂鸦设备未返回数据点", "no_data")
     return {str(k): v for k, v in dps.items()}
 
 
