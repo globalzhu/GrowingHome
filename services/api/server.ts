@@ -132,6 +132,8 @@ export async function server(
   } else {
     app.use("/api/v1/pets/:id/voice", express.json({ limit: "430kb" }));
   }
+  if (options?.mobile)
+    app.post("/app/v1/account/avatar", express.json({ limit: "140kb", inflate: false }));
   app.use(
     ["/admin/v1/trial-media", "/admin/v1/tasks/:id/complete", "/admin/v1/wishlist/:id/advance"],
     express.json({ limit: "11mb" }),

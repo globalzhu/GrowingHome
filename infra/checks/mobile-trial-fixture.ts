@@ -18,6 +18,8 @@ const origin = "https://petgrowing.com",
 assert.match(fixture, /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
 const checkOnly = process.argv.includes("--check");
 const publicationUI = process.argv.includes("--publication-ui");
+const photoAvatar = process.argv.includes("--photo-avatar");
+const avatarRequests = { saves: 0, reads: 0 };
 const remoteAlbums = process.argv.includes("--albums");
 const scaled = process.argv.includes("--scale");
 const requests = {
@@ -66,6 +68,14 @@ const bridge = createServer((req, res) => {
   const path = req.url?.startsWith(prefix + "/")
     ? req.url.slice(prefix.length)
     : req.url;
+  // Explicit opt-in for the simulator seeded with a project image. Keep
+  // counters only, never retain a copy of the body or the authorization.
+  if (photoAvatar && req.method === "GET" && req.url === prefix + "/avatar-check") {
+    res.writeHead(200, {
+      "content-type": "application/json", "cache-control": "no-store", "x-trial-fixture": fixture,
+    }).end(JSON.stringify(avatarRequests));
+    return;
+  }
   if (scaled && req.method === "GET" && req.url === prefix + "/page-counts") {
     res
       .writeHead(200, {
@@ -111,6 +121,14 @@ const bridge = createServer((req, res) => {
         headers: { ...req.headers, host: "petgrowing.com" },
       },
       (r) => {
+        if (photoAvatar && r.statusCode === 200 && req.url?.startsWith(prefix + "/") &&
+            req.headers.authorization?.startsWith("Bearer ")) {
+          if (req.method === "POST" && path === "/app/v1/account/avatar") avatarRequests.saves++;
+          if (req.method === "GET" && path.startsWith("/app/v1/account/avatar/") &&
+              r.headers["content-type"]?.startsWith("image/jpeg")) {
+            r.on("end", () => { avatarRequests.reads++; });
+          }
+        }
         if (
           scaled &&
           req.headers["x-gh-catalog"] === "window-v1" &&

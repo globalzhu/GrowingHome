@@ -68,6 +68,8 @@ struct PetSocialPages: View {
   let chat: (TrialPerson) -> Void
   let read: (TrialMessage) -> Void
   let updateAccount: (PetAccountChange) async throws -> Void
+  @Binding var recentUnits: [String]
+  let clearMedia: () -> Void
   let logout: () -> Void
   let refresh: () async -> Void
   let retry: () -> Void
@@ -78,6 +80,9 @@ struct PetSocialPages: View {
   @State private var inbox = "全部"
   @State private var query = ""
   @State private var settings = false
+  @State private var editingAvatar = false
+  @AppStorage(PetPreference.messagePreview) private var messagePreview = true
+  @AppStorage(PetPreference.showID) private var showID = true
   @State private var searching = false
   @FocusState private var typing: Bool
   @Environment(\.dynamicTypeSize) private var typeSize
@@ -126,9 +131,16 @@ struct PetSocialPages: View {
         PetContactPicker(owners: library.contacts, recent: timeline.threads ?? [], token: token,
                          loading: timeline.nextCursor != nil, failed: failed, retry: retry)
       }
+      .sheet(isPresented: $editingAvatar) {
+        if let me = timeline.me {
+          NavigationStack {
+            MemberAvatarEditor(person: me, update: updateAccount)
+          }.tint(PetPalette.accent)
+        }
+      }
       .sheet(isPresented: $settings) {
-        PetAccountSettings(username: timeline.username, nickname: timeline.me?.nickname ?? "",
-                           update: updateAccount) {
+        PetAccountSettings(username: timeline.username, person: timeline.me,
+                           update: updateAccount, recentUnits: $recentUnits, clearMedia: clearMedia) {
           settings = false
           logout()
         }
@@ -220,7 +232,7 @@ struct PetSocialPages: View {
         LazyVStack(alignment: .leading, spacing: 16) {
           ForEach(withOwner) { pet in
             Button { adoption(pet) } label: {
-              row(symbol: "person.circle", title: pet.owner?.nickname ?? "", detail: pet.displayName + "的认养人")
+              row(symbol: nil, title: pet.owner?.nickname ?? "", detail: pet.displayName + "的认养人", member: pet.owner)
             }.buttonStyle(.plain)
           }
         }
@@ -230,7 +242,7 @@ struct PetSocialPages: View {
 
   @ViewBuilder private var messages: some View {
     if searching {
-      TextField("搜索昵称或消息内容", text: $query).focused($typing)
+      TextField(messagePreview ? "搜索昵称或消息内容" : "搜索昵称或通知", text: $query).focused($typing)
         .textFieldStyle(.roundedBorder).submitLabel(.search)
         .accessibilityIdentifier("inbox.query")
     }
@@ -250,7 +262,7 @@ struct PetSocialPages: View {
     let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
     let threads = (timeline.threads ?? []).filter {
       inbox != "通知" && (inbox != "未读" || !$0.seen) &&
-      (term.isEmpty || $0.nickname.localizedCaseInsensitiveContains(term) || $0.body.localizedCaseInsensitiveContains(term))
+      (term.isEmpty || $0.nickname.localizedCaseInsensitiveContains(term) || (messagePreview && $0.body.localizedCaseInsensitiveContains(term)))
     }
     let notices = (timeline.messages ?? []).filter {
       inbox != "私信" && (inbox != "未读" || !$0.seen) && (term.isEmpty || $0.body.localizedCaseInsensitiveContains(term))
@@ -266,7 +278,8 @@ struct PetSocialPages: View {
       Text("最近私信").font(.title3.bold())
       ForEach(threads) { thread in
         Button { chat(thread.person) } label: {
-          row(symbol: "person.fill", title: thread.nickname, detail: thread.body, unread: !thread.seen)
+          row(symbol: nil, title: thread.nickname, detail: messagePreview ? thread.body : "私信内容已隐藏",
+              unread: !thread.seen, member: thread.person)
         }.buttonStyle(.plain).accessibilityIdentifier("dm.thread." + thread.id)
       }
     }
@@ -317,27 +330,27 @@ struct PetSocialPages: View {
 
   @ViewBuilder private var profile: some View {
     VStack(spacing: 0) {
-      HStack(alignment: .center, spacing: 12) {
-        VStack(alignment: .leading, spacing: 10) {
-          Text(String(timeline.me?.nickname.prefix(1) ?? "我"))
-            .font(.system(.title3, design: .rounded, weight: .bold))
-            .foregroundStyle(PetPalette.leafInk).frame(width: 42, height: 42)
-            .background(PetPalette.surface, in: Circle()).accessibilityHidden(true)
-          VStack(alignment: .leading, spacing: 4) {
-            Text(timeline.me?.nickname ?? "陪伴者").font(.title2.bold())
-              .fixedSize(horizontal: false, vertical: true)
-            if let id = timeline.me?.id {
-              Text("公开 ID " + id).font(.caption).lineLimit(1).truncationMode(.middle)
-                .foregroundStyle(PetPalette.secondary).textSelection(.enabled)
+      HStack(spacing: 16) {
+        Button { editingAvatar = true } label: {
+          MemberAvatar(avatar: timeline.me?.avatar, size: 80)
+            .padding(3).background(PetPalette.surface, in: Circle())
+            .overlay(alignment: .bottomTrailing) {
+              Image(systemName: "camera.fill").font(.system(size: 13, weight: .medium))
+                .foregroundStyle(PetPalette.surface).frame(width: 27, height: 27)
+                .background(PetPalette.accent, in: Circle())
+                .overlay(Circle().strokeBorder(PetPalette.surface, lineWidth: 2))
             }
+        }.buttonStyle(.plain).disabled(timeline.me == nil)
+          .accessibilityLabel("修改头像").accessibilityValue(MemberAvatar.label(timeline.me?.avatar))
+          .accessibilityIdentifier("profile.avatar")
+        VStack(alignment: .leading, spacing: 6) {
+          Text(timeline.me?.nickname ?? "陪伴者").font(.title2.bold())
+            .fixedSize(horizontal: false, vertical: true)
+          if showID, let id = timeline.me?.id {
+            Text("公开 ID " + id).font(.caption).lineLimit(1).truncationMode(.middle)
+              .foregroundStyle(PetPalette.secondary).textSelection(.enabled)
           }
         }.frame(maxWidth: .infinity, alignment: .leading)
-        if !typeSize.isAccessibilitySize, let illustration = PetBrandArtwork.welcomeImage {
-          Image(uiImage: illustration).resizable().scaledToFill().frame(width: 86, height: 86)
-            .clipShape(Circle()).padding(4)
-            .overlay { Circle().strokeBorder(PetPalette.accent.opacity(0.35), lineWidth: 1) }
-            .accessibilityHidden(true)
-        }
       }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
         .background(LinearGradient(colors: [PetPalette.parchment, PetPalette.profileGlow],
                                    startPoint: .topLeading, endPoint: .bottomTrailing))
@@ -451,9 +464,11 @@ struct PetSocialPages: View {
   private func portrait(_ pet: PetChannel, size: CGFloat) -> some View {
     PetPortrait(card: pet, primary: pet).frame(width: size, height: size).clipShape(Circle())
   }
-  private func row(symbol: String?, title: String, detail: String, unread: Bool = false) -> some View {
+  private func row(symbol: String?, title: String, detail: String, unread: Bool = false, member: TrialPerson? = nil) -> some View {
     HStack(spacing: 12) {
-      if let symbol {
+      if let member {
+        MemberAvatar(avatar: member.avatar, size: 42).accessibilityHidden(true)
+      } else if let symbol {
         let warm = symbol == "sun.max.fill" || symbol == "bell.fill"
         Image(systemName: symbol).font(.body.weight(.semibold))
           .foregroundStyle(warm ? PetPalette.accent : PetPalette.leafInk)
@@ -519,7 +534,9 @@ private struct PetContactPicker: View {
     if !people.isEmpty {
       Section(title) {
         ForEach(people) { person in
-          NavigationLink(value: person) { Label(person.nickname, systemImage: "person.crop.circle") }
+          NavigationLink(value: person) {
+            HStack { MemberAvatar(avatar: person.avatar, size: 36).accessibilityHidden(true); Text(person.nickname) }
+          }
             .accessibilityIdentifier("contact." + person.id)
         }
       }

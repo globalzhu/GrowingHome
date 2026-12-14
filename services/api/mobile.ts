@@ -22,10 +22,11 @@ import {
   uuid,
   type Runtime,
 } from "./base";
-import type { Store } from "./db";
+import type { SQL, Store } from "./db";
 import { hash, verify } from "./password";
 import { mobilePassword } from "../../packages/contracts/mobile-account";
 import { requireMobilePassword, updateMobileNickname, updateMobilePassword } from "./mobile-account";
+import { avatarInput, prepareAvatar, readAvatar, saveAvatar } from "./mobile-avatar";
 
 import { conversation, ensureProfile } from "./trial-people";
 import { trialComments } from "./trial-comments";
@@ -170,8 +171,9 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
         res.json(result);
         return;
       }
+      const photo = /^GET \/account\/avatar\/([0-9a-f-]{36})$/i.exec(route)?.[1];
       if (
-        ![
+        !photo && ![
           "GET /home",
           "GET /unit-power",
           "POST /unit-power/switch",
@@ -191,6 +193,7 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
           "POST /comments/report",
           "POST /read",
           "POST /account/nickname",
+          "POST /account/avatar",
           "POST /account/password",
           "POST /logout",
         ].includes(route)
@@ -203,14 +206,26 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
       let question:
         | NonNullable<Awaited<ReturnType<typeof prepareQuestion>>["job"]>
         | undefined;
-      const result = await db.tx(async (sql) => {
+      const identify = async (sql: SQL) => {
         const [u] = await sql<{ id: string; user_id: string; username: string }>(
           `select s.id,s.user_id,a.username from sessions s join gh_app_accounts a on s.user_id=a.user_id
           join users u on u.id=s.user_id where s.access_hash=$1 and s.access_until>$2 and u.deletion_ms is null
           and not exists(select 1 from customer_bans where user_id=u.id)`,
-          [digest(token), now],
+          [digest(token), env.now()],
         );
         if (!u) deny(401, "SIGN_IN");
+        return u;
+      };
+      // Authenticate before processing a photo. Decode outside the shared
+      // database transaction, then recheck the session before replacing it.
+      const avatar = route === "POST /account/avatar"
+        ? await prepareAvatar(await db.tx(async sql =>
+            avatarInput(sql, (await identify(sql)).user_id, req.body, now, env.secret)))
+        : undefined;
+      const result = await db.tx(async (sql) => {
+        const u = await identify(sql);
+        if (avatar) return saveAvatar(sql, u.user_id, avatar);
+        if (photo) return readAvatar(sql, u.user_id, photo);
         if (route === "POST /account/nickname")
           return updateMobileNickname(sql, u.user_id, req.body);
         if (route === "POST /account/password")
@@ -276,6 +291,10 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
         return home(sql, u.user_id, u.username, today, selection);
       });
       if (result instanceof Failure) throw result;
+      if (Buffer.isBuffer(result)) {
+        res.set("X-Content-Type-Options", "nosniff").type("image/jpeg").send(result);
+        return;
+      }
       res.json(question ? await answerQuestion(db, question) : result);
     } catch (e) {
       if (e instanceof Failure) res.status(e.status).json({ code: e.code });

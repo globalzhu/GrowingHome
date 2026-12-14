@@ -56,15 +56,21 @@ struct TrialMessage: Codable, Identifiable {
   let seen: Bool
 }
 
-struct TrialPerson: Codable, Identifiable, Hashable { let id, nickname: String }
+struct TrialPerson: Codable, Identifiable, Hashable {
+  let id, nickname: String
+  var avatar: String? = nil
+}
 enum PetAccountChange {
   case nickname(String)
   case password(current: String, new: String)
+  case avatar(String?)
+  case avatarPhoto(Data)
 }
 struct TrialThread: Codable, Identifiable {
   let id, nickname, body: String
   let seen: Bool
-  var person: TrialPerson { TrialPerson(id: id, nickname: nickname) }
+  var avatar: String? = nil
+  var person: TrialPerson { TrialPerson(id: id, nickname: nickname, avatar: avatar) }
 }
 struct TrialLine: Codable, Identifiable {
   let id, body: String
@@ -153,6 +159,7 @@ struct PowerUnit: Decodable {
 struct LiveGuest: Identifiable, Decodable, Equatable {
   let id, nickname: String
   let host: Bool
+  var avatar: String? = nil
 }
 
 struct LiveLeader: Decodable, Equatable {
@@ -606,6 +613,15 @@ final class PetService: NSObject, URLSessionTaskDelegate {
   }
   func changeAccount(_ change: PetAccountChange, token: String) async throws -> TrialPerson? {
     switch change {
+    case .avatar(let value):
+      // An explicit null restores the shared default portrait.
+      let body: [String: String?] = ["avatar": value]
+      let data = try await send("account/avatar", token: token, encoded: JSONEncoder().encode(body))
+      return try JSONDecoder().decode(TrialPerson.self, from: data)
+    case .avatarPhoto(let photo):
+      guard photo.count <= Self.avatarLimit, photo.starts(with: [0xff, 0xd8]) else { throw Issue.api("INPUT") }
+      let data = try await send("account/avatar", token: token, body: ["jpeg": photo.base64EncodedString()])
+      return try JSONDecoder().decode(TrialPerson.self, from: data)
     case .nickname(let value):
       let data = try await send("account/nickname", token: token, body: ["nickname": value])
       return try JSONDecoder().decode(TrialPerson.self, from: data)
@@ -616,6 +632,12 @@ final class PetService: NSObject, URLSessionTaskDelegate {
       guard try JSONDecoder().decode(Result.self, from: data).ok else { throw Issue.api("UNAVAILABLE") }
       return nil
     }
+  }
+  static let avatarLimit = 96 * 1024
+  func avatarPhoto(id: UUID, token: String) async throws -> Data {
+    let data = try await send("account/avatar/" + id.uuidString.lowercased(), token: token)
+    guard data.count <= Self.avatarLimit, data.starts(with: [0xff, 0xd8]) else { throw Issue.api("INPUT") }
+    return data
   }
   func logout(token: String) async throws { _ = try await send("logout", token: token, body: [:]) }
 }

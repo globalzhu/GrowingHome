@@ -267,6 +267,27 @@ test("live social sessions follow the authorized broadcast, not a pet card or a 
     assert.equal((await post(guest, room)).leaders[0].person.nickname, "新昵称");
   });
 
+  await t.test("a profile change refreshes identities on the live roster, history, replies and leaderboard", async () => {
+    const set = async (avatar: string | null) => {
+      const res = await fetch(base + "account/avatar", {
+        method: "POST", headers: { Authorization: "Bearer " + viewer.token, "Content-Type": "application/json" },
+        body: JSON.stringify({ avatar }),
+      });
+      assert.equal(res.status, 200);
+      await res.json();
+    };
+    await set("preset:cat");
+    const snapshot = await post(otherDevice);
+    assert.equal(snapshot.me.avatar, "preset:cat");
+    assert.equal(snapshot.audience.find((p: any) => p.id === viewer.id).avatar, "preset:cat");
+    assert.equal(snapshot.messages[0].author.avatar, "preset:cat");
+    assert.equal(snapshot.messages[1].reply.avatar, "preset:cat");
+    assert.equal(snapshot.activity.find((a: any) => a.author.id === viewer.id).author.avatar, "preset:cat");
+    assert.equal((await directory(host))[0].leaders[0].person.avatar, "preset:cat");
+    await set(null);
+    assert.equal((await post(host)).messages[0].author.avatar, undefined);
+  });
+
   await t.test("rejects unsafe payloads and respects mutes, blocks, bans and changing roles", async () => {
     for (const text of ["\u200d", "a\nb", "去死", "a@example.invalid", "13800138000", "🐾".repeat(121)])
       await post(viewer, { kind: "text", request: uuid(), text }, 422);

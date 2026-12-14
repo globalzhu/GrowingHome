@@ -3,6 +3,7 @@ import SwiftUI
 private struct CommentPage: Decodable {
   struct Item: Decodable, Identifiable {
     let id, nickname, body: String
+    let avatar: String?
     let time: Double
     let mine, pending: Bool
   }
@@ -115,10 +116,7 @@ struct PetComments: View {
 
   private func row(_ item: CommentPage.Item) -> some View {
     HStack(alignment: .top, spacing: 10) {
-      Text(String(item.nickname.prefix(1))).font(.subheadline.bold())
-        .foregroundStyle(item.mine ? PetPalette.accent : PetPalette.leafInk)
-        .frame(width: 36, height: 36).background(item.mine ? PetPalette.bar : PetPalette.leafWash, in: Circle())
-        .accessibilityHidden(true)
+      MemberAvatar(avatar: item.avatar, size: 36).accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 5) {
         HStack(spacing: 6) {
           Text(item.nickname).font(.subheadline.weight(.semibold)).lineLimit(1)

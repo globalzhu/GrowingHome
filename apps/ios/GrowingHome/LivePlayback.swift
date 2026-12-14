@@ -94,6 +94,8 @@ final class LivePlayback: ObservableObject {
   func watch(pet: String, token: String, muted: Bool) async {
     guard !Task.isCancelled else { return }
     if !matches(pet, token) { stop() }
+    // Settings can change while this shared player is idle.
+    preferred = LiveQuality(rawValue: UserDefaults.standard.string(forKey: "live.quality") ?? "") ?? .auto
     let id = UUID()
     owner = id
     self.pet = pet

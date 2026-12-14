@@ -67,7 +67,10 @@ struct PetAdoption: View {
             NavigationLink {
               PublicCompanion(person: owner, timeline: timeline, token: token)
             } label: {
-              Label(owner.nickname, systemImage: "person.crop.circle")
+              HStack {
+                MemberAvatar(avatar: owner.avatar, size: 36)
+                Text(owner.nickname)
+              }
             }
             .disabled(submitting).accessibilityIdentifier("adoption.owner")
           }
@@ -101,7 +104,10 @@ struct PublicCompanion: View {
   var body: some View {
     List {
       Section {
-        Label(person.nickname, systemImage: "person.crop.circle.fill").font(.title2.bold())
+        HStack(spacing: 12) {
+          MemberAvatar(avatar: person.avatar, size: 60)
+          Text(person.nickname).font(.title2.bold())
+        }
         Text("公开 ID " + person.id).font(.footnote).foregroundStyle(PetPalette.secondary).textSelection(.enabled)
       }
       Section("认养的爱宠") {
@@ -120,6 +126,9 @@ struct PublicCompanion: View {
 struct PetConversation: View {
   let person: TrialPerson
   let token: String
+  @Environment(\.currentMemberAvatar) private var myAvatar
+  @State private var latestPeer: TrialPerson?
+  private var peer: TrialPerson { latestPeer?.id == person.id ? latestPeer ?? person : person }
   @State private var lines: [TrialLine] = []
   @State private var draft = ""
   @State private var lastRequest: (String, String)?
@@ -135,12 +144,14 @@ struct PetConversation: View {
           LazyVStack(spacing: 10) {
             if lines.isEmpty { Text("暂无私信").foregroundStyle(PetPalette.secondary) }
             ForEach(lines) { line in
-              HStack {
+              HStack(alignment: .top, spacing: 9) {
                 if line.mine { Spacer(minLength: 36) }
+                else { MemberAvatar(avatar: peer.avatar, size: 36) }
                 Text(line.body).foregroundStyle(PetPalette.text).padding(12).background(
                   line.mine ? PetPalette.bar : PetPalette.surface,
                   in: .rect(cornerRadius: 14))
-                if !line.mine { Spacer(minLength: 36) }
+                if line.mine { MemberAvatar(avatar: myAvatar, size: 36) }
+                else { Spacer(minLength: 36) }
               }.id(line.id)
             }
           }.padding()
@@ -162,8 +173,14 @@ struct PetConversation: View {
             || draft.count > 1000
         ).accessibilityIdentifier("dm.send")
       }.padding(.horizontal).padding(.vertical, 8).background(PetPalette.surface)
-    }.background(PetPalette.canvas).navigationTitle(person.nickname).navigationBarTitleDisplayMode(.inline)
+    }.background(PetPalette.canvas).navigationTitle(peer.nickname).navigationBarTitleDisplayMode(.inline)
       .toolbar {
+        ToolbarItem(placement: .principal) {
+          HStack(spacing: 8) {
+            MemberAvatar(avatar: peer.avatar, size: 30)
+            Text(peer.nickname).font(.headline).lineLimit(1)
+          }
+        }
         ToolbarItemGroup(placement: .keyboard) {
           Spacer()
           Button("完成") { composing = false }
@@ -190,6 +207,7 @@ struct PetConversation: View {
         peer: person.id, token: token, text: send ? text : nil, request: send ? lastRequest?.1 : nil
       )
       if Task.isCancelled || started != generation { return }
+      if result.peer.id == person.id { latestPeer = result.peer }
       lines = result.items
       error = nil
       if send {

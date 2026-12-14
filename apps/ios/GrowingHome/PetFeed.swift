@@ -187,6 +187,10 @@ struct PetFeed: View {
   private var overMedia: Bool { tab == .home && (feedMode == .live || timeline == nil || !channels.isEmpty) }
   private var current: PetChannel? { cardList.card(selected) }
   @AppStorage("trial.video.quality") private var quality = "auto"
+  @AppStorage(PetPreference.preload) private var preload = true
+  @AppStorage(PetPreference.history) private var rememberHistory = true
+  @AppStorage(PetPreference.dmBadge) private var dmBadge = true
+  @AppStorage(PetPreference.noticeBadge) private var noticeBadge = true
   private func movie(for card: PetChannel) -> URL? {
     guard let master = card.movie else { return nil }
     guard let compact = card.compactMovie else { return master }
@@ -528,6 +532,8 @@ struct PetFeed: View {
   }
   var body: some View {
     playbackChanges
+      .environment(\.memberAvatarToken, token)
+      .environment(\.currentMemberAvatar, timeline?.me?.avatar)
       .preferredColorScheme(tab == .home && feedMode == .live ? .dark : appearance.scheme)
       #if DEBUG
       .onAppear { FriendsSwitchProbe.shared.prepareScreenMeasurement() }
@@ -598,7 +604,7 @@ struct PetFeed: View {
       && live == nil && keeperPet == nil && adoptionPet == nil && peer == nil
   }
   private var canPreload: Bool {
-    canRetain && scene == .active && !limited && online && current?.format != "live"
+    preload && canRetain && scene == .active && !limited && online && current?.format != "live"
       && !authorOpen && commentWork == nil
   }
   private func updatePlayback() {
@@ -996,8 +1002,8 @@ struct PetFeed: View {
   }
   private func tabButton(_ item: Tab) -> some View {
     let unread = item == .messages
-      ? (timeline?.messages?.lazy.filter { !$0.seen }.count ?? 0)
-        + (timeline?.threads?.lazy.filter { !$0.seen }.count ?? 0) : 0
+      ? (noticeBadge ? timeline?.messages?.lazy.filter { !$0.seen }.count ?? 0 : 0)
+        + (dmBadge ? timeline?.threads?.lazy.filter { !$0.seen }.count ?? 0 : 0) : 0
     let color = overMedia
       ? (item == tab ? PetPalette.feedSelection : Color.white.opacity(0.83))
       : (item == tab ? PetPalette.accent : PetPalette.secondary)
@@ -1249,6 +1255,13 @@ struct PetFeed: View {
                        }, follow: { act("follow", $0) }, adoption: { adoptionPet = $0 }, keeper: { keeperPet = $0 },
                        chat: { peer = $0 }, read: { message in Task { await read(message) } },
                        updateAccount: { try await updateAccount($0, token: token) },
+                       recentUnits: $recentLiveUnits, clearMedia: {
+                         posters.trim(keeping: nil)
+                         TrialPoster.trim()
+                         playback.release()
+                         playback.clearPreload()
+                         MemberAvatarCache.clear()
+                       },
                        logout: { Task { await logout() } }, refresh: { await load() },
                        retry: { Task { await load() } }, failed: errorText != nil)
       } else {
@@ -1294,7 +1307,7 @@ struct PetFeed: View {
 
   private func rememberLive(_ pet: String) {
     guard let unit = rooms.first(where: { $0.contains(pet) })?.identity else { return }
-    recentLiveUnits = [unit] + recentLiveUnits.filter { $0 != unit }.prefix(19)
+    if rememberHistory { recentLiveUnits = [unit] + recentLiveUnits.filter { $0 != unit }.prefix(19) }
     if feedMode == .live { hubUnit = unit }
   }
   private func openLive(_ c: PetChannel) {
@@ -1557,6 +1570,7 @@ struct PetFeed: View {
     await PetSession.revokeRetired(using: api)
   }
   private func discardMemberState() {
+    MemberAvatarCache.clear()
     cancelPage()
     token = nil
     timeline = nil

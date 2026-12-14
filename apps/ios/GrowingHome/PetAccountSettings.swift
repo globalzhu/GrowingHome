@@ -8,43 +8,122 @@ private enum AccountField: String {
   var success: String { self == .nickname ? "昵称已更新" : "密码已更新，其他设备已退出登录" }
 }
 
+enum PetPreference {
+  static let rank = "pet.live.rank"
+  static let activity = "pet.live.activity"
+  static let giftBanners = "pet.live.giftBanners"
+  static let hearts = "pet.live.hearts"
+  static let history = "pet.live.rememberHistory"
+  static let preload = "pet.video.preload"
+  static let dmBadge = "pet.inbox.dmBadge"
+  static let noticeBadge = "pet.inbox.noticeBadge"
+  static let messagePreview = "pet.inbox.preview"
+  static let showID = "pet.profile.showID"
+}
+
 struct PetAccountSettings: View {
-  let username, nickname: String
+  let username: String
+  let person: TrialPerson?
   let update: (PetAccountChange) async throws -> Void
+  @Binding var recentUnits: [String]
+  let clearMedia: () -> Void
   let logout: () -> Void
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.scenePhase) private var scene
   @State private var saved: AccountField?
+  @State private var reveal = false
+  private var nickname: String { person?.nickname ?? "" }
 
   var body: some View {
     NavigationStack {
       ScrollView {
-        VStack(alignment: .leading, spacing: 22) {
-          VStack(alignment: .leading, spacing: 10) {
-            Text("账号与安全").font(.headline)
-            VStack(spacing: 4) {
-              LabeledContent("登录账号") {
-                Text(username).lineLimit(2).truncationMode(.middle).privacySensitive()
-              }.font(.subheadline).foregroundStyle(PetPalette.secondary)
-                .padding(.bottom, 8)
-              Divider()
+        VStack(alignment: .leading, spacing: 20) {
+          VStack(alignment: .leading, spacing: 8) {
+            HStack {
+              Text("账号与安全").font(.headline)
+              Spacer()
+              Button { reveal.toggle() } label: {
+                HStack(spacing: 6) {
+                  Text(reveal ? username : String(username.prefix(2)) + "••••")
+                    .lineLimit(1).truncationMode(.middle).privacySensitive()
+                  Image(systemName: reveal ? "eye.slash" : "eye")
+                }.font(.subheadline).foregroundStyle(PetPalette.secondary).frame(minHeight: 36)
+              }.accessibilityLabel(reveal ? "隐藏登录账号" : "显示登录账号")
+                .accessibilityValue(reveal ? username : "")
+            }
+            VStack(spacing: 0) {
+              if let person {
+                NavigationLink {
+                  MemberAvatarEditor(person: person, update: update)
+                } label: {
+                  HStack(spacing: 12) {
+                    MemberAvatar(avatar: person.avatar, size: 38)
+                    Text("修改头像")
+                    Spacer()
+                    chevron
+                  }.frame(minHeight: 54).contentShape(Rectangle())
+                }.accessibilityLabel("修改头像").accessibilityIdentifier("settings.avatar")
+                  .accessibilityValue(MemberAvatar.label(person.avatar))
+                Divider()
+              }
               edit(.nickname)
               Divider()
               edit(.password)
-            }.petPanel()
+            }.settingsCard()
             if let saved {
               Label(saved.success, systemImage: "checkmark.circle.fill")
                 .font(.subheadline).foregroundStyle(PetPalette.positive)
             }
           }
+          VStack(alignment: .leading, spacing: 10) {
+            Text("使用偏好").font(.headline)
+            VStack(spacing: 0) {
+              NavigationLink { LiveSettings() } label: { row("直播设置", "dot.radiowaves.left.and.right") }
+                .accessibilityIdentifier("settings.live")
+              Divider()
+              NavigationLink { PlaybackSettings() } label: { row("播放设置", "play.square.stack") }
+              Divider()
+              NavigationLink { InboxSettings() } label: { row("消息通知", "bell") }
+              Divider()
+              NavigationLink { PrivacySettings(recentUnits: $recentUnits) } label: { row("隐私设置", "hand.raised") }
+            }.settingsCard()
+          }
           PetAppearanceOptions(compact: false)
-          Button(role: .destructive, action: logout) {
-            Label("退出登录", systemImage: "rectangle.portrait.and.arrow.right")
-              .frame(maxWidth: .infinity, minHeight: 48)
-          }.foregroundStyle(PetPalette.danger).background(PetPalette.surface, in: .rect(cornerRadius: 14))
-        }.padding()
-      }.background(PetPalette.canvas).navigationTitle("设置")
-        .toolbar { Button("完成") { dismiss() } }
+          VStack(spacing: 0) {
+            NavigationLink { CacheSettings(clearMedia: clearMedia) } label: { row("缓存管理", "externaldrive") }
+            Divider()
+            NavigationLink { AboutSettings() } label: { row("帮助与关于", "questionmark.circle") }
+          }.settingsCard()
+        }.padding(.horizontal).padding(.bottom, 16)
+      }
+      .safeAreaInset(edge: .bottom, spacing: 0) {
+        Button(role: .destructive, action: logout) {
+          Label("退出登录", systemImage: "rectangle.portrait.and.arrow.right")
+            .frame(maxWidth: .infinity, minHeight: 46)
+        }.foregroundStyle(PetPalette.danger).background(PetPalette.surface, in: .rect(cornerRadius: 14))
+          .padding(.horizontal).padding(.vertical, 8).background(PetPalette.canvas)
+      }
+      .background(PetPalette.canvas).navigationTitle("设置").navigationBarTitleDisplayMode(.inline)
+      .toolbar { Button("完成") { dismiss() } }
+      .onDisappear { reveal = false }
+      .onChange(of: scene) { if scene != .active { reveal = false } }
     }.tint(PetPalette.accent).foregroundStyle(PetPalette.text).presentationDragIndicator(.visible)
+  }
+
+  private var chevron: some View {
+    Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(PetPalette.secondary)
+  }
+
+  private func row(_ title: String, _ symbol: String, detail: String = "") -> some View {
+    HStack(spacing: 12) {
+      Image(systemName: symbol).font(.body.weight(.medium)).foregroundStyle(PetPalette.accent)
+        .frame(width: 32, height: 32).background(PetPalette.bar, in: .rect(cornerRadius: 10))
+        .padding(.horizontal, 3)
+      Text(title).layoutPriority(1)
+      Spacer(minLength: 0)
+      if !detail.isEmpty { Text(detail).lineLimit(1).foregroundStyle(PetPalette.secondary) }
+      chevron
+    }.frame(minHeight: 50).contentShape(Rectangle())
   }
 
   private func edit(_ field: AccountField) -> some View {
@@ -52,18 +131,170 @@ struct PetAccountSettings: View {
       AccountEditor(field: field, nickname: nickname, update: update) { saved = field }
         .onAppear { saved = nil }
     } label: {
-      HStack(spacing: 10) {
-        Label(field.rawValue, systemImage: field.symbol).layoutPriority(1)
-        Spacer(minLength: 0)
-        if field == .nickname {
-          Text(nickname).lineLimit(1).foregroundStyle(PetPalette.secondary)
-        }
-        Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(PetPalette.secondary)
-      }.frame(minHeight: 44).contentShape(Rectangle())
-    }.buttonStyle(.plain).accessibilityLabel(field.rawValue)
-      .accessibilityValue(field == .nickname ? nickname : "")
+      row(field.rawValue, field.symbol, detail: field == .nickname ? nickname : "")
+    }.accessibilityLabel(field.rawValue).accessibilityValue(field == .nickname ? nickname : "")
   }
 }
+
+private extension View {
+  func settingsCard() -> some View {
+    buttonStyle(.plain).padding(.horizontal, 14).padding(.vertical, 4)
+      .background(PetPalette.surface, in: .rect(cornerRadius: 16))
+      .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(PetPalette.line, lineWidth: 0.5)
+        .allowsHitTesting(false) }
+  }
+
+  func settingsPage(_ title: String) -> some View {
+    scrollContentBackground(.hidden).background(PetPalette.canvas)
+      .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+  }
+}
+
+private struct LiveSettings: View {
+  @AppStorage(PetPreference.activity) private var activity = true
+  @AppStorage(PetPreference.giftBanners) private var gifts = true
+  @AppStorage(PetPreference.rank) private var rank = true
+  @AppStorage(PetPreference.hearts) private var hearts = true
+  @AppStorage("live.quality") private var quality: LiveQuality = .auto
+  @AppStorage("live.look") private var look: LiveLook = .clear
+
+  var body: some View {
+    Form {
+      Section {
+        Toggle("进场和关注提示", isOn: $activity).accessibilityIdentifier("settings.live.activity")
+        Toggle("礼物横幅", isOn: $gifts)
+        Toggle("飘心和点赞提示", isOn: $hearts)
+        Toggle("人气榜入口", isOn: $rank)
+      } header: { Text("直播间互动") } footer: { Text("关闭特效后，仍可在互动区查看聊天和礼物消息。") }
+      Section {
+        Picker("默认清晰度", selection: $quality) {
+          ForEach(LiveQuality.allCases) { Text($0.title).tag($0) }
+        }
+        Picker("画面风格", selection: $look) {
+          ForEach(LiveLook.allCases) { Text($0.rawValue).tag($0) }
+        }
+      } header: { Text("直播画面") } footer: { Text("下次进入直播时生效。选择自动可根据网络状况调整清晰度。") }
+    }.settingsPage("直播设置")
+  }
+}
+
+private struct PlaybackSettings: View {
+  @AppStorage(PetPreference.preload) private var preload = true
+  @AppStorage("trial.video.quality") private var quality = "auto"
+  @AppStorage(TrialMediaAudio.muteKey) private var muted = false
+
+  var body: some View {
+    Form {
+      Section("短视频") {
+        Picker("清晰度", selection: $quality) {
+          Text("自动").tag("auto")
+          Text("高清").tag("master")
+          Text("省流").tag("compact")
+        }
+        Toggle("网络允许时预载下一条", isOn: $preload)
+      }
+      Section {
+        Toggle("静音播放", isOn: $muted)
+      } footer: { Text("短视频和直播共用此设置。也可在播放时点扬声器切换。") }
+    }.settingsPage("播放设置")
+  }
+}
+
+private struct InboxSettings: View {
+  @AppStorage(PetPreference.dmBadge) private var dmBadge = true
+  @AppStorage(PetPreference.noticeBadge) private var noticeBadge = true
+  var body: some View {
+    Form {
+      Section {
+        Toggle("私信未读提醒", isOn: $dmBadge)
+        Toggle("通知未读提醒", isOn: $noticeBadge)
+      } header: { Text("消息页签角标") } footer: { Text("只影响 App 内的未读数字。关闭后仍可在「消息」中查看。") }
+    }.settingsPage("消息通知")
+  }
+}
+
+private struct PrivacySettings: View {
+  @Binding var recentUnits: [String]
+  @AppStorage(PetPreference.messagePreview) private var preview = true
+  @AppStorage(PetPreference.showID) private var showID = true
+  @AppStorage(PetPreference.history) private var history = true
+  @State private var confirm = false
+  var body: some View {
+    Form {
+      Section {
+        Toggle("在「我」显示个人编号", isOn: $showID)
+        Toggle("在消息列表预览私信", isOn: $preview)
+      } header: { Text("本机显示") } footer: { Text("隐藏预览后，搜索私信只匹配昵称。") }
+      Section {
+        Toggle("记录最近观看的直播", isOn: $history)
+        Button("清空直播观看记录", role: .destructive) { confirm = true }
+          .disabled(recentUnits.isEmpty)
+          .confirmationDialog("清空本机的直播观看记录？", isPresented: $confirm, titleVisibility: .visible) {
+            Button("清空记录", role: .destructive) { recentUnits.removeAll() }
+          }
+      } header: { Text("观看记录") } footer: {
+        Text("关闭后会清空本机记录并隐藏观看记录入口，不影响已关注的饲养单元。")
+      }
+    }.settingsPage("隐私设置")
+      .onChange(of: history) { if !history { recentUnits.removeAll() } }
+  }
+}
+
+private struct CacheSettings: View {
+  let clearMedia: () -> Void
+  @State private var amount: Int64?
+  @State private var busy = false
+  @State private var message: String?
+  var body: some View {
+    Form {
+      Section {
+        LabeledContent("本地视频缓存", value: amount.map {
+          ByteCountFormatter.string(fromByteCount: $0, countStyle: .file)
+        } ?? "计算中…")
+        Button("清理缓存") { Task { await refresh(clear: true) } }.disabled(busy)
+        if let message { Text(message).font(.footnote).foregroundStyle(PetPalette.secondary) }
+      } footer: {
+        Text("同时释放封面和头像的内存缓存。账号、关注、收藏和私信都会保留。")
+      }
+    }.settingsPage("缓存管理").task { await refresh(clear: false) }
+  }
+
+  private func refresh(clear: Bool) async {
+    guard !busy else { return }
+    busy = true
+    defer { busy = false }
+    do {
+      if clear { clearMedia() }
+      amount = try await OpeningClips.cachedBytes(removing: clear)
+      message = clear ? "缓存已清理" : nil
+    } catch { message = "缓存暂时无法访问，请稍后重试" }
+  }
+}
+
+private struct AboutSettings: View {
+  private func version(_ key: String) -> String {
+    Bundle.main.object(forInfoDictionaryKey: key) as? String ?? "—"
+  }
+  var body: some View {
+    Form {
+      Section {
+        LabeledContent("懒阳窝", value: "\(version("CFBundleShortVersionString")) (\(version("CFBundleVersion")))")
+      }
+      Section("常见问题") {
+        DisclosureGroup("如何更换头像？") {
+          Text("点「我」顶部的头像，选择预设或从相册选图，调整后保存。头像会同步到直播间、个人主页和私信。")
+        }
+        DisclosureGroup("直播卡顿怎么办？") {
+          Text("在「直播设置」中选择自动或流畅。也可以在直播间直接切换清晰度。")
+        }
+        DisclosureGroup("在哪里查看已关注的直播？") {
+          Text("在首页进入「直播」，点「关注」查看正在直播的饲养单元。再点一次就能浏览全部直播。")
+        }
+      }
+    }.settingsPage("帮助与关于")
+  }
+}
+
 
 private struct AccountEditor: View {
   let field: AccountField

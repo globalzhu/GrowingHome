@@ -128,6 +128,10 @@ test("work discussion respects publication, identities, moderation, marks, retri
   await api("comments", 429, author, create("刷屏"));
   const thread = await api(path, 200, reader);
   assert.deepEqual(thread.items, [{ ...first.items[0], mine: false }]);
+  await api("account/avatar", 200, author, { avatar: "preset:cat" });
+  assert.equal((await api(path, 200, reader)).items[0].avatar, "preset:cat");
+  await api("account/avatar", 200, author, { avatar: null });
+  assert.deepEqual((await api(path, 200, reader)).items, thread.items);
   assert.equal((await api("comments?group=" + album, 200, reader)).total, 0);
   const comment = { group, id };
   await api("comments/delete", 404, reader, comment);

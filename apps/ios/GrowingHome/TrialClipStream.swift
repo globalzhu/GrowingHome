@@ -24,6 +24,27 @@ enum OpeningClips {
     let file = directory.appendingPathComponent(url.lastPathComponent)
     return FileManager.default.fileExists(atPath: file.path) ? file : nil
   }
+  // Serialize user-initiated cleanup with the atomic writes below. Only the
+  // replaceable opening film lives here, never the session or the user's work.
+  static func cachedBytes(removing: Bool = false) async throws -> Int64 {
+    try await withCheckedThrowingContinuation { continuation in
+      writer.async {
+        do {
+          let files = FileManager.default
+          var total: Int64 = 0
+          if files.fileExists(atPath: directory.path) {
+            for entry in try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey])
+            where entry.pathExtension == "mp4" && entry.lastPathComponent.hasPrefix("asset-") {
+              if removing { try files.removeItem(at: entry) }
+              else { total += Int64(try entry.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) }
+            }
+          }
+          continuation.resume(returning: total)
+        } catch { continuation.resume(throwing: error) }
+      }
+    }
+  }
+
   static func retain(_ data: Data, for url: URL) {
     guard wanted.withLock({ $0 == url }) else { return }
     writer.async {

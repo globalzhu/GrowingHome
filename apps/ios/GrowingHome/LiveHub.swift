@@ -14,7 +14,9 @@ struct LiveHub: View {
   let refresh: () async -> Bool
   let open: (PetChannel) -> Void
   @AppStorage(TrialMediaAudio.muteKey) private var muted = false
-  @State private var filter = Filter.featured
+  @State private var filter: Filter?
+  @AppStorage(PetPreference.rank) private var showRank = true
+  @AppStorage(PetPreference.history) private var rememberHistory = true
   @Environment(\.scenePhase) private var scene
 
   private struct Preview: Equatable {
@@ -31,11 +33,10 @@ struct LiveHub: View {
   }
 
   private enum Filter: Hashable {
-    case featured, followed, popular, species(String), recent
+    case followed, popular, species(String), recent
 
     var title: String {
       switch self {
-      case .featured: "精选"
       case .followed: "关注"
       case .popular: "人气"
       case .recent: "观看记录"
@@ -44,7 +45,6 @@ struct LiveHub: View {
     }
     var key: String {
       switch self {
-      case .featured: "featured"
       case .followed: "followed"
       case .popular: "popular"
       case .recent: "recent"
@@ -63,9 +63,9 @@ struct LiveHub: View {
     rooms.compactMap { room in room.pets.first.map { Entry(room: room, pet: $0) } }
   }
 
-  private func visible(_ all: [Entry], for requested: Filter? = nil) -> [Entry] {
-    switch requested ?? filter {
-    case .featured: all
+  private func visible(_ all: [Entry]) -> [Entry] {
+    switch filter {
+    case nil: all
     case .followed: all.filter { $0.room.followed }
     case .popular: all.sorted {
       ($0.room.viewers ?? 0, $0.room.hearts ?? 0) > ($1.room.viewers ?? 0, $1.room.hearts ?? 0)
@@ -81,12 +81,12 @@ struct LiveHub: View {
     let selected = list.first { $0.id == focus } ?? list.first
     let active = playing && scene == .active ? selected.map { Preview(pet: $0.pet.id, token: token) } : nil
     let species = Set(all.compactMap(\.pet.species).filter { !$0.isEmpty }).sorted()
-    let filters: [Filter] = [.featured, .followed, .popular] + species.map(Filter.species)
+    let filters: [Filter] = [.followed, .popular] + species.map(Filter.species)
     GeometryReader { box in
       let compact = box.size.height < 400
       VStack(spacing: compact ? 4 : 12) {
         if !compact { portraits(all, selected: selected?.id) }
-        categories(compact ? filters + [.recent] : filters)
+        categories(compact && rememberHistory ? filters + [.recent] : filters)
         if let selected {
           // A full-screen room is presented in a separate hosting controller.
           // Retire the entire preview, including its controls, for that visit.
@@ -115,11 +115,11 @@ struct LiveHub: View {
       if let selected { focus = selected.id }
     }
     .onChange(of: filters) {
-      if filter != .recent && !filters.contains(filter) { filter = .featured }
+      if let current = filter, current != .recent && !filters.contains(current) { filter = nil }
     }
     .sheet(isPresented: $directory) {
       LivePlaza(rooms: rooms, current: "", catalogue: catalogue, refresh: refresh) { room in
-        filter = .featured
+        filter = nil
         focus = room.identity
         directory = false
       }
@@ -138,7 +138,7 @@ struct LiveHub: View {
             let image = pet.portrait ?? primary?.portrait ?? primary?.pages?.first?.image
             let active = selected == entry.id
             Button {
-              if !visible(all).contains(where: { $0.id == entry.id }) { filter = .featured }
+              if !visible(all).contains(where: { $0.id == entry.id }) { filter = nil }
               focus = entry.id
             } label: {
               VStack(spacing: 6) {
@@ -157,19 +157,21 @@ struct LiveHub: View {
               .accessibilityAddTraits(active ? .isSelected : [])
               .accessibilityIdentifier("live.hub.pet." + pet.id)
           }
-          Button {
-            filter = filter == .recent ? .featured : .recent
-            focus = visible(all).first?.id
-          } label: {
-            VStack(spacing: 6) {
-              Image(systemName: "ellipsis").font(.title2.weight(.semibold))
-                .frame(width: 60, height: 60).background(.white.opacity(0.10), in: Circle())
-                .overlay(Circle().strokeBorder(filter == .recent ? .pink : .white.opacity(0.13)))
-                .padding(4)
-              Text("观看记录").font(.caption.weight(.medium))
-            }.frame(width: 72)
-          }.accessibilityIdentifier("live.hub.recent")
-            .accessibilityAddTraits(filter == .recent ? .isSelected : [])
+          if rememberHistory {
+            Button {
+              filter = filter == .recent ? nil : .recent
+              focus = visible(all).first?.id
+            } label: {
+              VStack(spacing: 6) {
+                Image(systemName: "ellipsis").font(.title2.weight(.semibold))
+                  .frame(width: 60, height: 60).background(.white.opacity(0.10), in: Circle())
+                  .overlay(Circle().strokeBorder(filter == .recent ? .pink : .white.opacity(0.13)))
+                  .padding(4)
+                Text("观看记录").font(.caption.weight(.medium))
+              }.frame(width: 72)
+            }.accessibilityIdentifier("live.hub.recent")
+              .accessibilityAddTraits(filter == .recent ? .isSelected : [])
+          }
         }.padding(.horizontal, 8)
       }.frame(height: 96).scrollIndicators(.hidden)
         .onChange(of: selected, initial: true) {
@@ -184,8 +186,8 @@ struct LiveHub: View {
         ForEach(filters, id: \.self) { item in
           let selected = filter == item
           Button {
-            filter = item
-            focus = visible(entries, for: item).first?.id
+            filter = selected ? nil : item
+            focus = visible(entries).first?.id
           } label: {
             Text(item.title).font(.subheadline.weight(.semibold)).lineLimit(1)
               .frame(minWidth: 38).padding(.horizontal, 14).frame(height: 31)
@@ -211,9 +213,9 @@ struct LiveHub: View {
       if filter == .recent {
         Text("仅显示本次登录后看过的在播饲养单元").font(.footnote).foregroundStyle(.secondary)
       }
-      Button(filter == .featured ? "刷新直播" : "查看精选") {
-        if filter == .featured { Task { _ = await refresh() } }
-        else { filter = .featured }
+      Button(filter == nil ? "刷新直播" : "取消筛选") {
+        if filter == nil { Task { _ = await refresh() } }
+        else { filter = nil }
       }.foregroundStyle(PetPalette.sun).frame(height: 44)
     }.frame(maxWidth: .infinity, maxHeight: .infinity)
   }
@@ -237,8 +239,10 @@ struct LiveHub: View {
           if list.indices.contains(next) { focus = list[next].id }
         })
       VStack(alignment: .leading) {
-        LiveContributionCard(leaders: room.leaders ?? [], gifts: room.gifts ?? 0, hearts: room.hearts ?? 0)
-          .id(pet.id).padding([.top, .leading], 12)
+        if showRank {
+          LiveContributionCard(leaders: room.leaders ?? [], gifts: room.gifts ?? 0, hearts: room.hearts ?? 0)
+            .id(pet.id).padding([.top, .leading], 12)
+        }
         Spacer(minLength: 0)
         HStack(spacing: 8) {
           Button { open(card) } label: {

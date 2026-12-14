@@ -31,6 +31,10 @@ struct UnitLivePlayer: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @AppStorage(TrialMediaAudio.muteKey) private var muted = false
   @AppStorage("live.look") private var look: LiveLook = .clear
+  @AppStorage(PetPreference.rank) private var showRank = true
+  @AppStorage(PetPreference.activity) private var showActivity = true
+  @AppStorage(PetPreference.giftBanners) private var showGifts = true
+  @AppStorage(PetPreference.hearts) private var showHearts = true
   @State private var framing: Bool?
   @State private var imageSize = CGSize.zero
   @State private var clean = false
@@ -231,7 +235,7 @@ struct UnitLivePlayer: View {
           }.accessibilityLabel("返回").accessibilityIdentifier("live.close")
         }
       }
-      let leaders = room.snapshot?.leaders ?? []
+      let leaders = showRank ? room.snapshot?.leaders ?? [] : []
       HStack(spacing: 8) {
         if !leaders.isEmpty { Color.clear.frame(width: 72, height: 32).allowsHitTesting(false) }
         VStack(alignment: .leading, spacing: 1) {
@@ -392,7 +396,7 @@ struct UnitLivePlayer: View {
       }.buttonStyle(.plain)
     }
     .overlay(alignment: .bottomTrailing) {
-      if let hearts = room.hearts, panel == nil && !composing {
+      if showHearts, let hearts = room.hearts, panel == nil && !composing {
         LiveHeartBurst(hearts: hearts).id(hearts.id).padding(.trailing, 111).padding(.bottom, 46)
       }
     }
@@ -421,7 +425,7 @@ struct UnitLivePlayer: View {
     case nil:
       if let snapshot = room.snapshot {
         VStack(alignment: .leading, spacing: 6) {
-          if !composing, let gift = room.gift {
+          if showGifts, !composing, let gift = room.gift {
             LiveGiftBanner(line: gift, room: room).transition(noticeTransition)
           }
           LiveChat(snapshot: snapshot, height: max(64, min(168, height * 0.22))) { message in
@@ -429,7 +433,8 @@ struct UnitLivePlayer: View {
             room.notice = nil
             composing = true
           }
-          if !composing, let event = room.activity, height > 335 || room.gift == nil {
+          if !composing, let event = room.activity, event.kind == "heart" ? showHearts : showActivity,
+             height > 335 || room.gift == nil || !showGifts {
             LiveActivity(event: event).id(event.id).transition(noticeTransition).allowsHitTesting(false)
           }
         }.animation(animation, value: room.gift?.id)

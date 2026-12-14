@@ -35,6 +35,7 @@ struct LiveRoomFeed: View {
                            .init(kind: kind, busy: busy, feedback: feedback) { action(kind, card) }
                          }, portrait: card.portrait ?? PetPortrait.page(card, primary: catalogue.exactCard(current))?.image,
                          followChanged: followChanged, showPlaza: { plaza = true }, watched: watched, hubFill: hubFill)
+            .environment(\.memberAvatarToken, token)
         } else { Color.black }
       }
       .ignoresSafeArea()
@@ -48,6 +49,7 @@ struct LiveRoomFeed: View {
         }
         plaza = false
       }
+      .environment(\.memberAvatarToken, token)
       .presentationDetents([.medium, .large])
       .presentationDragIndicator(.visible)
       .presentationBackground(.ultraThinMaterial)

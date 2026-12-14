@@ -53,6 +53,15 @@ xcodebuild -project apps/ios/GrowingHome.xcodeproj -scheme GrowingHome \
   GH_ENTITLEMENTS_FILE="$workdir/temporary.entitlements" -derivedDataPath "$workdir/app" build
 ```
 
+在独立模拟器上运行 `testAccountSettings` 还会验证默认头像、预设切换、两处编辑入口、登录账号默认遮盖、直播提示开关、重登和恢复默认。测试头像照片时，给独立模拟器相册准备一张测试图，启动 `GH_UI_FIXTURE_PORT=4191 node --import tsx infra/checks/mobile-trial-fixture.ts --photo-avatar`。等服务就绪后运行以下命令，彻底退出并重登后会断言服务端确实收到图片读取请求。
+
+```sh
+GH_TRIAL_LOCAL_PORT=4191 GH_UI_FIXTURE_FILE="$PWD/.tools/mobile-ui-fixture-4191/fixture.json" \
+  infra/ios-ui/run sim "$SIM_UDID" testPhotoAvatar
+```
+
+仅使用隔离构建 `org.growinghome.ios` 和本机内存库。不要对个人云端模拟器或真机运行以上用例。
+
 `testAccountSettings` 仅通过模拟器单独运行。为它指定本机内存库的 `GH_TRIAL_LOCAL_PORT`，并把未使用的夹具文件路径传给 `GH_UI_FIXTURE_FILE`。该用例先核对隔离首页水印，再注册一次性账号，进入「我 → 设置」，检查昵称清空与保存、密码隐藏与二次确认，最后用新密码重新登录并核对昵称。它和 `testInvitedMemberJourney` 应使用不同的单次码。
 
 `tests/mobile-account.test.ts` 在独立内存库验证 `POST /app/v1/account/nickname` 和 `POST /app/v1/account/password`。昵称限 1–24 个字符，改名保留原公开 ID。修改密码要求提供当前密码，校验通过后其他会话失效，本机保持登录。10 分钟内连续 5 次输错当前密码后，暂时不能继续尝试改密。

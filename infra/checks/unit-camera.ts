@@ -738,6 +738,21 @@ try {
       body: JSON.stringify({ nickname: "泡泡" }),
     });
     assert.equal(renamed.status, 200);
+    // Change both profiles after registration, independently of the app.
+    // Re-read home to rule out an avatar only echoed in the write response.
+    const hostAvatar = "preset:cat", peerAvatar = "preset:dog";
+    for (const [access, avatar] of [[token, hostAvatar], [other.token, peerAvatar]]) {
+      const updated = await fetch(base + "/app/v1/account/avatar", {
+        method: "POST",
+        headers: { origin, "content-type": "application/json", authorization: "Bearer " + access },
+        body: JSON.stringify({ avatar }),
+      });
+      assert.equal(updated.status, 200);
+      assert.equal((await updated.json()).avatar, avatar);
+      const profile = await (await call("home", access)).json();
+      assert.equal(profile.me.avatar, avatar);
+      assert.equal(profile.groups.find((card: MemberCard) => card.id === "razor").owner.avatar, hostAvatar);
+    }
     const visit = uuid();
     async function social(action: Record<string, string>) {
       const response = await fetch(base + "/app/v1/live-social", {
@@ -782,6 +797,7 @@ try {
         const [channel] = directory.rooms;
         assert.equal(channel.viewers, 1, "Opening the plaza must keep the current visit");
         assert.equal(channel.audience[0].id, home.me.id);
+        assert.equal(channel.audience[0].avatar, hostAvatar);
         for (const id of ["razor", "sibling"]) {
           assert.equal(catalog.groups.find((p: MemberCard) => p.id === id)?.following, following);
         }
@@ -789,6 +805,8 @@ try {
         const snapshot = await social({kind: "watch"});
         assert.equal(snapshot.viewers, 2);
         assert.equal(snapshot.me.nickname, "泡泡");
+        assert.equal(snapshot.me.avatar, peerAvatar);
+        assert.equal(snapshot.audience.find((guest: {id: string}) => guest.id === home.me.id)?.avatar, hostAvatar);
         joined = true;
       } else if (step === "follow") {
         // This member joined via the sibling page. The public announcement
@@ -844,7 +862,9 @@ try {
         if (events.filter((event: {gift?: string}) => event.gift === "flower").length === 2 && snapshot.hearts > 0) {
           const reply = events.find((event: {text?: string}) => event.text === "一起看栗子");
           assert.equal(reply?.reply?.id, other.home.me.id);
+          assert.equal(reply.reply.avatar, peerAvatar);
           assert.equal(reply?.author.host, true);
+          assert.equal(reply.author.avatar, hostAvatar);
           delivered = true;
           await social({ kind: "leave" });
         }
@@ -860,7 +880,7 @@ try {
     assert.equal(result, 0);
     assert.equal(completed, steps.length);
     assert.ok(joined && delivered, "Second viewer did not receive the host reply, gift and heart");
-    console.log("PASS hub previews did not join, plaza kept the host online, unit follows matched across both pages, peer joined and exchanged chat, gifts and hearts");
+    console.log("PASS hub previews did not join, plaza kept the host online, unit follows matched across both pages, home and room avatars matched, peer exchanged chat, gifts and hearts");
     assert.deepEqual(finalStates, [false, true, true]);
     for (const name of ["index.m3u8", "standard.m3u8", "smooth.m3u8", "auto.m3u8"]) {
       assert.ok(simulatorPlaylists.has(name), "Simulator did not load " + name);

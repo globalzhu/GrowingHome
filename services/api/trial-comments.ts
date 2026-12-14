@@ -156,7 +156,7 @@ export async function trialComments(
 
   const rows = await sql(
     `select c.id,c.body,c.ts::float8 as time,c.owner_id=$1 as mine,c.state='pending' as pending,
-       p.nickname,(select username from gh_app_accounts where user_id=c.owner_id) as username,
+       p.nickname,p.avatar,(select username from gh_app_accounts where user_id=c.owner_id) as username,
        w.ordinal::text as cursor ${visible}
        and w.work_id=$2 and ($3::bigint is null or w.ordinal<$3::bigint)
        order by w.ordinal desc limit 31`,
@@ -165,7 +165,7 @@ export async function trialComments(
   const total = (await visibleCommentCounts(sql, uid, [work])).get(work) ?? 0;
   const items = rows
     .slice(0, 30)
-    .map(({ id, body, time, mine, pending, nickname, username }) => {
+    .map(({ id, body, time, mine, pending, nickname, avatar, username }) => {
       const normalized = nickname
         .normalize("NFKC")
         .replace(/\p{Default_Ignorable_Code_Point}/gu, "");
@@ -179,6 +179,7 @@ export async function trialComments(
         mine,
         pending,
         nickname: privateName ? "陪伴者" : nickname,
+        ...(avatar && !privateName && { avatar }),
       };
     });
   return {

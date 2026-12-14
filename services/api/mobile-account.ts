@@ -6,6 +6,7 @@ import {
 import { deny, Failure, sign } from "./base";
 import type { SQL } from "./db";
 import { hash, verify } from "./password";
+import { memberProfile } from "./trial-people";
 
 export function requireMobilePassword(username: string, password: string) {
   if (
@@ -23,12 +24,14 @@ export async function updateMobileNickname(
   body: unknown,
 ) {
   const { nickname } = renameMember.parse(body);
-  const [profile] = await sql(
-    "update gh_trial_profiles set nickname=$2 where user_id=$1 returning public_id as id,nickname",
-    [uid, nickname],
-  );
+  await sql("update gh_trial_profiles set nickname=$2 where user_id=$1", [uid, nickname]);
+  return updatedMember(sql, uid);
+}
+
+export async function updatedMember(sql: SQL, uid: string) {
+  const profile = await memberProfile(sql, uid);
   if (!profile) deny(401, "SIGN_IN");
-  // Let other signed-in readers refresh a published pet's adopter label.
+  // Let other signed-in readers refresh a published pet's adopter identity.
   await sql(
     "update gh_trial_publication set revision=revision+1 where singleton and exists (select 1 from gh_trial_pets where published and adopter=$1)",
     [profile.id],

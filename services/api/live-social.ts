@@ -27,6 +27,7 @@ const input = z.discriminatedUnion("kind", [
 type Profile = {
   id: string;
   nickname: string;
+  avatar: string | null;
   hosts: string[];
   subscription: string | null;
   muted: boolean;
@@ -132,7 +133,7 @@ async function roster(
   const people = new Map<string, Profile>(), online = new Map<string, Profile>();
   if (!sessions.length && !authors.length) return { people, online };
   const rows = await sql<Profile & { sid: string | null; username: string }>(
-    `select p.id,p.nickname,a.username,s.id sid,
+    `select p.id,p.nickname,p.avatar,a.username,s.id sid,
        array(select m.kit_id from gh_unit_live_pages m join gh_trial_pets t on t.id=m.pet_id
              where t.published and t.adopter=p.id) hosts,
        (select f.subscription from gh_unit_follows f where f.user_id=p.user_id and f.kit_id=$5) subscription,
@@ -148,7 +149,7 @@ async function roster(
     const nickname = textFlags(normalized).length || normalized.toLowerCase().includes(row.username.toLowerCase())
       ? "观众·" + row.id.slice(0, 6) : row.nickname;
     const person = people.get(row.id) ?? {
-      id: row.id, nickname, hosts: row.hosts, subscription: row.subscription, muted: row.muted,
+      id: row.id, nickname, avatar: row.avatar, hosts: row.hosts, subscription: row.subscription, muted: row.muted,
     };
     people.set(row.id, person);
     if (row.sid) online.set(row.sid, person);
@@ -157,7 +158,10 @@ async function roster(
 }
 
 function person(profile: Profile, kit: string) {
-  return { id: profile.id, nickname: profile.nickname, host: profile.hosts.includes(kit) };
+  return {
+    id: profile.id, nickname: profile.nickname, host: profile.hosts.includes(kit),
+    ...(profile.avatar && { avatar: profile.avatar }),
+  };
 }
 
 function audience(online: Map<string, Profile>, sessions: string[], kit: string, limit: number) {

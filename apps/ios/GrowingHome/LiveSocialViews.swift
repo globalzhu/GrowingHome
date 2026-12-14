@@ -1,18 +1,11 @@
 import SwiftUI
 
-/// Live profiles have a public nickname and an opaque ID. Keep avatars
-/// consistent across viewers without fetching private account pictures.
 struct LiveAvatar: View {
   let guest: LiveGuest
   var size: CGFloat = 28
 
-  private static let symbols = ["🐼", "🦁", "🐰", "🐶", "🐨", "🦊", "🐹", "🐱", "🐸", "🐧", "🐻", "🐣"]
-  private static let colors = [Color.mint, .purple, .orange, .cyan, .pink]
   var body: some View {
-    let seed = guest.id.utf8.reduce(0) { ($0 * 31 + Int($1)) % 9973 }
-    Text(Self.symbols[seed % Self.symbols.count]).font(.system(size: size * 0.66))
-      .frame(width: size, height: size)
-      .background(Self.colors[seed % Self.colors.count].gradient, in: Circle())
+    MemberAvatar(avatar: guest.avatar, size: size)
       .overlay(Circle().strokeBorder(.white.opacity(0.75), lineWidth: 1))
       .accessibilityHidden(true)
   }
@@ -141,7 +134,8 @@ struct LiveAudienceList: View {
         VStack(spacing: 6) {
           ForEach(snapshot.audience) { guest in
             HStack {
-              LiveAvatar(guest: guest, size: 32)
+              MemberAvatar(avatar: guest.avatar, size: 32,
+                identifier: "live.audience.avatar." + (guest.id == snapshot.me.id ? "me" : guest.id))
               Text(guest.nickname).font(.subheadline.bold()).lineLimit(1)
               if guest.host { HostTag() }
               Spacer()

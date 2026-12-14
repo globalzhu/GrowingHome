@@ -187,6 +187,8 @@ function capability(species: string, binding: TrialContent["binding"]) {
 export async function trialCards(sql: SQL, uid: string, page?: TrialFeedSelection) {
   const pets = await sql(
     `select p.id,p.species,p.content,p.play_clip,r.compact,p.adoptable,a.id as owner,a.nickname,
+    case when a.avatar is not null and not exists(select 1 from community_blocks where viewer=$1 and hidden=a.user_id)
+      then a.avatar end as avatar,
     (select adopted_ms::float8 from gh_trial_adoptions where pet_id=p.id and user_id=$1) adopted,
     (select count(*)::int from gh_trial_marks where pet_id=p.id and kind='heart') hearts,
     (select count(*)::int from gh_trial_marks where pet_id=p.id and kind='save') saves,
@@ -222,6 +224,7 @@ export async function trialCards(sql: SQL, uid: string, page?: TrialFeedSelectio
       adopted,
       owner,
       nickname,
+      avatar,
     }) => {
       const { binding, sound, ...fields } = content as TrialContent;
       return {
@@ -236,7 +239,7 @@ export async function trialCards(sql: SQL, uid: string, page?: TrialFeedSelectio
         adoption: owner || adopted !== null ? "已认养" : adoptable ? "可认养" : "暂不开放",
         adoptable,
         adoptedAt: adopted,
-        owner: uid && owner ? { id: owner, nickname } : null,
+        owner: uid && owner ? { id: owner, nickname, ...(avatar && { avatar }) } : null,
         capability: capability(species, binding),
         hearts,
         saves,

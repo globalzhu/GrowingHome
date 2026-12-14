@@ -26,7 +26,7 @@ import ImageIO
     return image
   }
 
-  nonisolated private static func decode(_ data: Data, maxPixelSize: Int) -> CGImage? {
+  nonisolated static func decode(_ data: Data, maxPixelSize: Int) -> CGImage? {
     let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
     guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions) else { return nil }
     let options: [CFString: Any] = [

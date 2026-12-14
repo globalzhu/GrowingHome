@@ -675,6 +675,12 @@ import Vision
         tapInViewport(app.buttons["live.audience"])
         let close = app.buttons["live.audience.close"]
         XCTAssertTrue(close.waitForExistence(timeout: 5))
+        let hostAvatar = app.images["live.audience.avatar.me"]
+        let peerAvatar = app.images.matching(NSPredicate(
+            format: "identifier BEGINSWITH 'live.audience.avatar.' AND identifier != 'live.audience.avatar.me' AND value == '小狗'")).firstMatch
+        XCTAssertTrue(hostAvatar.waitForExistence(timeout: 5))
+        XCTAssertEqual(hostAvatar.value as? String, "猫咪")
+        XCTAssertTrue(peerAvatar.waitForExistence(timeout: 5))
         capture("unit-camera-audience")
         tapInViewport(close)
         tapInViewport(welcome)
@@ -785,8 +791,21 @@ import Vision
         let closeLive = app.buttons["live.close"]
         let preview = app.buttons["live.hub.open"]
         let unitPreview = app.buttons["live.hub.pet.razor"]
+        let followed = app.buttons["live.hub.followed"]
+        let recent = app.buttons["live.hub.recent"]
+        func assertAllRooms() {
+            XCTAssertTrue(preview.waitForExistence(timeout: 10))
+            XCTAssertTrue(unitPreview.waitForExistence(timeout: 8))
+            XCTAssertFalse(app.buttons["live.hub.featured"].exists)
+            XCTAssertFalse(app.buttons["精选"].exists)
+            let filters = app.buttons.matching(NSPredicate(format:
+                "identifier IN %@ OR identifier BEGINSWITH 'live.hub.species.'",
+                ["live.hub.followed", "live.hub.recent", "live.hub.popular"] as NSArray))
+            XCTAssertTrue(filters.allElementsBoundByIndex.allSatisfy { !$0.isSelected },
+                          "All units should be visible without a selected filter")
+        }
         XCTAssertTrue(preview.waitForExistence(timeout: 15))
-        XCTAssertTrue(unitPreview.waitForExistence(timeout: 8))
+        assertAllRooms()
         XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'live.hub.pet.'")).count, 1,
                        "Two public pet pages in one tank must share a preview")
         XCTAssertFalse(closeLive.exists)
@@ -795,12 +814,13 @@ import Vision
         XCTAssertTrue(connecting.waitForNonExistence(timeout: 25))
         XCTAssertTrue(app.activityIndicators.firstMatch.waitForNonExistence(timeout: 25))
         capture("unit-camera-live-hub")
-        tapInViewport(app.buttons["live.hub.followed"])
+        tapInViewport(followed)
+        XCTAssertTrue(followed.wait(for: \.isSelected, toEqual: true, timeout: 5))
         XCTAssertTrue(preview.waitForNonExistence(timeout: 6))
         XCTAssertTrue(app.staticTexts["关注的饲养单元暂未开播"].firstMatch.waitForExistence(timeout: 6))
-        tapInViewport(app.buttons["live.hub.featured"])
-        XCTAssertTrue(preview.waitForExistence(timeout: 10))
-        XCTAssertTrue(unitPreview.waitForExistence(timeout: 8))
+        tapInViewport(followed)
+        XCTAssertTrue(followed.wait(for: \.isSelected, toEqual: false, timeout: 5))
+        assertAllRooms()
         tapInViewport(unitPreview)
         try signal("hub")
         XCTAssertFalse(closeLive.exists)
@@ -887,14 +907,15 @@ import Vision
         XCTAssertLessThan(app.frame.width, app.frame.height)
         tapInViewport(closeLive)
         XCTAssertTrue(preview.waitForExistence(timeout: 12))
-        let recent = app.buttons["live.hub.recent"]
         tapInViewport(recent)
         XCTAssertTrue(recent.wait(for: \.isSelected, toEqual: true, timeout: 5))
         XCTAssertTrue(preview.waitForExistence(timeout: 8))
         XCTAssertTrue(unitPreview.isSelected)
         XCTAssertFalse(closeLive.exists)
         capture("unit-camera-live-recent")
-        tapInViewport(app.buttons["live.hub.featured"])
+        tapInViewport(recent)
+        XCTAssertTrue(recent.wait(for: \.isSelected, toEqual: false, timeout: 5))
+        assertAllRooms()
         press("遇见")
         press("直播间")
         XCTAssertTrue(app.staticTexts["直播中"].waitForExistence(timeout: 35))
@@ -1476,14 +1497,63 @@ import Vision
         return (email, password)
     }
 
+    private func expectValue(_ item: XCUIElement, _ expected: String) {
+        let changed = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == true AND value == %@", expected), object: item)
+        XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 10), .completed, expected)
+    }
+
     func testAccountSettings() throws {
         let port = try XCTUnwrap(UInt16(ProcessInfo.processInfo.environment["GH_TRIAL_LOCAL_PORT"] ?? ""))
         XCTAssertGreaterThanOrEqual(port, 1024)
         let (email, password) = try registerDisposableMember()
         let nickname = "Maple" + UUID().uuidString.prefix(6)
         let replacement = "Fixture8-" + UUID().uuidString.prefix(8)
+        let profileAvatar = app.buttons["profile.avatar"]
+        let settingsAvatar = app.buttons["settings.avatar"]
+        let preview = app.descendants(matching: .any)["avatar.preview"].firstMatch
+        let avatarSave = app.buttons["avatar.save"]
+        let signOut = app.buttons["退出登录"]
+        let liveSettings = app.buttons["settings.live"]
+        let activity = app.switches["settings.live.activity"].firstMatch
+        func checkSignOut() {
+            XCTAssertTrue(signOut.waitForExistence(timeout: 6))
+            XCTAssertTrue(signOut.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            XCTAssertTrue(app.frame.contains(signOut.frame), "Sign out should not require scrolling")
+        }
+        func backToSettings() {
+            app.navigationBars.buttons.firstMatch.tap()
+            XCTAssertTrue(liveSettings.waitForExistence(timeout: 6))
+            checkSignOut()
+        }
         nav("我")
+        expectValue(profileAvatar, "默认头像")
+        tapInViewport(profileAvatar)
+        expectValue(preview, "默认头像")
+        XCTAssertTrue(app.buttons["avatar.photo"].exists)
+        tapInViewport(app.buttons["avatar.preset.cat"])
+        expectValue(preview, "猫咪")
+        capture("account-avatar-picker")
+        tapInViewport(avatarSave)
+        expectValue(profileAvatar, "猫咪")
+        capture("account-avatar-profile")
         press("设置")
+        expectValue(settingsAvatar, "猫咪")
+        checkSignOut()
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", email)).firstMatch.exists)
+        capture("account-settings")
+        liveSettings.tap()
+        expectValue(activity, "1")
+        // In a Form the switch's accessibility frame includes its label.
+        activity.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        expectValue(activity, "0")
+        backToSettings()
+        liveSettings.tap()
+        expectValue(activity, "0")
+        capture("account-live-preferences")
+        activity.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        expectValue(activity, "1")
+        backToSettings()
         press("修改昵称")
         press("清空昵称")
         let save = app.buttons["settings.save"]
@@ -1491,6 +1561,7 @@ import Vision
         enter(app.textFields["settings.nickname"], nickname)
         save.tap()
         XCTAssertTrue(app.staticTexts["昵称已更新"].waitForExistence(timeout: 8))
+        checkSignOut()
         press("修改密码")
         XCTAssertTrue(app.secureTextFields["settings.current"].waitForExistence(timeout: 5))
         press("显示密码")
@@ -1500,6 +1571,7 @@ import Vision
         enter(app.textFields["settings.confirm"], replacement)
         save.tap()
         XCTAssertTrue(app.staticTexts["密码已更新，其他设备已退出登录"].waitForExistence(timeout: 8))
+        checkSignOut()
         press("退出登录")
         XCTAssertTrue(guestEntry.waitForExistence(timeout: 8))
         tapInViewport(guestEntry)
@@ -1510,7 +1582,106 @@ import Vision
         dismissPasswordSaveOffer()
         nav("我")
         XCTAssertTrue(app.staticTexts[nickname].waitForExistence(timeout: 6))
+        expectValue(profileAvatar, "猫咪")
+        press("设置")
+        expectValue(settingsAvatar, "猫咪")
+        checkSignOut()
+        tapInViewport(settingsAvatar)
+        expectValue(preview, "猫咪")
+        app.buttons["avatar.default"].tap()
+        expectValue(preview, "默认头像")
+        tapInViewport(avatarSave)
+        expectValue(settingsAvatar, "默认头像")
+        checkSignOut()
+        press("完成")
+        expectValue(profileAvatar, "默认头像")
+        capture("account-avatar-restored")
         press("退出登录")
+        XCTAssertTrue(guestEntry.waitForExistence(timeout: 8))
+    }
+
+    // Only for a disposable simulator with a seeded sample in Photos.
+    // The normal suite cannot open the picker without the opt-in fixture.
+    func testPhotoAvatar() async throws {
+        #if targetEnvironment(simulator)
+        let env = ProcessInfo.processInfo.environment
+        guard let port = UInt16(env["GH_TRIAL_LOCAL_PORT"] ?? ""), port >= 1024,
+              let fixture = env["GH_TRIAL_FIXTURE"], UUID(uuidString: fixture) != nil,
+              Bundle(for: Self.self).object(forInfoDictionaryKey: "AppUnderTest") as? String == "org.growinghome.ios"
+        else { throw XCTSkip("Requires a dedicated simulator and local photo fixture") }
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/trial-check/\(fixture)/avatar-check"))
+        struct Counts: Decodable { let saves, reads: Int }
+        func counts(allowSkip: Bool = false) async throws -> Counts {
+            let (data, response) = try await URLSession.shared.data(from: url)
+            let http = try XCTUnwrap(response as? HTTPURLResponse)
+            if allowSkip && http.statusCode == 404 { throw XCTSkip("Requires --photo-avatar") }
+            XCTAssertEqual(http.statusCode, 200)
+            XCTAssertEqual(http.value(forHTTPHeaderField: "X-Trial-Fixture"), fixture)
+            return try JSONDecoder().decode(Counts.self, from: data)
+        }
+        let initial = try await counts(allowSkip: true)
+        try fixtureHome()
+        try fixtureLogin("NEUTRAL")
+        nav("我")
+        let profile = app.buttons["profile.avatar"]
+        let preview = app.images["avatar.preview"]
+        let save = app.buttons["avatar.save"]
+        tapInViewport(profile)
+        tapInViewport(app.buttons["avatar.photo"])
+        // iOS 26 exposes the remote Photos grid as one non-hittable full-screen
+        // cell. On the seeded simulator the middle tile is visible here with
+        // and without the first-use privacy notice.
+        let grid = app.collectionViews.cells.firstMatch
+        guard grid.waitForExistence(timeout: 10) else { return XCTFail("Missing Photos picker") }
+        let tile = app.collectionViews.cells.allElementsBoundByIndex.first {
+            let rect = $0.frame
+            return rect.width > 60 && rect.width < app.frame.width / 2 &&
+                abs(rect.height - rect.width) < 4 && $0.isHittable
+        }
+        if let tile { tile.tap() }
+        else { point(0.5, 0.39).tap() }
+        expectValue(preview, "自定义照片")
+        let zoom = app.sliders["avatar.zoom"]
+        guard zoom.waitForExistence(timeout: 5) else { return XCTFail("Missing crop control") }
+        let originalZoom = zoom.value as? String
+        zoom.adjust(toNormalizedSliderPosition: 0.45)
+        XCTAssertNotEqual(zoom.value as? String, originalZoom)
+        preview.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(
+            forDuration: 0.1, thenDragTo: preview.coordinate(withNormalizedOffset: CGVector(dx: 0.38, dy: 0.6)))
+        capture("account-avatar-crop")
+        tapInViewport(save)
+        expectValue(profile, "自定义照片")
+        press("退出登录")
+        XCTAssertTrue(guestEntry.waitForExistence(timeout: 8))
+        app.terminate()
+        let afterSave = try await counts()
+        XCTAssertEqual(afterSave.saves, initial.saves + 1)
+        app.launch()
+        try fixtureHome()
+        try fixtureLogin("NEUTRAL")
+        nav("我")
+        expectValue(profile, "自定义照片")
+        // Re-authentication in a fresh process must actually fetch a JPEG,
+        // even if the UI already knows which kind of avatar is selected.
+        var reloaded = try await counts()
+        for _ in 0..<40 where reloaded.reads <= afterSave.reads {
+            try await Task.sleep(for: .milliseconds(250))
+            reloaded = try await counts()
+        }
+        XCTAssertGreaterThan(reloaded.reads, afterSave.reads)
+        capture("account-avatar-reloaded")
+        tapInViewport(profile)
+        app.buttons["avatar.default"].tap()
+        expectValue(preview, "默认头像")
+        tapInViewport(save)
+        expectValue(profile, "默认头像")
+        let restored = try await counts()
+        XCTAssertEqual(restored.saves, afterSave.saves + 1)
+        press("退出登录")
+        XCTAssertTrue(guestEntry.waitForExistence(timeout: 8))
+        #else
+        throw XCTSkip("Photo picker acceptance uses only seeded simulators")
+        #endif
     }
 
     func testInvitedMemberJourney() throws {
