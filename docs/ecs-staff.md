@@ -22,9 +22,19 @@
 
 ## 运行与恢复
 
-[员工专用进程](../services/api/ecs-staff.ts)以受限用户运行。[systemd 服务](../infra/ecs/ghstaff.service)通过独占锁保护 `/var/lib/ghstaff/postgres`，只监听 ECS 回环 4100。代码目录为 `/opt/growinghome/staff-current`，当前版本为 `20261208e`。Nginx 在现有域名 HTTPS 站点引入[后台路由](../infra/ecs/staff.conf)，登录限流复用[网关配置](../GrowingHome-ECS/deploy/http-map.conf)。不开放开发端口和消费者 API。更换服务密码后须撤销未过期的后台会话。
+[员工专用进程](../services/api/ecs-staff.ts)以受限用户运行。[systemd 服务](../infra/ecs/ghstaff.service)通过独占锁保护 `/var/lib/ghstaff/postgres`，只监听 ECS 回环 4100。代码目录为 `/opt/growinghome/staff-current`，当前版本为 `20261213-live28`。Nginx 在现有域名 HTTPS 站点引入[后台路由](../infra/ecs/staff.conf)，登录限流复用[网关配置](../GrowingHome-ECS/deploy/http-map.conf)。后台和移动端共用服务进程，各自使用独立的认证方式。更换服务密码后须撤销未过期的后台会话。
 
 升级时先停唯一写入进程，备份当前主库、媒体与受限配置，核对可恢复性后再切版本。禁止在运行中用另一进程打开同一 PGlite 目录。冷启动后核对健康检查、角色权限、资产与审计。回退前保留最新业务写入并校验数据库兼容性。迁移时备份位于 ECS 的 `/var/backups/ghstaff/20261208a` 和原 Mac 的 `.local/cutover-backup/ecs-20261208a`。[历史导入脚本](../infra/ecs/import-history.mjs)仅用于首次离线迁移，不随服务启动，不可覆盖运营库。
+
+### 2026-12-13 直播升级
+
+ECS 和缸边采集程序同步至 [Build 28](https://github.com/globalzhu/GrowingHome/commit/7f5c5337426619f9d728cab650bf055f90fda9e1)。ECS 只替换打包后的 `services/api/ecs-staff.mjs`，日记去音移出分片上传的确认路径，授权分片支持按字节范围续传。数据库结构、媒体、后台页面和 Nginx 配置保持不变。采集端更新 `unit_camera.py`，没有更改摄像头连接、声音、码率上限和水温配置。水温和排插进程继续独立运行。
+
+停写后已将主库、媒体和受限配置备份到 ECS 的 `/var/backups/ghstaff/20261213-live28` 并与原目录比对。服务约 5 秒后恢复健康。回退时停写后可将 `staff-current` 切回 `20261213-unit-pets27` 并启动服务，继续使用当前业务库。缸边可单独恢复上一版采集脚本并重启视频采集进程。
+
+采集端输出 H.264 1280 × 720、20 fps，每片 2 秒。上线后的前四个统计周期共确认上传 61 片，跳片和重试均为 0，最长确认间隔 2.5 秒。该间隔反映相邻上传确认的时间差，无法据此推算观看延迟。
+
+本机通过系统代理使用 URLSession 核对公开作品和后台入口，均返回 200。未登录读取直播目录返回 401。命令行直连仍可能握手失败。登录后的播放体验由用户自行核验，功能验收使用[隔离直播夹具](../infra/ios-ui/README.md#build-28-全屏直播)。
 
 ## PC 工作台升级
 
