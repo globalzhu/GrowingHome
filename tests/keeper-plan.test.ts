@@ -1,0 +1,483 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import express from "express";
+import { DAY, nonce, sha, uuid } from "../services/api/base";
+import { garden } from "./companion-fixture";
+import { edgePoll } from "../services/api/unit-power";
+import { mobilePlan } from "../services/api/keeper-plan";
+import { mobileGrowth } from "../services/api/keeper-growth";
+import { mountMobile } from "../services/api/mobile";
+import { recordObservation } from "../services/api/pet-keeper";
+import { standard, slots, unitFacts } from "../services/api/keeper-routine";
+
+async function fixture(t: test.TestContext) {
+  const f = await garden(t);
+  await f.staff("admin");
+  const kit = uuid(),
+    pet = "painted-1",
+    owner = uuid(),
+    other = uuid(),
+    device = "fixture-strip",
+    strip = "strip",
+    assets = ["heat", "air", "lamp"];
+  const token = nonce();
+  await f.db.tx(async (sql) => {
+    await sql("insert into gh_app_accounts values('first','a'),('second','b')");
+    await sql(
+      "insert into gh_trial_profiles values($1,'a','first'),($2,'b','second')",
+      [owner, other],
+    );
+    await sql(
+      "insert into sessions(id,user_id,access_hash,refresh_hash,access_until,refresh_until) values($1,'a',$2,$3,$4,$4)",
+      [uuid(), sha("gh-mobile-v1:" + token), sha(nonce()), f.now + DAY],
+    );
+    await sql("insert into gh_trial_adoptions values('b',$1,$2)", [pet, f.now]);
+    await sql("insert into gh_unit_kits values($1,1,$2)", [
+      kit,
+      JSON.stringify({
+        unit: {
+          name: "内测单元",
+          species: "东部锦龟",
+          age: "幼龟",
+          count: 3,
+          purpose: "occupied",
+        },
+        phase: "active",
+        profile: "water",
+        parts: [strip, ...assets].map((asset) => ({ asset, role: "use" })),
+      }),
+    ]);
+    await sql(
+      "update gh_trial_pets set kit_id=$1,adopter=$2,content=jsonb_set(content,'{members}',$4::jsonb) where id=$3",
+      [kit, owner, pet, JSON.stringify(["小锦", "青团", "豆沙"])],
+    );
+    for (const [i, id] of [strip, ...assets].entries()) {
+      const plan = ["GH-039", "GH-027", "GH-044", "GH-045"][i];
+      await sql(
+        "insert into equipment_plans values($1,1,'{}') on conflict do nothing",
+        [plan],
+      );
+      const location =
+        "内测单元" +
+        (i
+          ? " · 排插 " +
+            strip +
+            " · 插孔 " +
+            i +
+            " · 涂鸦 " +
+            device +
+            " / switch_" +
+            i
+          : " · 涂鸦 CT3AM · " + device);
+      await sql("insert into equipment_assets values($1,$2,$3)", [
+        id,
+        plan,
+        JSON.stringify({
+          state: "installed",
+          location,
+          inventory: { in_stock: true, condition: "normal" },
+        }),
+      ]);
+    }
+  });
+  const { key } = await f.api("admin", "unitPowerPair", kit, {
+    strip,
+    device,
+    assets,
+  });
+  await f.api("admin", "unitPowerAdopt", kit, {
+    previous: null,
+    adopter: owner,
+  });
+  const poll = (states: boolean[], receipt?: object) => {
+    f.advance(5);
+    return f.db.tx((sql) =>
+      edgePoll(
+        sql,
+        "Bearer " + key,
+        { device, at: f.now, states, heatReady: false, receipt },
+        f.now,
+      ),
+    );
+  };
+  const view = async (uid = "a", change?: object) =>
+    (
+      await f.db.tx((sql) =>
+        mobilePlan(sql, uid, { pet, kit, ...change }, f.now, !!change),
+      )
+    ).plan;
+  const at = (time: string) =>
+    f.advance(Date.parse("2026-12-11T" + time + ":00+08:00") - f.now);
+  return { f, token, kit, pet, owner, other, poll, view, at };
+}
+
+test("unit schedule is reviewed, scoped, once per local day, and receipts never imply a meal", async (t) => {
+  const { f, kit, pet, poll, view, at } = await fixture(t);
+  const admin = await f.api("admin", "keeperPlanRead", kit);
+  assert.equal(admin.plan.enabled, false);
+  assert.equal(admin.archive.people.length, 3);
+  assert.equal(admin.plan.mealAt, "10:00");
+  assert.equal(await view("visitor"), null);
+  assert.equal((await view("b"))?.canSuggest, true);
+  await assert.rejects(
+    view("b", {
+      action: "enable",
+      approvalToken: admin.plan.approvalToken,
+      revision: 0,
+    }),
+    /FORBIDDEN/,
+  );
+  await assert.rejects(
+    view("a", {
+      action: "enable",
+      approvalToken: admin.plan.approvalToken,
+      revision: 0,
+    }),
+    /POWER_STALE/,
+  );
+  await view("b", { action: "suggest", revision: 0, note: "早点开灯" });
+  const first = (await view())!;
+  assert.equal(first.suggestions[0].note, "早点开灯");
+  assert.ok(!JSON.stringify(first).includes("内测单元"));
+  await f.api("admin", "keeperPlanEdit", kit, {
+    action: "resolve",
+    revision: 0,
+    id: first.suggestions[0].id,
+  });
+  assert.equal((await view())?.suggestions.length, 0);
+  const fields = {
+    lightOn: "07:30",
+    lightOff: "18:30",
+    mealAt: "10:30",
+    note: "检查残饵",
+  };
+  await assert.rejects(
+    view("a", { action: "save", revision: 0, ...fields, lightOff: "20:30" }),
+    /INPUT/,
+  );
+  const edited = await view("a", { action: "save", revision: 0, ...fields });
+  assert.equal(edited?.enabled, false);
+  assert.equal(edited?.revision, 1);
+  await assert.rejects(
+    view("a", { action: "save", revision: 0, ...fields }),
+    /CONFLICT/,
+  );
+  const off = [false, false, false];
+  assert.equal((await poll(off)).command, null);
+  const on = await view("a", {
+    action: "enable",
+    approvalToken: edited!.approvalToken,
+    revision: 1,
+  });
+  assert.equal(on?.enabled, true);
+  at("06:00");
+  const oxygen = (await poll(off)).command!;
+  assert.equal(oxygen.outlet, 2);
+  assert.equal(oxygen.on, true);
+  const air = [false, true, false],
+    light = [false, true, true];
+  assert.equal(
+    (await poll(air, { id: oxygen.id, status: "confirmed" })).command,
+    null,
+  );
+  assert.equal((await poll(off)).command, null);
+  assert.equal((await view())?.history[0].result, "已确认");
+  at("07:30");
+  const lamp = (await poll(air)).command!;
+  assert.equal(lamp.outlet, 3);
+  assert.equal(lamp.on, true);
+  assert.equal((await poll(air)).command, null);
+  f.advance(16000);
+  assert.equal((await view())?.history[0].result, "待核实");
+  assert.equal(
+    (await poll(air, { id: lamp.id, status: "confirmed" })).command,
+    null,
+  );
+  assert.equal((await view())?.history[0].result, "待核实");
+  at("18:30");
+  const night = (await poll(light)).command!;
+  assert.equal(night.outlet, 3);
+  assert.equal(night.on, false);
+  await poll(air, { id: night.id, status: "confirmed" });
+  assert.equal((await view())?.history[0].result, "已确认");
+  assert.equal(
+    (
+      await f.rows(
+        "select * from gh_unit_switch_requests where outlet=1 or (outlet=2 and not desired)",
+      )
+    ).length,
+    0,
+  );
+  const archive = (await f.api("admin", "keeperPlanRead", kit)).archive;
+  assert.equal(archive.executions, 3);
+  assert.ok(archive.people.every((x: any) => !x.meals));
+  f.advance(20000);
+  const paused = await view("a", { action: "pause", revision: 2 });
+  assert.equal(paused?.online, false);
+  assert.equal(paused?.enabled, false);
+  f.advance(DAY);
+  assert.equal((await poll(light)).command, null);
+  assert.ok(pet);
+});
+
+test("offline windows, manual overrides, changed kit and revoked access cannot run old schedules", async (t) => {
+  const { f, kit, owner, other, poll, view, at } = await fixture(t);
+  await poll([false, true, false]);
+  await f.api("admin", "keeperPlanEdit", kit, {
+    action: "enable",
+    approvalToken: (await view())!.approvalToken,
+    revision: 0,
+  });
+  at("07:59");
+  await poll([false, true, true]);
+  assert.equal((await view())?.history[0].result, "已错过");
+  const request = uuid();
+  await f.api("admin", "unitPowerSet", kit, {
+    outlet: 3,
+    on: false,
+    expected: true,
+    request,
+  });
+  assert.equal((await poll([false, true, true])).command?.id, request);
+  await poll([false, true, false], { id: request, status: "confirmed" });
+  at("08:00");
+  assert.equal((await poll([false, true, false])).command, null);
+  assert.equal((await view())?.history[0].result, "已跳过");
+  await f.rows("update gh_unit_kits set revision=revision+1 where id=$1", [
+    kit,
+  ]);
+  at("20:00");
+  assert.equal((await poll([false, true, true])).command, null);
+  assert.equal((await view())?.enabled, false);
+  const v = (await view())!;
+  await view("a", {
+    action: "enable",
+    approvalToken: v.approvalToken,
+    revision: v.revision,
+  });
+  await f.api("admin", "unitPowerAdopt", kit, {
+    previous: owner,
+    adopter: other,
+  });
+  assert.equal((await view())?.enabled, false);
+  assert.equal((await view())?.canEnable, false);
+  await assert.rejects(
+    view("a", {
+      action: "enable",
+      approvalToken: v.approvalToken,
+      revision: (await view())!.revision,
+    }),
+    /FORBIDDEN/,
+  );
+  assert.equal(
+    standard({ unit: { species: "金鱼", age: "成体" } }).lightOff,
+    "17:00",
+  );
+});
+
+test("growth history is shared without private traits, membership is rechecked", async (t) => {
+  const { f, kit, pet } = await fixture(t);
+  for (const [kind, value] of [
+    ["mass", "38"],
+    ["length", "5.5"],
+    ["trait", "private-mark"],
+  ])
+    await f.db.tx((sql) =>
+      recordObservation(
+        sql,
+        "a",
+        { pet, request: uuid(), kind, value, member: "青团" },
+        f.now,
+      ),
+    );
+  const read = (user: string) =>
+    f.db.tx((sql) => mobileGrowth(sql, user, { pet, member: "青团" }, f.now));
+  const shared = await read("b");
+  assert.equal(shared.entries.length, 2);
+  assert.ok(!JSON.stringify(shared).includes("private-mark"));
+  assert.ok(JSON.stringify(await read("a")).includes("private-mark"));
+  const staff = await f.api("admin", "keeperGrowth", kit, {
+    pet,
+    member: "青团",
+  });
+  assert.ok(staff.entries.some((x: any) => x.grams === 38));
+  await f.api("admin", "keeperGrowth", kit, { pet: "razor" }, 404);
+  await f.rows("delete from gh_trial_adoptions where user_id='b'");
+  assert.equal((await read("b")).archive, null);
+  await f.rows("update gh_trial_pets set kit_id=null where id=$1", [pet]);
+  const unbound = await f.api("admin", "keeperPetGrowth", pet, {
+    member: "青团",
+  });
+  assert.equal(unbound.pet, pet);
+  assert.equal(unbound.pets.length, 1);
+  assert.ok(unbound.entries.some((x: any) => x.grams === 38));
+  await f.api("admin", "keeperPetGrowth", pet, { pet: "other" }, 404);
+});
+
+test("mobile AI proposals use selected model outside the transaction and never directly act", async (t) => {
+  const { f, kit, pet, token, view } = await fixture(t);
+  const host = express();
+  host.use(express.json());
+  mountMobile(host, f.db, f.env);
+  const local = host.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve) => local.once("listening", resolve));
+  t.after(() => {
+    local.close();
+  });
+  const address = local.address();
+  assert.ok(address && typeof address === "object");
+  const url = "http://127.0.0.1:" + address.port + "/app/v1/keeper/";
+  const payload = {
+    pet,
+    kit,
+    revision: 0,
+    text: "把开灯时间调到早上九点",
+    lightOn: "08:00",
+    lightOff: "20:00",
+    mealAt: "10:00",
+    note: "",
+  };
+  const send = (body: object, path = "plan/draft") =>
+    fetch(url + path, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        authorization: "Bearer " + token,
+      },
+      body: JSON.stringify(body),
+    });
+  const get = (path: string) =>
+    fetch(url + path + "?pet=" + pet, {
+      headers: { authorization: "Bearer " + token },
+    }).then((r) => r.json());
+  assert.equal((await get("plan")).plan.lightOn, "08:00");
+  assert.equal((await get("growth")).archive.people.length, 3);
+  const previous = { ...process.env };
+  t.after(() => {
+    process.env = previous;
+  });
+  process.env.GH_CARE_PROVIDER = "bailian";
+  process.env.DASHSCOPE_API_KEY = "test-only";
+  process.env.GH_CARE_BASE_URL = "https://example.invalid/v1";
+  await f.rows(
+    "insert into gh_care_model_settings values('bailian','fixture-test',1)",
+  );
+  let response: object = {
+    lightOn: "09:00",
+    lightOff: "20:00",
+    mealAt: "10:00",
+    note: "",
+    explanation: "按照你的安排推迟一小时。",
+  };
+  const original = globalThis.fetch;
+  let changed = false,
+    received = "";
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).startsWith(url)) return original(input, init);
+      assert.equal(
+        String(input),
+        "https://example.invalid/v1/chat/completions",
+      );
+      const body = JSON.parse(String(init?.body));
+      assert.equal(body.model, "fixture-test");
+      received = body.messages[1].content;
+      if (changed)
+        await f.rows("update gh_trial_pets set adopter=null where id=$1", [
+          pet,
+        ]);
+      return Response.json({
+        choices: [{ message: { content: JSON.stringify(response) } }],
+      });
+    },
+  );
+  const accepted = await send(payload);
+  assert.equal(accepted.status, 200);
+  assert.deepEqual(await accepted.json(), {
+    ...response,
+    model: "fixture-test",
+  });
+  assert.equal(JSON.parse(received).age, "幼龟");
+  assert.ok(!received.includes(token));
+  assert.equal((await view())?.lightOn, "08:00");
+  assert.equal(
+    (await f.rows("select * from gh_unit_switch_requests")).length,
+    0,
+  );
+  const safe = response;
+  response = { ...safe, enabled: true, outlet: 1 };
+  assert.equal((await send(payload)).status, 422);
+  response = { ...safe, lightOff: "23:55" };
+  assert.equal((await send(payload)).status, 422);
+  response = safe;
+  const saved = await send(
+    { ...payload, text: undefined, action: "save", lightOn: "09:00" },
+    "plan",
+  );
+  assert.equal(saved.status, 200);
+  assert.equal((await saved.json()).plan.enabled, false);
+  assert.equal((await send(payload)).status, 409);
+  changed = true;
+  assert.equal((await send({ ...payload, revision: 1 })).status, 403);
+});
+
+test("approval binds the reviewed unit and simultaneous commands wait for the other receipt", async (t) => {
+  const { f, kit, view, poll, at } = await fixture(t);
+  const off = [false, false, false];
+  await poll(off);
+  const saved = (await view("a", {
+    action: "save",
+    revision: 0,
+    lightOn: "06:00",
+    lightOff: "18:00",
+    mealAt: "11:00",
+    note: "",
+  }))!;
+  const enable = async (p: NonNullable<typeof saved>) =>
+    view("a", {
+      action: "enable",
+      revision: p.revision,
+      approvalToken: p.approvalToken,
+    });
+  await f.rows("update gh_unit_kits set revision=revision+1 where id=$1", [
+    kit,
+  ]);
+  await assert.rejects(enable(saved), /CONFLICT/);
+  assert.equal((await enable((await view())!))?.enabled, true);
+  at("06:00");
+  const pump = (await poll(off)).command!;
+  assert.equal(pump.outlet, 2);
+  assert.equal((await poll(off)).command, null);
+  const light = (
+    await poll([false, true, false], { id: pump.id, status: "confirmed" })
+  ).command!;
+  assert.equal(light.outlet, 3);
+  await poll([false, true, true], { id: light.id, status: "confirmed" });
+  assert.deepEqual(
+    (await view())!.history.slice(0, 2).map((x) => x.result),
+    ["已确认", "已确认"],
+  );
+  await f.rows(
+    `update equipment_assets set data=jsonb_set(data,'{inventory,condition}','"unchecked"') where id='lamp'`,
+  );
+  const unchecked = (await view())!;
+  assert.equal(unchecked.enabled, false);
+  await assert.rejects(enable(unchecked), /POWER_STALE/);
+  await f.rows(
+    `update equipment_assets set data=jsonb_set(data,'{inventory,condition}','"normal"') where id='lamp'`,
+  );
+  at("18:00");
+  assert.equal((await poll([false, true, true])).command, null);
+  assert.equal((await view())?.enabled, false);
+});
+
+test("a dry enclosure overrides species guesses and a subadult is not classified as an adult", () => {
+  const dry = { profile: "dry", unit: { species: "龟", age: "亚成年" } };
+  assert.equal(unitFacts(dry).adult, false);
+  assert.deepEqual(
+    slots(dry, standard(dry)).map((t) => t.outlet),
+    [3, 3],
+  );
+});

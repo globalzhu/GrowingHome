@@ -4,6 +4,7 @@ import { deny, sign, sha, log, type Context } from "./base";
 import type { SQL, Row } from "./db";
 import { activeProfiles } from "./trial-people";
 import { publishedUnitCamera } from "./unit-live";
+import { runDue, settleRuns, suspend } from "./keeper-routine";
 
 const labels = ["加热器", "氧气泵", "照明灯"];
 const plans = ["GH-039", "GH-027", "GH-044", "GH-045"];
@@ -11,7 +12,7 @@ const freshMs = 15_000;
 const units = `select p.*, k.data->'unit'->>'name' as name, k.data as kit_data
  from gh_unit_power p join gh_unit_kits k on k.id=p.kit_id`;
 
-async function installed(sql: SQL, p: Row) {
+export async function installed(sql: SQL, p: Row, automation = false) {
   if (p.kit_data.phase === "paused") return false;
   const ids = [p.strip, ...p.assets];
   if (ids.length !== 4 || new Set(ids).size !== 4) return false;
@@ -27,6 +28,7 @@ async function installed(sql: SQL, p: Row) {
     return (
       a?.plan_id === plans[i] &&
       a.data.state === "installed" &&
+      (!automation || (a.data.inventory?.in_stock === true && a.data.inventory?.condition === "normal")) &&
       a.data.inventory?.in_stock !== false &&
       a.data.inventory?.condition !== "fault" &&
       a.data.location === p.name + location &&
@@ -40,7 +42,7 @@ async function status(sql: SQL, p: Row, now: number) {
   const current =
     Number(p.observed_ms) > now - freshMs && (await installed(sql, p));
   const [latest] = await sql(
-    `select id,case when expires_ms<$2 and status in ('sent','queued')
+    `select id,case when expires_ms<=$2 and status in ('sent','queued')
     then 'unknown' else status end as status from gh_unit_switch_requests where kit_id=$1 order by created_ms desc limit 1`,
     [p.kit_id, now],
   );
@@ -79,7 +81,7 @@ async function enqueue(
     return {
       id: old.id,
       status:
-        old.expires_ms < now && ["queued", "sent"].includes(old.status)
+        old.expires_ms <= now && ["queued", "sent"].includes(old.status)
           ? "unknown"
           : old.status,
     };
@@ -176,6 +178,7 @@ export async function powerAdmin(op: string, c: Context) {
       ).length
     )
       deny(422, "MEMBER_UNAVAILABLE");
+    if (p.adopter !== c.body.adopter) await suspend(c.sql, kit, c.now);
     await c.sql("update gh_unit_power set adopter=$2 where kit_id=$1", [
       kit,
       c.body.adopter,
@@ -274,7 +277,9 @@ export async function edgePoll(
     order by created_ms limit 1`,
     [p.kit_id, now, p.adopter],
   );
-  if (!cmd) return { command: null };
+  await settleRuns(sql, p.kit_id, now);
+  const scheduled = await runDue(sql, p.kit_id, now, v.states, Boolean(cmd), () => installed(sql, p, true));
+  if (!cmd) return { command: scheduled };
   const blocked =
     cmd.desired === v.states[cmd.outlet - 1] ||
     (cmd.outlet === 1 && cmd.desired && !v.heatReady);

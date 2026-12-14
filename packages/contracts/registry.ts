@@ -1,3 +1,4 @@
+import {keeperPlanRoutes} from "./keeper-plan";
 import {powerRoutes} from "./unit-power";
 import {trialRoutes} from "./mobile-trial";
 import {kitRoutes} from "./kits";
@@ -1339,6 +1340,7 @@ export const routes = {
   ...companionReportRoutes(route),
   ...kitRoutes(route),
   ...powerRoutes(route),
+  ...keeperPlanRoutes(route),
   ...trialRoutes(route),
   ...equipmentRoutes(route),
   ...aquaticRoutes(route),

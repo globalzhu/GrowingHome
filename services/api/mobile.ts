@@ -6,6 +6,9 @@ import {
   mountKeeperFilms,
 } from "./pet-keeper";
 import { edgePoll, memberPower } from "./unit-power";
+import { mobilePlan } from "./keeper-plan";
+import { mobileGrowth } from "./keeper-growth";
+import { prepareDraft, draftAnswer, recheckDraft } from "./keeper-draft";
 import { liveRoom } from "./unit-live";
 import { liveDirectory, liveSocial } from "./live-social";
 import type { Express } from "express";
@@ -60,7 +63,7 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
       const now = env.now(),
         today = day(now + 8 * 3600000);
       if (route === "POST /power-edge") {
-        res.json(await db.tx(sql => edgePoll(sql, req.headers.authorization, req.body, now)));
+        res.json(await db.tx(sql => edgePoll(sql, req.headers.authorization, req.body, env.now())));
         return;
       }
       if (route === "GET /publication") {
@@ -179,6 +182,10 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
           "POST /unit-power/switch",
           "GET /search",
           "GET /keeper",
+          "GET /keeper/plan",
+          "GET /keeper/growth",
+          "POST /keeper/plan",
+          "POST /keeper/plan/draft",
           "POST /keeper/ask",
           "POST /keeper/observe",
           "GET /live",
@@ -216,6 +223,15 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
         if (!u) deny(401, "SIGN_IN");
         return u;
       };
+      if (route === "POST /keeper/plan/draft") {
+        const draft = await db.tx(async sql =>
+          prepareDraft(sql, (await identify(sql)).user_id, req.body, env.now()));
+        const result = await draftAnswer(draft);
+        await db.tx(async sql =>
+          recheckDraft(sql, (await identify(sql)).user_id, draft, env.now()));
+        res.json(result);
+        return;
+      }
       // Authenticate before processing a photo. Decode outside the shared
       // database transaction, then recheck the session before replacing it.
       const avatar = route === "POST /account/avatar"
@@ -231,8 +247,12 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
         if (route === "POST /account/password")
           return updateMobilePassword(sql, u, req.body, now, env.secret);
         if (route === "GET /unit-power" || route === "POST /unit-power/switch")
-          return memberPower(sql, u.user_id, now, route.startsWith("POST") ? req.body : undefined, req.query);
+          return memberPower(sql, u.user_id, env.now(), route.startsWith("POST") ? req.body : undefined, req.query);
         if (route === "GET /search") return searchTrialCatalogue(sql, u.user_id, env.secret, req.query);
+        if (route === "GET /keeper/growth")
+          return mobileGrowth(sql, u.user_id, req.query, env.now());
+        if (route === "GET /keeper/plan" || route === "POST /keeper/plan")
+          return mobilePlan(sql, u.user_id, req.method === "GET" ? req.query : req.body, env.now(), req.method === "POST");
         if (route === "GET /keeper")
           return keeperHome(
             sql,

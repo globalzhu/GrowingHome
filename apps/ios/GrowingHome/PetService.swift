@@ -351,6 +351,20 @@ struct PetSearchPage: Decodable {
 }
 
 struct KeeperHome: Decodable {
+  struct Archive: Decodable {
+    struct Person: Decodable, Identifiable {
+      var id: String { member ?? name }
+      let name: String
+      let member, trait, meal: String?
+      let grams, massAt, firstGrams, cm, lengthAt, firstCm, traitAt, mealAt: Double?
+      let meals, eaten, refused, masses, lengths: Int
+    }
+    let name, species: String
+    let age: String?
+    let people: [Person]
+    let count, telemetry, reels, videos, reviews, plans, executions: Int
+    let since, waterC, waterAt: Double?
+  }
   struct Reel: Decodable, Identifiable {
     let id, path: String
     let at, seconds: Double
@@ -373,6 +387,8 @@ struct KeeperHome: Decodable {
       case "individual": return "个体观察"
       case "review": return "饲养员已复核"
       case "reel": return "已制成同缸影像"
+      case "plan": return "饲养计划"
+      case "execution": return "计划执行"
       default: return "同缸传感器实测"
       }
     }
@@ -392,6 +408,70 @@ struct KeeperHome: Decodable {
   let memory: [Entry]
   let dialogue: [Turn]
   let reels: [Reel]
+  let archive: Archive?
+}
+
+struct KeeperGrowthPage: Decodable {
+  struct Entry: Decodable, Identifiable {
+    let id, kind, title, detail: String
+    let at: Double
+    let member: String?
+    let grams, cm: Double?
+  }
+  let archive: KeeperHome.Archive?
+  var entries: [Entry]
+  let series: [Entry]?
+  var next: String?
+}
+
+struct KeeperPlan: Decodable {
+  struct Item: Decodable { let time, title, detail, mode: String }
+  struct Event: Decodable, Identifiable {
+    let id, title, result, detail: String
+    let at: Double
+  }
+  struct Suggestion: Decodable, Identifiable {
+    let id, note: String
+    let at: Double
+  }
+  struct Draft: Equatable {
+    var lightOn, lightOff, mealAt, note: String
+
+    // Wall-clock minutes in the unit's time zone, independent of the phone's time zone.
+    static func minutes(_ time: String) -> Int? {
+      guard time.wholeMatch(of: #/[0-2][0-9]:[0-5][0-9]/#) != nil,
+            let hour = Int(time.prefix(2)), let minute = Int(time.suffix(2)), hour < 24 else { return nil }
+      return hour * 60 + minute
+    }
+    var validTimes: Bool {
+      guard let start = Self.minutes(lightOn), let end = Self.minutes(lightOff),
+            let meal = Self.minutes(mealAt) else { return false }
+      let hours = (6 * 60)...(22 * 60)
+      return hours.contains(start) && hours.contains(end) && hours.contains(meal)
+        && ((8 * 60)...(12 * 60)).contains(end - start)
+    }
+    var summary: String { "开灯 \(lightOn) · 关灯 \(lightOff) · 人工喂食 \(mealAt)" }
+    var suggestion: String { note.isEmpty ? summary : summary + "\n" + note }
+  }
+  struct Preview: Decodable {
+    let lightOn, lightOff, mealAt, note, explanation, model: String
+    var draft: Draft { Draft(lightOn: lightOn, lightOff: lightOff, mealAt: mealAt, note: note) }
+  }
+  enum Edit {
+    case save(Draft), enable, pause, reset, suggest(String), resolve(String)
+  }
+  let kit, unit, species, age: String
+  let revision: Int
+  let enabled, canEdit, canEnable, canSuggest, online: Bool
+  let approvalToken: String?
+  var mayStart: Bool { canEnable && online && !enabled && approvalToken?.isEmpty == false }
+  let reason: String
+  let basis: [String]
+  let lightOn, lightOff, mealAt, note: String
+  let tasks: [Item]
+  let history: [Event]
+  let suggestions: [Suggestion]
+  var draft: Draft { Draft(lightOn: lightOn, lightOff: lightOff, mealAt: mealAt, note: note) }
 }
 
 final class PetService: NSObject, URLSessionTaskDelegate {
@@ -469,7 +549,8 @@ final class PetService: NSObject, URLSessionTaskDelegate {
       request.setValue("application/json", forHTTPHeaderField: "Content-Type")
       request.httpBody = payload
     }
-    let (data, response) = try await (path == "keeper/ask" ? modelTransport : transport).data(for: request, delegate: self)
+    let usesModel = path == "keeper/ask" || path == "keeper/plan/draft"
+    let (data, response) = try await (usesModel ? modelTransport : transport).data(for: request, delegate: self)
     if !Self.fixturePrefix.isEmpty, let expected = Self.fixturePrefix.split(separator: "/").last,
       (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-Trial-Fixture")
         != String(expected)
@@ -532,10 +613,65 @@ final class PetService: NSObject, URLSessionTaskDelegate {
   func askKeeper(pet: String, question: String, token: String, request: UUID) async throws {
     _ = try await send("keeper/ask", token: token, body: ["pet":pet, "question":question, "request":request.uuidString])
   }
-  func recordKeeper(pet: String, member: String?, kind: String, value: String, request: UUID, token: String) async throws {
+  func recordKeeper(pet: String, member: String?, kind: String, value: String, request: UUID, token: String,
+                    corrects: String? = nil) async throws {
     var data = ["pet":pet,"kind":kind,"value":value,"request":request.uuidString]
     data["member"] = member
+    data["corrects"] = corrects
     _ = try await send("keeper/observe", token: token, body: data)
+  }
+  func keeperGrowth(pet: String, token: String, member: String? = nil,
+                    before: String? = nil) async throws -> KeeperGrowthPage {
+    var components = URLComponents()
+    components.queryItems = [URLQueryItem(name: "pet", value: pet)]
+    if let member { components.queryItems?.append(URLQueryItem(name: "member", value: member)) }
+    if let before { components.queryItems?.append(URLQueryItem(name: "before", value: before)) }
+    let query = (components.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B")
+    let data = try await send("keeper/growth?" + query, token: token)
+    return try JSONDecoder().decode(KeeperGrowthPage.self, from: data)
+  }
+  private struct PlanResponse: Decodable { let plan: KeeperPlan? }
+  func keeperPlan(pet: String, token: String) async throws -> KeeperPlan? {
+    guard pet.wholeMatch(of: #/[a-zA-Z0-9_-]{1,60}/#) != nil else { throw Issue.api("INPUT") }
+    let data = try await send("keeper/plan?pet=" + pet, token: token)
+    return try JSONDecoder().decode(PlanResponse.self, from: data).plan
+  }
+  func changePlan(pet: String, token: String, plan: KeeperPlan, edit: KeeperPlan.Edit) async throws -> KeeperPlan? {
+    struct Body: Encodable {
+      let pet, kit: String
+      let revision: Int
+      var action: String
+      var lightOn, lightOff, mealAt, note, id, approvalToken: String?
+    }
+    var body = Body(pet: pet, kit: plan.kit, revision: plan.revision, action: "")
+    switch edit {
+    case .save(let draft):
+      body.action = "save"; body.lightOn = draft.lightOn; body.lightOff = draft.lightOff
+      body.mealAt = draft.mealAt; body.note = draft.note
+    case .enable:
+      guard plan.mayStart else { throw Issue.api("CONFLICT") }
+      body.action = "enable"; body.approvalToken = plan.approvalToken
+    case .pause: body.action = "pause"
+    case .reset: body.action = "reset"
+    case .suggest(let note): body.action = "suggest"; body.note = note
+    case .resolve(let id): body.action = "resolve"; body.id = id
+    }
+    let data = try await send("keeper/plan", token: token, encoded: JSONEncoder().encode(body))
+    return try JSONDecoder().decode(PlanResponse.self, from: data).plan
+  }
+  func previewPlan(pet: String, token: String, plan: KeeperPlan, draft: KeeperPlan.Draft,
+                   text: String) async throws -> KeeperPlan.Preview {
+    struct Body: Encodable {
+      let pet, kit: String
+      let revision: Int
+      let text, lightOn, lightOff, mealAt, note: String
+    }
+    let body = Body(pet: pet, kit: plan.kit, revision: plan.revision, text: text, lightOn: draft.lightOn,
+                    lightOff: draft.lightOff, mealAt: draft.mealAt, note: draft.note)
+    let data = try await send("keeper/plan/draft", token: token, encoded: JSONEncoder().encode(body))
+    let preview = try JSONDecoder().decode(KeeperPlan.Preview.self, from: data)
+    guard preview.draft.validTimes, preview.note.utf16.count <= 180 else { throw Issue.api("INVALID_DRAFT") }
+    return preview
   }
   static let guestPageSize = 24
   func search(_ term: String, after: String? = nil, token: String) async throws -> PetSearchPage {

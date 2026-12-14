@@ -4,6 +4,8 @@ import { mountMobile } from "./mobile";
 import {mountTrialMedia} from "./trial-media";
 import {trialDesk} from "./mobile-trial";
 import {powerAdmin} from "./unit-power";
+import {adminPlan} from "./keeper-plan";
+import {adminGrowth} from "./keeper-growth";
 import {unitKits} from "./unit-kits";
 import { equipment } from "./equipment";
 import { aquatic } from "./aquatic";
@@ -265,6 +267,8 @@ export async function server(
                 (await unitAdvice(op,c)) ??
                 (await trialDesk(op, c, mediaDir)) ??
                 (await powerAdmin(op, c)) ??
+                (await adminPlan(op, c)) ??
+                (await adminGrowth(op, c)) ??
                 (await unitKits(op, c)) ??
                 (await equipment(op, c)) ??
                 (await aquatic(op, c)) ??

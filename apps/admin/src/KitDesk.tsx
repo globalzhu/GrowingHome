@@ -1,4 +1,5 @@
 import { UnitAdvice } from "./UnitAdvice";
+import { KeeperPlan } from "./KeeperPlan";
 import { UnitPower } from "./UnitPower";
 import { UnitLive } from "./UnitLive";
 import React, { useState } from "react";
@@ -280,6 +281,7 @@ export function KitDesk({
               </button>
             ))}
           </div>
+          <KeeperPlan key={"keeper-" + k.id} desk={desk} unit={k.id} />
           <UnitAdvice key={"advice-"+k.id} desk={desk} unit={k.id} />
           <UnitPower key={"power-"+k.id} desk={desk} unit={k.id} />
           <UnitLive key={k.id} desk={desk} unit={k.id} />

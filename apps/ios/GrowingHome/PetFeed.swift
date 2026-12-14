@@ -389,7 +389,9 @@ struct PetFeed: View {
   private var petSheets: some View {
     feedScreen
       .sheet(item: $keeperPet) { c in
-        if let token { PetKeeper(pet: c.petId ?? c.id, token: token).tint(PetPalette.accent) }
+        if let token {
+          PetKeeper(channel: allCards.exactCard(c.petIdentity) ?? c, token: token).tint(PetPalette.accent)
+        }
       }
       .sheet(item: $peer, onDismiss: { Task { await load() } }) { person in
         if let token {

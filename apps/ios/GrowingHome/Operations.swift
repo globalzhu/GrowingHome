@@ -275,6 +275,10 @@ enum Operation {
     case unitPowerSet
     case unitPowerPair
     case unitPowerAdopt
+    case keeperPetGrowth
+    case keeperGrowth
+    case keeperPlanRead
+    case keeperPlanEdit
     case unitAdviceRead
     case unitAdviceModel
     case unitAdviceRun
@@ -667,6 +671,10 @@ enum Operation {
         case .unitPowerSet: return ("POST", "/admin/v1/unit-power/{id}/switch")
         case .unitPowerPair: return ("POST", "/admin/v1/unit-power/{id}/pair")
         case .unitPowerAdopt: return ("POST", "/admin/v1/unit-power/{id}/adopter")
+        case .keeperPetGrowth: return ("POST", "/admin/v1/mobile-trial/{id}/keeper-growth")
+        case .keeperGrowth: return ("POST", "/admin/v1/units/{id}/keeper-growth")
+        case .keeperPlanRead: return ("GET", "/admin/v1/units/{id}/keeper-plan")
+        case .keeperPlanEdit: return ("POST", "/admin/v1/units/{id}/keeper-plan")
         case .unitAdviceRead: return ("GET", "/admin/v1/unit-advice/{id}")
         case .unitAdviceModel: return ("POST", "/admin/v1/unit-advice/{id}/model")
         case .unitAdviceRun: return ("POST", "/admin/v1/unit-advice/{id}/run")

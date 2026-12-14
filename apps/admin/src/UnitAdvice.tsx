@@ -105,43 +105,57 @@ export function UnitAdvice({ desk, unit }: { desk: Desk; unit: string }) {
     }
   }
   return (
-    <details onToggle={(e) => show(e.currentTarget.open)}>
-      <summary>智能养殖</summary>
+    <details
+      className="kit-card keeper-model"
+      onToggle={(e) => show(e.currentTarget.open)}
+    >
+      <summary>
+        <span>智能养殖</span> · <span>小比兜模型设置</span>
+      </summary>
+      {notice && <p role="status">{notice}</p>}
+      {open && !data && !notice && <p role="status">正在读取模型配置…</p>}
       {open && data && (
         <div className="stack">
-          <p>
-            {data.provider === "bailian" ? "阿里云百炼" : data.provider} ·{" "}
-            {data.model} · {data.configured ? "已配置" : "待配置 API Key"}
-          </p>
-          {data.models.length > 0 && (
-            <div>
-              <label>
-                所有饲养单元的分析模型
-                <select
-                  value={candidate || data.model}
-                  disabled={busy}
-                  onChange={(e) => select(e.target.value)}
+          <div className="keeper-config">
+            <strong>小比兜共用模型</strong>
+            <p>
+              {data.provider === "bailian" ? "阿里云百炼" : data.provider} ·{" "}
+              {data.model} · {data.configured ? "已配置" : "待配置 API Key"}
+            </p>
+            <small>
+              验证通过后，所有饲养单元的小比兜问答、计划调整和智能养殖分析都会使用所选模型。
+            </small>
+            {data.models.length > 0 && (
+              <div className="inline-form">
+                <label>
+                  所有饲养单元的分析模型
+                  <select
+                    value={candidate || data.model}
+                    disabled={busy}
+                    onChange={(e) => select(e.target.value)}
+                  >
+                    {Array.from(new Set([data.model, ...data.models])).map(
+                      (m) => (
+                        <option key={m}>{m}</option>
+                      ),
+                    )}
+                  </select>
+                </label>
+                <button
+                  className="major"
+                  disabled={
+                    busy ||
+                    !data.configured ||
+                    !candidate ||
+                    candidate === data.model
+                  }
+                  onClick={saveModel}
                 >
-                  {Array.from(new Set([data.model, ...data.models])).map(
-                    (m) => (
-                      <option key={m}>{m}</option>
-                    ),
-                  )}
-                </select>
-              </label>
-              <button
-                disabled={
-                  busy ||
-                  !data.configured ||
-                  !candidate ||
-                  candidate === data.model
-                }
-                onClick={saveModel}
-              >
-                验证并使用
-              </button>
-            </div>
-          )}
+                  验证并使用
+                </button>
+              </div>
+            )}
+          </div>
           <label>
             当前饲养计划及最近一次投喂
             <textarea
@@ -223,7 +237,17 @@ export function UnitAdvice({ desk, unit }: { desk: Desk; unit: string }) {
           ))}
         </div>
       )}
-      {notice && <p role="status">{notice}</p>}
+      {open && !data && notice && (
+        <button
+          onClick={() =>
+            read()
+              .then(() => tell(""))
+              .catch(() => tell("读取失败，请重试。"))
+          }
+        >
+          重新读取
+        </button>
+      )}
     </details>
   );
 }

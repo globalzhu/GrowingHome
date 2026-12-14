@@ -7,6 +7,9 @@ import {
 } from "../../../packages/contracts/trial-sound";
 import { useRead, type Desk } from "./SupportCommon";
 import { CatalogPager, useCatalogPage } from "./CatalogPager";
+import { KeeperArchive } from "./KeeperArchive";
+import "./kits.css";
+import "./equipment.css";
 import type {
   TrialContent,
   TrialPet,
@@ -710,6 +713,28 @@ function PetVideos({
   );
 }
 
+function PetArchive({ pet, desk }: { pet: TrialPet; desk: Desk }) {
+  const [open, show] = useState(false);
+  return (
+    <div className="support equipment kit-desk">
+      <details
+        className="kit-card keeper-plan"
+        onToggle={(e) => show(e.currentTarget.open)}
+      >
+        <summary>
+          <span>成长档案与历史轨迹</span> · {pet.content.name}
+        </summary>
+        {open && (
+          <div className="stack tight">
+            <small>以下时间均为北京时间</small>
+            <KeeperArchive desk={desk} source="keeperPetGrowth" target={pet.id} />
+          </div>
+        )}
+      </details>
+    </div>
+  );
+}
+
 export function TrialDesk(desk: Desk) {
   const petPage = useCatalogPage(desk, "trialDesk", "pets"),
     invitePage = useCatalogPage(desk, "trialDesk", "invites"),
@@ -742,7 +767,10 @@ export function TrialDesk(desk: Desk) {
           ))}
         </aside>
         {pet && (
-          <Editor key={pet.id + ":" + pet.revision} pet={pet} desk={desk} />
+          <div className="trial-profile" key={pet.id + ":" + pet.revision}>
+            {desk.role === "admin" && <PetArchive pet={pet} desk={desk} />}
+            <Editor pet={pet} desk={desk} />
+          </div>
         )}
       </div>
       {pet && <PetVideos key={pet.id} pet={pet} pets={pets} desk={desk} />}

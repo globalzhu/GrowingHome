@@ -270,7 +270,7 @@ struct PetSocialPages: View {
     if inbox == "全部" && term.isEmpty {
       ForEach(library.owned) { pet in
         Button { keeper(pet) } label: {
-          row(symbol: "sun.max.fill", title: pet.displayName + "的小比兜", detail: "查看照看记录与对话")
+          row(symbol: "sun.max.fill", title: pet.displayName + "的小比兜", detail: "爱宠档案、饲养计划与对话")
         }.buttonStyle(.plain)
       }
     }
@@ -365,15 +365,19 @@ struct PetSocialPages: View {
     sections([("收藏", "收藏"), ("点赞", "喜欢"), ("认养", "认养")], selected: $filter)
     if filter == "认养" {
       ForEach(library.adopted) { pet in
-        HStack {
+        VStack(alignment: .leading, spacing: 10) {
           Button { adoption(pet) } label: {
             HStack { portrait(pet, size: 48); row(symbol: nil, title: pet.displayName, detail: pet.memberNames ?? "查看认养信息") }
           }.buttonStyle(.plain).accessibilityIdentifier("member.adopted." + pet.id)
-          if pet.owner?.id == timeline.me?.id {
-            Button("小比兜") { keeper(pet) }.buttonStyle(.bordered)
-          } else {
-            Button("看作品") { open(pet, timeline.groups.filter { $0.petIdentity == pet.id }) }.buttonStyle(.bordered)
-          }
+          HStack(spacing: 8) {
+            Button { keeper(pet) } label: {
+              Label("小比兜 · 爱宠档案", systemImage: "sun.max.fill")
+                .frame(maxWidth: .infinity, minHeight: 32)
+            }.accessibilityIdentifier("member.keeper." + pet.id)
+            Button { open(pet, timeline.groups.filter { $0.petIdentity == pet.id }) } label: {
+              Text("看作品").frame(minHeight: 32)
+            }
+          }.font(.subheadline.weight(.medium)).buttonStyle(.bordered)
         }
       }
       if library.adopted.isEmpty && timeline.nextCursor == nil { empty("还没有认养的爱宠", "pawprint") }

@@ -3,7 +3,8 @@
 <plist version="1.0"><dict>
   <key>CFBundleDisplayName</key><string>懒阳窝</string>
   <key>NSPhotoLibraryAddUsageDescription</key><string>Save the selected Sunloaf photo to your photo library.</string>
-  <key>NSMicrophoneUsageDescription</key><string>Record up to ten seconds for a moderated resident voice message.</string>
+  <key>NSMicrophoneUsageDescription</key><string>点按语音输入时，用麦克风将饲养计划的调整要求转成文字。发送语音留言时也需要麦克风。</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>用 Apple 语音识别将中文要求转成可编辑的文字。识别可能需要将音频发送给 Apple，懒阳窝仅在你点按生成草案后发送文字。</string>
   <key>GHAPIOrigin</key><string>$(GH_API_ORIGIN)</string>
   <key>GHShareOrigin</key><string>$(GH_SHARE_ORIGIN)</string>
 </dict></plist>
