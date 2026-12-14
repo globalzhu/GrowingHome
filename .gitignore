@@ -35,6 +35,9 @@ firmware/esp32-core/.pio/
 *.key
 *.p12
 *.mobileprovision
+*.ipa
+*.mobiledevicepairing
+*.pairing
 *.log
 outputs/
 *.tsbuildinfo

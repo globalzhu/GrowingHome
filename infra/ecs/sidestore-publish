@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# ECS only. Receive the IPA on stdin over SSH. Stdout is a private 24-hour URL.
+set -euo pipefail
+umask 077
+[[ $# == 2 ]] || exit 2
+name=$1
+digest=$2
+[[ "$name" =~ ^Sunloaf-[0-9]+(\.[0-9]+)*-[0-9]+-([0-9a-f]{16})\.ipa$ ]] || exit 2
+[[ "$digest" =~ ^[0-9a-f]{64}$ && "$name" == *-"${digest:0:16}".ipa ]] || exit 2
+dir=/opt/growinghome/sidestore/ios-builds
+read -r directive var key extra < /etc/nginx/gh-sidestore-key.conf
+[[ "$directive" == set && "$var" == '$gh_ipa_key' && -z "$extra" ]] || exit 2
+key=${key%;}
+[[ "$key" =~ ^[0-9a-f]{64}$ ]] || exit 2
+
+temp=$(mktemp "$dir/.incoming.XXXXXXXX")
+trap 'rm -f "$temp"' EXIT
+cat > "$temp"
+[[ -s "$temp" && $(sha256sum "$temp" | cut -d' ' -f1) == "$digest" ]] || exit 1
+chgrp nginx "$temp"
+chmod 0640 "$temp"
+mv -fT "$temp" "$dir/$name"
+
+expires=$(( $(date +%s) + 86400 ))
+uri="/ios-builds/$name"
+# Match ngx_http_secure_link_module. Never put the signing key in argv.
+sig=$(printf '%s:%s:%s' "$expires" "$uri" "$key" | openssl dgst -md5 -binary | \
+  openssl base64 -A | tr '+/' '-_' | tr -d '=')
+[[ ${#sig} == 22 ]]
+printf 'https://petgrowing.com%s?exp=%s&sig=%s\n' "$uri" "$expires" "$sig"

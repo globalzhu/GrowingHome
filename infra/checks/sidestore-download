@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Linux, non-root, Nginx with http_secure_link. No connection to the real site.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/.."
+[[ $EUID != 0 ]] || { echo 'Use an unprivileged test user' >&2; exit 2; }
+tmp=$(mktemp -d)
+cleanup() {
+  if [[ -n "${pid:-}" ]]; then
+    kill "$pid" 2>/dev/null || :
+    wait "$pid" || :
+  fi
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+mkdir "$tmp/ios-builds" "$tmp/logs"
+key=$(openssl rand -hex 32)
+printf 'set $gh_ipa_key %s;\n' "$key" > "$tmp/key.conf"
+for source in sidestore-publish sidestore.conf; do
+  sed -e "s|/opt/growinghome/sidestore|$tmp|g" \
+      -e "s|/etc/nginx/gh-sidestore-key.conf|$tmp/key.conf|g" \
+      -e "s/^chgrp nginx /chgrp $(id -gn) /" "ecs/$source" > "$tmp/$source"
+done
+cd "$tmp"
+port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+cat > nginx.conf <<EOF
+daemon off;
+pid $tmp/fixture.pid;
+error_log stderr;
+events {}
+http {
+  access_log off;
+  client_body_temp_path $tmp/body;
+  proxy_temp_path $tmp/proxy;
+  fastcgi_temp_path $tmp/fastcgi;
+  uwsgi_temp_path $tmp/uwsgi;
+  scgi_temp_path $tmp/scgi;
+  server {
+    listen 127.0.0.1:$port;
+    include $tmp/sidestore.conf;
+    location / { return 404; }
+  }
+}
+EOF
+nginx -e stderr -p "$tmp/" -c "$tmp/nginx.conf" &
+pid=$!
+printf 'isolated payload' > fixture
+digest=$(sha256sum fixture | cut -d' ' -f1)
+name=Sunloaf-0.1-27-${digest:0:16}.ipa
+private=$(bash sidestore-publish "$name" "$digest" < fixture)
+[[ "$private" == https://petgrowing.com/ios-builds/"$name"\?* ]]
+if bash sidestore-publish "$name" "$digest" <<< corrupt; then exit 1; fi
+if bash sidestore-publish "../$name" "$digest" < fixture; then exit 1; fi
+[[ -z $(find ios-builds -name '.incoming.*' -print -quit) ]]
+base=http://127.0.0.1:$port
+url="$base${private#https://petgrowing.com}"
+status() {
+  local expected=$1
+  shift
+  local code
+  code=$(curl --noproxy '*' --max-time 5 -sS -o body.out -D headers -w '%{http_code}' "$@")
+  [[ "$code" == "$expected" ]] || { echo "Expected $expected, got $code" >&2; exit 1; }
+}
+kill -0 "$pid"
+status 200 "$url"
+cmp fixture body.out
+grep -Fi "Content-Disposition: attachment; filename=\"$name\"" headers
+grep -Fi 'Cache-Control: private, no-store' headers
+status 200 -I "$url"
+status 206 -r 0-2 "$url"
+[[ $(cat body.out) == iso ]]
+status 403 -X POST "$url"
+status 404 "$base/ios-builds/$name"
+status 404 "${url%sig=*}sig=wrong"
+# Require a signature bound to this file, even if the other build exists.
+cp fixture "ios-builds/${name/27-/28-}"
+status 404 "${url/27-/28-}"
+status 404 "$base/ios-builds/"
+expired=$(printf '1:/ios-builds/%s:%s' "$name" "$key" | openssl dgst -md5 -binary | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+status 404 "$base/ios-builds/$name?exp=1&sig=$expired"
+echo 'Private IPA fixture passed'

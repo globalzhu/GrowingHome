@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Build the committed iPhone app for local re-signing in SideStore.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/.."
+if [[ -z "${DEVELOPER_DIR:-}" && -d /Applications/Xcode.app/Contents/Developer ]]; then
+  export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+fi
+rev=$(git rev-parse --verify HEAD)
+mkdir -p .tools outputs/sidestore
+work=$(mktemp -d "$PWD/.tools/sidestore.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+# The Xcode group follows the filesystem. Never copy untracked files into the build.
+git archive "$rev" apps/ios | tar -x -C "$work"
+project="$work/apps/ios"
+# SideStore may register the unlocalized name with Apple (error 3009).
+# Keep both localized SpringBoard labels intact.
+plutil -replace CFBundleDisplayName -string Sunloaf "$project/Config/Info.plist"
+xcodebuild -quiet -project "$project/GrowingHome.xcodeproj" -scheme GrowingHome \
+  -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+  -derivedDataPath "$work/build" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+  CODE_SIGN_ENTITLEMENTS= GCC_GENERATE_DEBUGGING_SYMBOLS=NO \
+  GH_API_ORIGIN=https://petgrowing.com build
+
+mkdir "$work/Payload"
+app="$work/Payload/GrowingHome.app"
+mv "$work/build/Build/Products/Release-iphoneos/GrowingHome.app" "$app"
+info() { plutil -extract "$1" raw "$app/Info.plist"; }
+version=$(info CFBundleShortVersionString)
+build=$(info CFBundleVersion)
+[[ "$version" =~ ^[0-9]+(\.[0-9]+)*$ && "$build" =~ ^[0-9]+$ ]]
+[[ $(info CFBundleIdentifier) == org.growinghome.ios && $(info CFBundleDisplayName) == Sunloaf ]]
+[[ $(info GHAPIOrigin) == https://petgrowing.com && $(info DTPlatformName) == iphoneos ]]
+[[ $(info CFBundleExecutable) == GrowingHome && -x "$app/GrowingHome" && -s "$app/Assets.car" ]]
+[[ $(plutil -extract CFBundleDisplayName raw "$app/zh-Hans.lproj/InfoPlist.strings") == 懒阳窝 ]]
+[[ $(xcrun lipo -archs "$app/GrowingHome") == arm64 ]]
+xcrun vtool -show-build "$app/GrowingHome" | grep -Eq 'platform +IOS$'
+if find "$app" \( -type l -o -name '*.mobileprovision' -o -name '_CodeSignature' -o -name '*.pem' -o -name '*.key' -o -name '*.p12' -o -name '*.db' -o -name '*.sqlite*' -o -name '*.log' -o -name '.*' \) -print | grep .; then
+  echo 'Unexpected private files or symlinks in Payload' >&2
+  exit 1
+fi
+(cd "$work" && COPYFILE_DISABLE=1 /usr/bin/zip -qrX package.ipa Payload)
+unzip -tq "$work/package.ipa"
+digest=$(shasum -a 256 "$work/package.ipa" | cut -d' ' -f1)
+out="outputs/sidestore/Sunloaf-$version-$build-${digest:0:16}.ipa"
+mv "$work/package.ipa" "$out"
+printf 'source %s | iOS %s+ | arm64 | unsigned\n%s  %s\n' "$rev" "$(info MinimumOSVersion)" "$digest" "$out"
