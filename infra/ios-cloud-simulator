@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""Keep one explicitly selected, signed-in iOS simulator on the committed app."""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import plistlib
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+from uuid import UUID
+
+ROOT = Path(__file__).resolve().parents[1]
+CONFIG = ROOT / ".local/ios-cloud-simulator.json"
+WORK = ROOT / ".tools/ios-cloud-simulator"
+BUNDLE = "org.growinghome.ios.cloud"
+LABEL = "懒阳窝·云端"
+ORIGIN = "https://petgrowing.com"
+GROUP = "SIMULATOR0." + BUNDLE
+HOOKS = ("post-commit", "post-merge", "post-rewrite", "post-checkout")
+HOOK = """#!/bin/sh
+# GrowingHome cloud simulator, enabled only for this checkout.
+[ -f .local/ios-cloud-simulator.json ] || exit 0
+[ "$(git symbolic-ref -q --short HEAD)" = @BRANCH@ ] || exit 0
+[ -x ./infra/ios-cloud-simulator ] || exit 0
+[ "${0##*/}" != post-rewrite ] || cat >/dev/null
+exec ./infra/ios-cloud-simulator hook
+"""
+
+
+def run(*args):
+    return subprocess.check_output(args, text=True, stdin=subprocess.DEVNULL).strip()
+
+
+def branch():
+    return run("git", "branch", "--show-current")
+
+
+def current_tree():
+    return run("git", "rev-parse", "--verify", "HEAD:apps/ios")
+
+
+def simctl(*args):
+    return run("xcrun", "simctl", *args)
+
+
+def boot(udid):
+    devices = json.loads(simctl("list", "devices", "available", "-j"))["devices"]
+    if not any(d["udid"] == udid and ".iPhone-" in d.get("deviceTypeIdentifier", "")
+               for runtime, group in devices.items() if ".iOS-" in runtime for d in group):
+        raise RuntimeError("绑定的 iPhone 模拟器不可用，不会改用其他设备")
+    simctl("bootstatus", udid, "-b")
+
+
+def container(udid, kind):
+    path = Path(simctl("get_app_container", udid, BUNDLE, kind))
+    if kind == "app":
+        return path
+    # CoreSimulator renames the data directory on an update. Its file ID survives.
+    entry = path.stat()
+    return entry.st_dev, entry.st_ino
+
+
+def identity(app):
+    # The simulator reads the executable's embedded entitlements, not the Mac host signature.
+    run("codesign", "--verify", "--strict", app)
+    info = plistlib.loads((app / "Info.plist").read_bytes())
+    expected = dict(CFBundleIdentifier=BUNDLE, DTPlatformName="iphonesimulator",
+                    GHAPIOrigin=ORIGIN, CFBundleDisplayName=LABEL, CFBundleExecutable="GrowingHome")
+    if any(info.get(k) != value for k, value in expected.items()):
+        raise RuntimeError("云端 App 标识、服务地址或平台不符")
+    binary = (app / "GrowingHome").read_bytes()
+    profiles = [plistlib.loads(xml) for xml in re.findall(br'<\?xml[^\x00]*?</plist>', binary)
+                if b"keychain-access-groups" in xml]
+    if not profiles or any(p.get("application-identifier") != GROUP or
+                           p.get("keychain-access-groups") != [GROUP] for p in profiles):
+        raise RuntimeError("云端 App 的钥匙串访问组不符")
+    if b"GH_TRIAL_FIXTURE" in binary or b"GH_TRIAL_LOCAL_PORT" in binary:
+        raise RuntimeError("拒绝安装带夹具开关的构建")
+    # Mach-O contains the signed resource manifest and Info.plist hashes.
+    return hashlib.sha256(binary).hexdigest()
+
+
+def build(tree):
+    derived = WORK / "derived"
+    with tempfile.TemporaryDirectory(dir=WORK) as tmp:
+        source = Path(tmp)
+        snapshot = subprocess.check_output(["git", "archive", "--format=tar", tree])
+        subprocess.run(["tar", "-xf", "-", "-C", source], input=snapshot, check=True)
+        info = source / "Config/Info.plist"
+        data = plistlib.loads(info.read_bytes())
+        data["CFBundleDisplayName"] = LABEL
+        data["GHCloudSourceTree"] = tree
+        info.write_bytes(plistlib.dumps(data))
+        for strings in (source / "GrowingHome").glob("*.lproj/InfoPlist.strings"):
+            run("plutil", "-convert", "xml1", strings)
+            run("plutil", "-replace", "CFBundleDisplayName", "-string", LABEL, strings)
+        permissions = source / "cloud.entitlements"
+        permissions.write_bytes(plistlib.dumps({
+            "application-identifier": GROUP, "keychain-access-groups": [GROUP],
+        }))
+        print("正在构建懒阳窝·云端", tree[:12], flush=True)
+        subprocess.run([
+            "xcodebuild", "-quiet", "-jobs", "4", "-project", source / "GrowingHome.xcodeproj",
+            "-scheme", "GrowingHome", "-sdk", "iphonesimulator", "-configuration", "Release",
+            "-destination", "generic/platform=iOS Simulator", "-derivedDataPath", derived,
+            "ARCHS=" + platform.machine(), "CODE_SIGN_IDENTITY=-",
+            "PRODUCT_BUNDLE_IDENTIFIER=" + BUNDLE, "GH_API_ORIGIN=" + ORIGIN,
+            "GH_ENTITLEMENTS_FILE=" + str(permissions), "build",
+        ], check=True, stdin=subprocess.DEVNULL)
+    app = derived / "Build/Products/Release-iphonesimulator/GrowingHome.app"
+    if plistlib.loads((app / "Info.plist").read_bytes()).get("GHCloudSourceTree") != tree:
+        raise RuntimeError("产物与本次源码不符")
+    return app
+
+
+def save(state):
+    pending = CONFIG.with_suffix(".tmp")
+    pending.write_text(json.dumps(state) + "\n")
+    pending.replace(CONFIG)
+
+
+def sync(state, *, hook=False):
+    if branch() != state["branch"]:
+        if hook:
+            return
+        raise RuntimeError("请在已绑定的交付分支运行")
+    tree = current_tree()
+    if hook and tree == state["tree"]:
+        return
+    udid = state["udid"]
+    boot(udid)
+    installed = container(udid, "app")
+    previous = identity(installed)
+    if tree == state["tree"] and previous == state["fingerprint"]:
+        print("懒阳窝·云端已是最新版本", tree[:12])
+        return
+    app = build(tree)
+    digest = identity(app)
+    data = container(udid, "data")
+    if branch() != state["branch"] or current_tree() != tree:
+        raise RuntimeError("构建期间源码发生变化，请重新同步")
+    if identity(container(udid, "app")) != previous:
+        raise RuntimeError("构建期间已安装的应用发生变化，请重新同步")
+    simctl("install", udid, str(app))
+    if container(udid, "data") != data or identity(container(udid, "app")) != digest:
+        raise RuntimeError("安装后的数据容器或应用校验失败")
+    save(dict(state, tree=tree, fingerprint=digest))
+    print("懒阳窝·云端已覆盖安装，原数据容器未变", tree[:12])
+
+
+def enable(device, adopt):
+    if CONFIG.exists():
+        raise RuntimeError("本机已有绑定，未更改目标")
+    udid = str(UUID(device)).upper()
+    target = branch()
+    if not target:
+        raise RuntimeError("请在交付分支绑定")
+    if subprocess.run(["git", "config", "--get", "core.hooksPath"],
+                      stdout=subprocess.DEVNULL).returncode == 0:
+        raise RuntimeError("已有自定义 hooksPath，请先合并钩子")
+    hooks = Path(run("git", "rev-parse", "--git-path", "hooks"))
+    hooks.mkdir(exist_ok=True)
+    script = HOOK.replace("@BRANCH@", shlex.quote(target))
+    for path in (hooks / name for name in HOOKS):
+        if path.is_symlink() or (path.exists() and path.read_text() != script):
+            raise RuntimeError("保留已有 Git 钩子 " + path.name)
+    boot(udid)
+    digest = identity(container(udid, "app"))
+    if adopt and identity(adopt) != digest:
+        raise RuntimeError("现有安装与指定的当前构建不一致")
+    for path in (hooks / name for name in HOOKS):
+        path.write_text(script)
+        path.chmod(0o700)
+    CONFIG.parent.mkdir(exist_ok=True)
+    state = dict(udid=udid, branch=target, tree=current_tree() if adopt else "", fingerprint=digest)
+    save(state)
+    print("已绑定本机云端模拟器和分支", target)
+    sync(state)
+
+
+def main():
+    os.chdir(ROOT)
+    os.umask(0o077)
+    os.environ.setdefault("DEVELOPER_DIR", "/Applications/Xcode.app/Contents/Developer")
+    parser = argparse.ArgumentParser(description=__doc__)
+    actions = parser.add_subparsers(dest="action", required=True)
+    setup = actions.add_parser("enable")
+    setup.add_argument("udid")
+    setup.add_argument("--adopt", type=Path, help="已核对为当前源码的本机 .app")
+    for cmd in ("sync", "hook", "open"):
+        actions.add_parser(cmd)
+    args = parser.parse_args()
+    WORK.mkdir(parents=True, exist_ok=True)
+    with (WORK / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if args.action == "enable":
+            return enable(args.udid, args.adopt)
+        state = json.loads(CONFIG.read_text())
+        sync(state, hook=args.action == "hook")
+        if args.action == "open":
+            run("open", "-a", "Simulator", "--args", "-CurrentDeviceUDID", state["udid"])
+            print(simctl("launch", state["udid"], BUNDLE, "-AppleLanguages", "(zh-Hans)",
+                         "-AppleLocale", "zh_CN"))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
+        print("云端模拟器未完成同步，请检查后运行 infra/ios-cloud-simulator sync：", exc, file=sys.stderr)
+        sys.exit(1)

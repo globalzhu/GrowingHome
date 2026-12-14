@@ -15,6 +15,7 @@ node_modules/.bin/tsx --test --test-concurrency="${GH_TEST_CONCURRENCY:-5}" test
 .tools/py312/bin/python infra/checks/transcription.py
 .tools/py312/bin/python infra/checks/highlight-media.py
 .tools/py312/bin/python -B infra/checks/field-video.py
+.tools/py312/bin/python -B infra/checks/ios-cloud-simulator.py
 .tools/py312/bin/pytest -q GrowingHome-ECS/hub/tests edge/gateway
 node_modules/.bin/tsx infra/checks/fleet-broker.ts
 node_modules/.bin/tsx infra/checks/fleet-mqtt.ts
