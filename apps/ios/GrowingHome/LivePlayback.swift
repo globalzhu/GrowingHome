@@ -38,7 +38,8 @@ final class LivePlayback: ObservableObject {
   @Published private(set) var qualityNotice: String?
   private var preferred = LiveQuality(rawValue: UserDefaults.standard.string(forKey: "live.quality") ?? "") ?? .auto
   private var currentDirectory: URL?
-  private var warmup: Task<Void, Never>?
+  private var warmup: (player: AVPlayer, observation: AnyCancellable)?
+  private var nextPoll: ContinuousClock.Instant?
   private var retryAfter = Date.distantPast
   private(set) var channel: String?
   private var pet: String?
@@ -66,25 +67,28 @@ final class LivePlayback: ObservableObject {
     release?.cancel()
     pet = nil
     token = nil
-    water = nil
+    if water != nil { water = nil }
     clear("正在连接直播间…")
   }
 
   private func clear(_ reason: String) {
     expiry?.cancel()
     cancelSwitch()
+    nextPoll = nil
     currentDirectory = nil
-    qualityNotice = nil
-    hasChoices = false
+    if qualityNotice != nil { qualityNotice = nil }
+    if hasChoices { hasChoices = false }
     retryAfter = .distantPast
-    player?.pause()
-    player?.replaceCurrentItem(with: nil)
-    player = nil
+    if let player {
+      player.pause()
+      player.replaceCurrentItem(with: nil)
+      self.player = nil
+    }
     channel = nil
     stalledSince = nil
     lastTime = nil
     deadline = .distantPast
-    message = reason
+    if message != reason { message = reason }
   }
 
   func watch(pet: String, token: String, muted: Bool) async {
@@ -96,7 +100,7 @@ final class LivePlayback: ObservableObject {
     self.token = token
     release?.cancel()
     setMuted(muted)
-    if deadline > Date() { player?.play() }
+    if deadline > Date(), player?.timeControlStatus == .paused { player?.play() }
     defer {
       if owner == id {
         cancelSwitch()
@@ -108,11 +112,18 @@ final class LivePlayback: ObservableObject {
         }
       }
     }
+    // The preview and its room share one polling cadence. Reattaching a
+    // healthy player doesn't need another authorization request immediately.
+    if let nextPoll, deadline.timeIntervalSinceNow > 20,
+       let item = player?.currentItem, item.status != .failed {
+      try? await Task.sleep(until: nextPoll, clock: .continuous)
+    }
     while !Task.isCancelled && owner == id {
       do {
         let room = try await PetService.shared.liveRoom(pet: pet, token: token)
         guard !Task.isCancelled, owner == id else { break }
-        water = room.water?.first
+        let reading = room.water?.first
+        if water?.at != reading?.at || water?.celsius != reading?.celsius { water = reading }
         guard room.state == "live", let path = room.path, path.hasPrefix("live-stream/"), path.hasSuffix("/index.m3u8"),
               let url = URL(string: PetService.apiBase + "/app/v1/" + path),
               let target = room.channel, let expires = room.expires,
@@ -163,11 +174,13 @@ final class LivePlayback: ObservableObject {
            let item = player?.currentItem, item.status != .failed {
           // The HLS stream can still be healthy while the separate room poll times out.
         } else {
-          water = nil
+          if water != nil { water = nil }
           clear("连接中断，正在重试…")
         }
       }
-      try? await Task.sleep(for: .seconds(3))
+      let due = ContinuousClock.now.advanced(by: .seconds(3))
+      nextPoll = due
+      try? await Task.sleep(until: due, clock: .continuous)
     }
   }
 
@@ -177,17 +190,20 @@ final class LivePlayback: ObservableObject {
     preferred = requested
     UserDefaults.standard.set(requested.rawValue, forKey: "live.quality")
     retryAfter = .distantPast
-    qualityNotice = nil
-    cancelSwitch()
-    if requested != quality {
+    if qualityNotice != nil { qualityNotice = nil }
+    if requested == quality { cancelSwitch() }
+    else if requested != switching {
       prepare(requested, directory: currentDirectory, channel: channel, end: deadline)
     }
   }
 
   private func cancelSwitch() {
-    warmup?.cancel()
+    guard let pending = warmup else { return }
     warmup = nil
-    switching = nil
+    pending.observation.cancel()
+    pending.player.pause()
+    pending.player.replaceCurrentItem(with: nil)
+    if switching != nil { switching = nil }
   }
 
   private func prepare(_ mode: LiveQuality, directory: URL, channel: String, end: Date,
@@ -206,23 +222,38 @@ final class LivePlayback: ObservableObject {
     if mode != quality { switching = mode }
     // Keep the current picture and sound during a switch. Polls still run,
     // so background, expiry, revocation and another selection can cancel it.
+    // A video-only HLS item can wait indefinitely without a video sink.
+    // Prepare its first frame offscreen and switch on the readiness events.
+    let standby = AVPlayerLayer(player: next)
+    let observation = Publishers.CombineLatest3(
+      item.publisher(for: \.status), standby.publisher(for: \.isReadyForDisplay),
+      next.publisher(for: \.timeControlStatus)
+    )
+      .compactMap { status, displayed, playback -> Bool? in
+        if status == .failed { return false }
+        return playback == .playing && displayed ? true : nil
+      }
+      .first()
+      .timeout(.seconds(8), scheduler: DispatchQueue.main)
+      .replaceEmpty(with: false)
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self, weak next] ready in
+        guard let self, let next, self.warmup?.player === next, self.channel == channel else { return }
+        defer { standby.player = nil }
+        self.warmup = nil
+        if self.switching != nil { self.switching = nil }
+        if ready, next.timeControlStatus == .playing, item.status != .failed {
+          self.install(next, mode: mode, directory: directory, channel: channel, end: end)
+        } else {
+          next.pause()
+          if mode != self.quality {
+            self.retryAfter = Date().addingTimeInterval(30)
+            self.qualityNotice = "暂时无法切换，已保留当前画质"
+          }
+        }
+      }
+    warmup = (next, observation)
     next.play()
-    warmup = Task { [weak self] in
-      defer { if self?.player !== next { next.pause() } }
-      for _ in 0..<80 {
-        if item.status == .failed || (next.timeControlStatus == .playing && item.presentationSize.width > 0) { break }
-        do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
-      }
-      guard !Task.isCancelled, let self, self.channel == channel else { return }
-      self.warmup = nil
-      self.switching = nil
-      if next.timeControlStatus == .playing, item.presentationSize.width > 0 {
-        self.install(next, mode: mode, directory: directory, channel: channel, end: end)
-      } else if mode != self.quality {
-        self.retryAfter = Date().addingTimeInterval(30)
-        self.qualityNotice = "暂时无法切换，已保留当前画质"
-      }
-    }
   }
 
   private func needsRecovery() -> Bool {
@@ -243,8 +274,8 @@ final class LivePlayback: ObservableObject {
     player?.pause()
     self.channel = channel
     currentDirectory = directory
-    quality = mode
-    if mode == preferred { qualityNotice = nil }
+    if mode != quality { quality = mode }
+    if mode == preferred, qualityNotice != nil { qualityNotice = nil }
     deadline = end
     lastTime = nil
     stalledSince = nil

@@ -140,23 +140,32 @@ struct PetFeed: View {
     }
   }
 
-  private func rebuildLiveCards(rerank: Bool = false) {
-    let live = rooms.compactMap { room in room.pets.first.map { room.card(for: $0) } }
-    liveCards = PetFeedCards(live)
-    let order = rerank ? [] : discoverCards.ids
-    var mixed = recommendations.ordered(allCards.channels, member: timeline?.me, keeping: order)
+  private func install(_ snapshot: FeedCatalogue) {
+    allCards = snapshot.all
+    memberPets = snapshot.members
+    discoverCards = snapshot.discover
     if let origin = workOrigin {
-      if let anchor = allCards.exactCard(origin.id) {
-        relatedCards = FeedRecommendations.related(to: anchor, in: mixed, keeping: relatedCards.ids)
+      if let related = snapshot.related, related.ids.first == origin.id {
+        relatedCards = related
+      } else if let anchor = allCards.exactCard(origin.id) {
+        relatedCards = FeedRecommendations.related(to: anchor, in: discoverCards, keeping: relatedCards.ids)
       } else {
         workOrigin = nil
         relatedCards = PetFeedCards()
       }
     }
-    for (index, card) in live.enumerated() {
-      mixed.insert(card, at: min(1 + index * 5, mixed.count))
+    rebuildLiveCards(remix: snapshot.rooms != rooms)
+    catalogueRevision += 1
+  }
+
+  private func rebuildLiveCards(remix: Bool = true) {
+    let live = rooms.compactMap { room in room.pets.first.map { room.card(for: $0) } }
+    liveCards = PetFeedCards(live)
+    if remix {
+      // Directory changes only insert/remove live slots. Keep the ranked works as-is.
+      let works = discoverCards.channels.filter { !$0.id.hasPrefix("unit-live:") }
+      discoverCards = FeedCatalogue.mixed(works, rooms: rooms)
     }
-    discoverCards = PetFeedCards(mixed)
     var member: [String: PetFeedCards] = [:]
     for room in rooms {
       for pet in room.pets {
@@ -172,7 +181,8 @@ struct PetFeed: View {
   private var current: PetChannel? { cardList.card(selected) }
   @AppStorage("trial.video.quality") private var quality = "auto"
   private func movie(for card: PetChannel) -> URL? {
-    guard let master = card.movie, let compact = card.compactMovie else { return card.movie }
+    guard let master = card.movie else { return nil }
+    guard let compact = card.compactMovie else { return master }
     if !online {
       if playback.source == master || playback.hasCompleteClip(master) { return master }
       if playback.source == compact || playback.hasCompleteClip(compact) { return compact }
@@ -460,11 +470,20 @@ struct PetFeed: View {
       }
   }
 
-  private func handleConnectivity() {
-    updatePlayback()
-    guard scene == .active, online, let url = video else { return }
-    let shouldPlay = canPlay
-    playback.retry(url, play: shouldPlay)
+  // One swipe can change the card, URL, soundtrack and play state together.
+  // Observe a single intent so it only reconciles the players once per transaction.
+  private struct PlaybackIntent: Equatable {
+    let id: String?
+    let movie, audio: URL?
+    let canPlay, muted, limited, online, foregroundHome, keepRecent, preload, lowPower: Bool
+    let revision, position: Int
+  }
+
+  private var playbackIntent: PlaybackIntent {
+    PlaybackIntent(id: current?.id, movie: video, audio: activeAlbum, canPlay: canPlay, muted: muted,
+                   limited: limited, online: online, foregroundHome: scene == .active && tab == .home,
+                   keepRecent: canRetain, preload: canPreload, lowPower: lowPower,
+                   revision: catalogueRevision, position: restoreScroll)
   }
 
   private var playbackChanges: some View {
@@ -477,25 +496,22 @@ struct PetFeed: View {
         playback.release()
         playback.clearPreload(keepCompleted: !pressured && !lowPower, keepRecent: false)
       }
-      .onChange(of: muted) { updatePlayback() }
-      .onChange(of: activeAlbum) { updatePlayback() }
-      .onChange(of: limited) { updatePlayback() }
-      .onChange(of: online) { handleConnectivity() }
-      .onChange(of: video) { updatePlayback() }
+      .onChange(of: playbackIntent) { old, next in
+        if old.id != next.id || old.canPlay != next.canPlay {
+          visibleSince = ProcessInfo.processInfo.systemUptime
+        }
+        if old.id != next.id {
+          paused = false
+          clean = false
+          resetBoost()
+          loadNextPageIfNeeded()
+        }
+        updatePlayback()
+        if !old.online, next.online, let url = next.movie { playback.retry(url, play: canPlay) }
+      }
       .onReceive(playback.$ready.removeDuplicates().filter { $0 }.receive(on: RunLoop.main)) { _ in
-        updatePlayback()
-      }
-      .onChange(of: current?.id) {
-        visibleSince = ProcessInfo.processInfo.systemUptime
-        paused = false
-        clean = false
-        resetBoost()
-        updatePlayback()
-        loadNextPageIfNeeded()
-      }
-      .onChange(of: canPlay) {
-        visibleSince = ProcessInfo.processInfo.systemUptime
-        updatePlayback()
+        // Layer readiness only unlocks the next preload. Do not reconfigure active audio/video.
+        if playback.ready, canPreload { warmNextMovie() }
       }
       .onChange(of: scene) { if scene != .active { resetBoost(); session.live.stop() } }
   }
@@ -516,13 +532,13 @@ struct PetFeed: View {
       }
       .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
         lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
-        updatePlayback()
       }
       .onReceive(
         NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)
       ) { _ in
         pressured = true
         posters.trim(keeping: coverPages.first?.url)
+        TrialPoster.trim()
         playback.clearPreload()
       }
       .onDisappear(perform: releaseFeed)
@@ -537,8 +553,9 @@ struct PetFeed: View {
   private var coverPages: [TrialPage] {
     guard tab == .home, scene == .active, online, !sheet, panel == nil, live == nil, keeperPet == nil, peer == nil, adoptionPet == nil,
       let i = cardList.index(of: current?.id) else { return [] }
-    let prefetch = !limited && !pressured && !lowPower
     let card = channels[i]
+    guard card.format != "live" else { return [] }
+    let prefetch = !limited && !pressured && !lowPower && !authorOpen && commentWork == nil
     let pages = card.pages ?? []
     let index = albumPosition.flatMap { $0.card == card.id ? $0.page : nil } ?? 0
     let visible = pages.indices.contains(index) ? index : 0
@@ -556,19 +573,21 @@ struct PetFeed: View {
   private func updateCovers() {
     let requests: [TrialPosterShelf<UIImage>.Request] = coverPages.compactMap { page in
       guard let url = page.url else { return nil }
-      return .init(url: url) { [api] in
-        guard let data = try? await api.poster(page), !Task.isCancelled else { return nil }
-        let decode = Task.detached(priority: .utility) { Task.isCancelled ? nil : TrialPoster.decode(data) }
-        let image = await withTaskCancellationHandler { await decode.value } onCancel: { decode.cancel() }
-        guard let image, let cg = image.cgImage else { return nil }
-        return (image, cg.bytesPerRow * cg.height)
-      }
+      return .init(url: url) { await TrialPoster.image(page, url: url) }
     }
     posters.update(requests, afterVisible: requests.dropFirst(2).first)
   }
   private var activeAlbum: URL? {
     guard canPlay, !muted, tab == .home, live == nil, keeperPet == nil, adoptionPet == nil, peer == nil else { return nil }
     return current?.albumTrack
+  }
+  private var canRetain: Bool {
+    !pressured && !lowPower && tab == .home && !sheet && panel == nil
+      && live == nil && keeperPet == nil && adoptionPet == nil && peer == nil
+  }
+  private var canPreload: Bool {
+    canRetain && scene == .active && !limited && online && current?.format != "live"
+      && !authorOpen && commentWork == nil
   }
   private func updatePlayback() {
     let track = tab == .home && scene == .active ? current?.albumTrack : nil
@@ -584,20 +603,21 @@ struct PetFeed: View {
     }
     if tab != .home {
       playback.suspend()
+      if pressured || lowPower { playback.clearPreload() }
       return
     }
     let keepBytes = !pressured && !lowPower
-    let canRetain = keepBytes && tab == .home && !sheet && panel == nil
-      && live == nil && keeperPet == nil && adoptionPet == nil && peer == nil
-    let allowPreload = canRetain && !limited && online
+    let url = video
     playback.setMuted(muted)
-    playback.display(video, play: canPlay, retainRecent: canRetain, card: current?.id)
+    playback.display(url, play: canPlay, retainRecent: canRetain, card: current?.id)
     if let track {
       session.album.select(track, work: current?.id, play: activeAlbum != nil)
     }
-    guard allowPreload else { playback.clearPreload(keepCompleted: keepBytes, keepRecent: canRetain); return }
-    guard video == nil || playback.ready,
-      let i = cardList.index(of: current?.id) else { return }
+    guard canPreload else { playback.clearPreload(keepCompleted: keepBytes, keepRecent: canRetain); return }
+    if url == nil || playback.ready { warmNextMovie() }
+  }
+  private func warmNextMovie() {
+    guard let i = cardList.index(of: current?.id) else { return }
     let upcoming = channels.dropFirst(i + 1).first { ($0.format ?? "video") == "video" }
     playback.warm(upcoming.map { movie(for: $0) ?? TrialPlayback.bloom }, card: upcoming?.id)
   }
@@ -680,9 +700,11 @@ struct PetFeed: View {
         .padding(.bottom, quiet ? 0 : footerHeight)
         .background(PetPalette.mediaBackdrop)
       } else {
-        if c.pages?.first?.url != nil {
-          TrialPosterPhoto(shelf: posters, url: c.pages?.first?.url, mode: c.format == "video" ? .fit : .fill) {
-            PetPalette.mediaBackdrop
+        if let url = c.pages?.first?.url {
+          TrialPosterPhoto(shelf: posters, url: url) { image in
+            if let image {
+              Image(uiImage: image).resizable().aspectRatio(contentMode: c.format == "video" ? .fit : .fill)
+            } else { PetPalette.mediaBackdrop }
           }.frame(width: size.width, height: size.height).background(c.format == "video" ? Color.black : PetPalette.mediaBackdrop).clipped()
         } else {
           art("dawn", size)
@@ -767,7 +789,7 @@ struct PetFeed: View {
   private func enterWork(_ card: PetChannel) {
     guard canEnterWork, current?.id == card.id else { return }
     recommendations.visit(card, seconds: 0, opened: true)
-    relatedCards = FeedRecommendations.related(to: card, in: discoverCards.channels)
+    relatedCards = FeedRecommendations.related(to: card, in: discoverCards)
     workOrigin = WorkOrigin(id: card.id, album: albumPosition, expanded: expandedID)
     selected = card.id
     expandedID = card.id
@@ -955,9 +977,9 @@ struct PetFeed: View {
     }.buttonStyle(.plain)
   }
   private func tabButton(_ item: Tab) -> some View {
-    let unread =
-      (timeline?.messages?.filter { !$0.seen }.count ?? 0)
-      + (timeline?.threads?.filter { !$0.seen }.count ?? 0)
+    let unread = item == .messages
+      ? (timeline?.messages?.lazy.filter { !$0.seen }.count ?? 0)
+        + (timeline?.threads?.lazy.filter { !$0.seen }.count ?? 0) : 0
     let color = overMedia
       ? (item == tab ? PetPalette.feedSelection : Color.white.opacity(0.83))
       : (item == tab ? PetPalette.accent : PetPalette.secondary)
@@ -1239,16 +1261,40 @@ struct PetFeed: View {
     guard self.token == token else { throw PetService.Issue.api("SIGN_IN") }
     guard let updated = patch.groups.first(where: { $0.id == pet }),
           (updated.adoptedAt != nil) == adopt else { throw PetService.Issue.api("GROUP_CLOSED") }
-    apply(patch)
+    guard await applyCatalogue(patch) else { throw CancellationError() }
     return updated
   }
   @ViewBuilder private var catalogueStatus: some View {
     if errorText != nil { Button("重试加载目录") { Task { await load() } } }
     else { ProgressView("正在加载完整目录") }
   }
-  private func apply(_ response: PetTimeline, metadataOnly: Bool = false, rerank: Bool = false) {
+  private func applyCatalogue(_ response: PetTimeline, metadataOnly: Bool = false, rerank: Bool = false) async -> Bool {
+    let patch = response.catalogMode == "patch"
+    if metadataOnly || (patch && response.groups.isEmpty) {
+      apply(response, metadataOnly: metadataOnly)
+      return true
+    }
+    let requestedToken = token
+    while true {
+      let revision = catalogueRevision
+      let snapshot = await FeedCatalogue.prepare(response, merging: timeline, recommendations: recommendations,
+        keeping: rerank || cardList.ids.isEmpty ? [] : discoverCards.ids, rooms: rooms,
+        relatedTo: workOrigin?.id, relatedOrder: relatedCards.ids)
+      guard token == requestedToken, !Task.isCancelled else { return false }
+      if revision == catalogueRevision {
+        apply(response, rerank: rerank, prepared: snapshot)
+        return true
+      }
+      // A page may have landed while a write receipt was being merged.
+      // Rebase a patch on the new data. A stale full response needs a fresh read.
+      if !patch { catalogueRefresh.request(); return false }
+    }
+  }
+
+  private func apply(_ response: PetTimeline, metadataOnly: Bool = false, rerank: Bool = false,
+                     prepared: FeedCatalogue? = nil) {
     let previous = cardList
-    let data = timeline?.applying(response, metadataOnly: metadataOnly) ?? response
+    let data = prepared?.data ?? timeline?.applying(response, metadataOnly: metadataOnly) ?? response
     if metadataOnly || (response.catalogMode == "patch" && response.groups.isEmpty) {
       timeline = data
       return
@@ -1257,9 +1303,8 @@ struct PetFeed: View {
     if !commentCounts.isEmpty {
       for work in response.groups where work.comments != nil { commentCounts.removeValue(forKey: work.id) }
     }
-    allCards = PetFeedCards(data.groups)
-    memberPets = MemberPetFeeds(data)
-    rebuildLiveCards(rerank: rerank || previous.ids.isEmpty)
+    install(prepared ?? FeedCatalogue(data, recommendations: recommendations,
+      keeping: rerank || previous.ids.isEmpty ? [] : discoverCards.ids, rooms: rooms))
     OpeningClips.select(discoverCards.channels.first?.movie)
     if mine { selectedPetID = memberPets.cards(for: selectedPetID).channels.first?.petIdentity }
     if let preview = searchPreview {
@@ -1270,10 +1315,8 @@ struct PetFeed: View {
         searchPreview = visible.isEmpty ? nil : PetFeedCards(visible)
       }
     }
-    catalogueRevision += 1
     if !data.signedIn { feedMode = .discover }
     selected = rerank && canEnterWork ? cardList.ids.first : cardList.retainedSelection(selected, from: previous)
-    updatePlayback()
   }
   private func refreshCatalogueWhenReady() {
     guard catalogueRefresh.pending, restored, scene == .active, online, !busy else { return }
@@ -1293,15 +1336,27 @@ struct PetFeed: View {
     pageTask = Task {
       defer { if !Task.isCancelled { pageTask = nil } }
       do {
-        let page = try await api.cataloguePage(token: requestedToken, after: cursor)
-        guard !Task.isCancelled, token == requestedToken, timeline?.nextCursor == cursor else { return }
-        timeline?.appendPage(page, after: cursor)
-        allCards = PetFeedCards(timeline?.groups ?? [])
-        memberPets = MemberPetFeeds(timeline)
-        rebuildLiveCards()
-        catalogueRevision += 1
+        // A follow applies to sibling works on the next page too. If an interaction
+        // lands during the read or index build, fetch this cursor again.
+        while true {
+          guard !Task.isCancelled, token == requestedToken, timeline?.nextCursor == cursor else { return }
+          let revision = catalogueRevision
+          let page = try await api.cataloguePage(token: requestedToken, after: cursor)
+          guard !Task.isCancelled, token == requestedToken, let latest = timeline, latest.nextCursor == cursor else { return }
+          guard catalogueRevision == revision else { continue }
+          guard latest.username == page.username else { throw PetService.Issue.api("SIGN_IN") }
+          let next = await FeedCatalogue.appending(page, after: cursor, to: latest,
+            recommendations: recommendations, keeping: discoverCards.ids, rooms: rooms,
+            relatedTo: workOrigin?.id, relatedOrder: relatedCards.ids)
+          guard !Task.isCancelled, token == requestedToken, timeline?.nextCursor == cursor else { return }
+          guard catalogueRevision == revision else { continue }
+          // Keep any newer inbox metadata.
+          timeline?.groups = next.data.groups
+          timeline?.nextCursor = next.data.nextCursor
+          install(next)
+          break
+        }
         errorText = nil
-        updatePlayback()
       } catch {
         guard !Task.isCancelled, token == requestedToken, timeline?.nextCursor == cursor else { return }
         if case PetService.Issue.api("INPUT") = error {
@@ -1333,7 +1388,7 @@ struct PetFeed: View {
                                         origin: resetPosition || metadata ? nil : workOrigin?.id,
                                         loadedCount: timeline?.groups.count ?? 0, complete: unpaged)
       guard !Task.isCancelled, token == requestedToken else { return }
-      apply(data, metadataOnly: metadata, rerank: rerank)
+      guard await applyCatalogue(data, metadataOnly: metadata, rerank: rerank) else { return }
       if publicationChanged && data.nextCursor == nil {
         if let room = live, allCards.exactCard(room.petIdentity) == nil { live = nil }
         if let origin = profileOrigin, allCards.exactCard(origin.entry.petIdentity) == nil { profileOrigin = nil }
@@ -1422,7 +1477,7 @@ struct PetFeed: View {
       guard token == requested else { throw PetService.Issue.api("SIGN_IN") }
       if let profile, var data = timeline {
         data.updateProfile(profile)
-        apply(data)
+        guard await applyCatalogue(data) else { throw CancellationError() }
       }
     } catch {
       if token == requested, case PetService.Issue.api("SIGN_IN") = error { handle(error) }
@@ -1453,6 +1508,7 @@ struct PetFeed: View {
     memberPets = MemberPetFeeds()
     session.live.stop()
     rooms = []
+    discoverCards = PetFeedCards()
     rebuildLiveCards()
     selectedPetID = nil
     contextPet = nil
@@ -1543,7 +1599,7 @@ struct PetFeed: View {
       do {
         let data = try await api.interact(kind, group: group, token: token, request: requestIDs[key])
         guard self.token == token else { return }
-        apply(data)
+        guard await applyCatalogue(data) else { return }
         requestIDs[key] = nil
         errorText = nil
         if demo { notice = "演示回执已送达消息页" }
@@ -1713,7 +1769,7 @@ private struct PetSearch: View {
 
 private struct TrialAlbum: View {
   let channel: PetChannel
-  @ObservedObject var shelf: TrialPosterShelf<UIImage>
+  let shelf: TrialPosterShelf<UIImage>
   let online: Bool
   @Binding var selection: Int
   let retry: () -> Void
@@ -1725,16 +1781,18 @@ private struct TrialAlbum: View {
           ZStack {
             PetPalette.mediaBackdrop
             if let url = p.url {
-              if let image = shelf.image(url) {
-                Image(uiImage: image).resizable().scaledToFit()
-                  .frame(width: geo.size.width, height: geo.size.height).clipped()
-                  .accessibilityLabel("第 \(i+1) 张图片").accessibilityIdentifier("album.image.\(channel.id).\(i)")
-              } else if !online {
-                Text("等待网络").foregroundStyle(.white).offset(y: -70)
-              } else if shelf.failed.contains(url) {
-                Button("重新加载图片", action: retry).buttonStyle(.bordered).offset(y: -70)
-              } else {
-                ProgressView().tint(.white).offset(y: -70)
+              TrialPosterPhoto(shelf: shelf, url: url) { image in
+                if let image {
+                  Image(uiImage: image).resizable().scaledToFit()
+                    .frame(width: geo.size.width, height: geo.size.height).clipped()
+                    .accessibilityLabel("第 \(i+1) 张图片").accessibilityIdentifier("album.image.\(channel.id).\(i)")
+                } else if !online {
+                  Text("等待网络").foregroundStyle(.white).offset(y: -70)
+                } else if shelf.failed.contains(url) {
+                  Button("重新加载图片", action: retry).buttonStyle(.bordered).offset(y: -70)
+                } else {
+                  ProgressView().tint(.white).offset(y: -70)
+                }
               }
             } else if p.image == "dawn" || p.image == "dusk" {
               Image(p.image == "dusk" ? "BloomDusk.jpg" : "BloomPoster.jpg").resizable()

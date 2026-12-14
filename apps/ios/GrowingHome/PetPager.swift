@@ -78,6 +78,7 @@ struct PetPager<Content: View>: UIViewControllerRepresentable {
     var model: PetPager
     weak var owner: UIViewController?
     weak var list: UICollectionView?
+    private var generation = 0
     private var draggingFrom = 0
     private var destination: Int?
     private var from: CGFloat = 0
@@ -101,6 +102,7 @@ struct PetPager<Content: View>: UIViewControllerRepresentable {
         && next.ids.starts(with: model.ids)
       let jump = (idsChanged && !appended) || !positioned || model.revision != next.revision
       let externalSelection = model.selected != next.selected && next.selected != lastReported
+      generation &+= 1
       model = next
       if jump || externalSelection { stop(); pendingPosition = next.selected }
       if appended {
@@ -140,9 +142,20 @@ struct PetPager<Content: View>: UIViewControllerRepresentable {
       configure(cell, path.item)
       return cell
     }
+    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell,
+                        forItemAt indexPath: IndexPath) {
+      // UIKit may have prefetched the cell while another card was selected.
+      configure(cell, indexPath.item)
+    }
     private func configure(_ cell: UICollectionViewCell, _ index: Int) {
       guard let owner, let cell = cell as? PetPageCell, model.ids.indices.contains(index) else { return }
-      cell.show(AnyView(model.page(index).id(model.ids[index]).foregroundStyle(.white).tint(.white)
+      let id = model.ids[index]
+      // reloadData/layout, willDisplay and the visible-cell pass may all run
+      // in one update. Build the SwiftUI hierarchy only once for that model.
+      if cell.generation == generation, cell.card == id { return }
+      cell.generation = generation
+      cell.card = id
+      cell.show(AnyView(model.page(index).id(id).foregroundStyle(.white).tint(.white)
         .environment(\.colorScheme, .dark)), in: owner)
     }
     @objc func reloadFeed() {
@@ -240,6 +253,8 @@ struct PetPager<Content: View>: UIViewControllerRepresentable {
 }
 
 private final class PetPageCell: UICollectionViewCell {
+  var generation = -1
+  var card: String?
   private var host: UIHostingController<AnyView>?
 
   func show(_ page: AnyView, in owner: UIViewController) {

@@ -164,7 +164,7 @@ enum TrialMediaAudio {
       previous = nil
     }
   }
-  private func discardUpcoming() {
+  private func discardUpcoming(refreshingSurfaces: Bool = true) {
     preloadStatus = nil
     guard let upcoming = prepared else { return }
     let next = upcoming.player
@@ -174,7 +174,7 @@ enum TrialMediaAudio {
     prepared = nil
     next.cancelPendingPrerolls()
     next.replaceCurrentItem(with: nil)
-    refreshSurfaces()
+    if refreshingSurfaces { refreshSurfaces() }
   }
   #if DEBUG || TRIAL_PLAYBACK_CHECK
     var pendingBufferedSeconds: Double {
@@ -209,6 +209,11 @@ enum TrialMediaAudio {
       } else if previous?.url == url {
         previous = nil
       }
+      // A jump or quality change can bypass a prefetch. Don't let that
+      // request compete with the new foreground GET until its first frame.
+      if !isUpcoming, next == nil, !url.isFileURL, !hasCompleteClip(url) {
+        discardUpcoming(refreshingSurfaces: false)
+      }
       #if DEBUG
         if next != nil { selectionPath = isUpcoming ? "upcoming" : "revisit" }
         else { selectionPath = clips.contains { $0.url == url } ? "recentBytes" : "cold" }
@@ -217,7 +222,7 @@ enum TrialMediaAudio {
         bytesAtSelection = progress?.bytes
         fullyReceivedAtSelection = progress?.complete == true
       #endif
-      release(keepCurrent: retainRecent, refreshingSurfaces: false)
+      detachCurrent(keepCurrent: retainRecent, replacingPlayer: next != nil)
       if let next {
         player = next
         clips.first { $0.url == url }?.setPrefetch(false)
@@ -245,8 +250,9 @@ enum TrialMediaAudio {
         }
       }
     }
-    if play && !muted { TrialMediaAudio.configurePlayback() }
-    player.isMuted = muted || !play
+    if play && !muted && (sourceChanged || player.timeControlStatus == .paused) { TrialMediaAudio.configurePlayback() }
+    let silence = muted || !play
+    if player.isMuted != silence { player.isMuted = silence }
     if sourceChanged || cardChanged { refreshSurfaces() }
     if play && player.timeControlStatus == .paused {
       if let item = player.currentItem, canStartImmediately(item) {
@@ -318,27 +324,33 @@ enum TrialMediaAudio {
   }
   private static func bufferedAhead(_ item: AVPlayerItem) -> Double {
     let now = item.currentTime()
-    return item.loadedTimeRanges.map(\.timeRangeValue)
-      .filter { $0.containsTime(now) }
-      .map { CMTimeSubtract($0.end, now).seconds }.max() ?? 0
+    var seconds = 0.0
+    for value in item.loadedTimeRanges {
+      let range = value.timeRangeValue
+      if range.containsTime(now) { seconds = max(seconds, CMTimeSubtract(range.end, now).seconds) }
+    }
+    return seconds
   }
 
   private func canStartImmediately(_ item: AVPlayerItem) -> Bool {
     guard item.status == .readyToPlay else { return false }
     if source?.isFileURL == true || source.map(hasCompleteClip) == true { return true }
+    let buffered = Self.bufferedAhead(item)
     if let clip = clips.first(where: { $0.url == source }) {
       // For an incomplete transfer, only override AVPlayer's stall protection if the
       // remaining bytes should arrive with headroom at the requested playback speed.
       let remaining = (item.duration.seconds - item.currentTime().seconds) / Double(playbackRate)
       guard remaining.isFinite, let eta = clip.estimatedSecondsRemaining, eta < remaining * 0.8 else { return false }
+      // One full second of samples at the selected rate is enough when
+      // the measured transfer can finish in half of the remaining play time.
+      if buffered >= max(1, Double(playbackRate)) && eta < remaining * 0.5 { return true }
     }
-    let buffered = Self.bufferedAhead(item)
     return buffered >= 3 || (item.isPlaybackLikelyToKeepUp && buffered >= 1.5)
   }
 
   private func startBufferedItemIfNeeded(_ item: AVPlayerItem) {
     guard !acceleratedStart, player.currentItem === item, wantsPlayback else { return }
-    if item.currentTime().seconds >= 0.1 {
+    if player.timeControlStatus == .playing || item.currentTime().seconds >= 0.1 {
       initialBuffer = nil
       return
     }
@@ -360,7 +372,13 @@ enum TrialMediaAudio {
     player.pause()
   }
 
-  func release(keepCurrent: Bool = false, refreshingSurfaces: Bool = true) {
+  func release(keepCurrent: Bool = false) {
+    guard source != nil else { return }
+    detachCurrent(keepCurrent: keepCurrent, replacingPlayer: false)
+    refreshSurfaces()
+  }
+
+  private func detachCurrent(keepCurrent: Bool, replacingPlayer: Bool) {
     guard let source else { return }
     deferredPreload = nil
     let stream = clips.first { $0.url == source }
@@ -397,13 +415,16 @@ enum TrialMediaAudio {
       previous?.player.replaceCurrentItem(with: nil)
       previous = (source, player)
       player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
-      player = AVPlayer()
-      player.isMuted = true
+      // A prepared/revisited player is installed immediately by display().
+      // Avoid constructing and disposing an empty AVPlayer on every warm swipe.
+      if !replacingPlayer {
+        player = AVPlayer()
+        player.isMuted = true
+      }
     } else {
       player.replaceCurrentItem(with: nil)
     }
     self.source = nil
-    if refreshingSurfaces { refreshSurfaces() }
     if ready { ready = false }
     if hint != .none { hint = .none }
   }

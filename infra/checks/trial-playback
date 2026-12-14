@@ -23,28 +23,54 @@ class Video(http.server.BaseHTTPRequestHandler):
     recovery_requests = 0
     speculative_started = threading.Event()
     speculative_cancelled = threading.Event()
+    skipped_started = threading.Event()
+    skipped_cancelled = threading.Event()
+    sequential_connections = set()
+    sequential_requests = 0
     current_sent = False
     following_got_priority = False
     available = None
     lock = threading.Lock()
 
     def do_GET(self):
-        if self.path == "/speculative-started":
-            self.send_response(200 if Video.speculative_started.wait(5) else 408)
+        if self.path in ("/speculative-started", "/skipped-started"):
+            event = Video.skipped_started if self.path == "/skipped-started" else Video.speculative_started
+            self.send_response(200 if event.wait(5) else 408)
             self.end_headers()
             return
-        if self.path == "/abandon" + clip_path:
+        if self.path in ("/abandon" + clip_path, "/skipped" + clip_path):
+            skipped = self.path.startswith("/skipped/")
             self.send_response(200)
             self.send_header("Content-Type", "video/mp4")
             self.send_header("Content-Length", str(len(asset)))
             self.end_headers()
-            Video.speculative_started.set()
+            (Video.skipped_started if skipped else Video.speculative_started).set()
             try:
                 for offset in range(0, len(asset), 8192):
                     self.wfile.write(asset[offset:offset+8192])
                     time.sleep(0.02)
             except (BrokenPipeError, ConnectionResetError):
-                Video.speculative_cancelled.set()
+                (Video.skipped_cancelled if skipped else Video.speculative_cancelled).set()
+            return
+        if self.path.startswith("/sequential/") and self.path.endswith(clip_path):
+            # Simulate a connection setup cost. Keep this origin reusable,
+            # while retaining HTTP/1.0 on the missing Content-Length fixture.
+            self.protocol_version = "HTTP/1.1"
+            self.close_connection = False
+            with self.lock:
+                Video.sequential_requests += 1
+                setup = self.client_address not in Video.sequential_connections
+                Video.sequential_connections.add(self.client_address)
+            if setup:
+                time.sleep(0.15)
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Content-Length", str(len(asset)))
+            self.end_headers()
+            for offset in range(0, len(asset), 32768):
+                if offset:
+                    time.sleep(0.043)
+                self.wfile.write(asset[offset:offset+32768])
             return
         if self.path in ("/current" + clip_path, "/following" + clip_path):
             self.send_response(200)
@@ -124,7 +150,11 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Video) as server, tempfil
     try:
         subprocess.run([str(binary), str(clip), f"http://127.0.0.1:{server.server_port}/slow.mp4",
                         f"http://127.0.0.1:{server.server_port}{clip_path}"],
-                       cwd=root, check=True, timeout=65)
+                       cwd=root, check=True, timeout=90)
+        print(f"Sequential short clips: {Video.sequential_requests} GETs, {len(Video.sequential_connections)} TCP connections")
+        assert Video.skipped_cancelled.wait(4), "A skipped prefetch competed with a new foreground clip"
+        assert Video.sequential_requests == 3, "Revisiting a buffered clip must stay offline after player eviction"
+        assert len(Video.sequential_connections) < 3, "Consecutive clips did not reuse the HTTP/1.1 connection"
         assert Video.speculative_cancelled.wait(4), "Abandoned warmup continued downloading"
         assert Video.current_sent and not Video.following_got_priority
         assert Video.recovery_requests == 2

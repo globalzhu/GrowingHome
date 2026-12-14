@@ -48,8 +48,21 @@ final class TrialClipStream: NSObject, AVAssetResourceLoaderDelegate, URLSession
   static let limit = 7 * 1024 * 1024
   let url: URL
   private let completedTransfer: @Sendable (URL) -> Void
-  private let queue = DispatchQueue(label: "org.growinghome.short-clip", qos: .userInitiated)
-  private var session: URLSession?
+  // Keep the connection pool warm across swipes. Each task retains its own
+  // delegate, and AVFoundation reads and data delivery share one serial queue.
+  private static let queue = DispatchQueue(label: "org.growinghome.short-clip", qos: .userInitiated)
+  private static let transport: URLSession = {
+    let config = URLSessionConfiguration.ephemeral
+    config.urlCache = nil
+    config.httpCookieStorage = nil
+    config.urlCredentialStorage = nil
+    config.timeoutIntervalForRequest = 15
+    config.timeoutIntervalForResource = 45
+    let callbacks = OperationQueue()
+    callbacks.maxConcurrentOperationCount = 1
+    callbacks.underlyingQueue = queue
+    return URLSession(configuration: config, delegate: nil, delegateQueue: callbacks)
+  }()
   private var transfer: URLSessionDataTask?
   private let download = OSAllocatedUnfairLock(initialState: (start: 0.0, last: 0.0, bytes: 0, total: 0))
 
@@ -83,7 +96,7 @@ final class TrialClipStream: NSObject, AVAssetResourceLoaderDelegate, URLSession
   private var priority = URLSessionTask.highPriority
 
   func setPrefetch(_ prefetch: Bool) {
-    queue.async {
+    Self.queue.async {
       self.priority = prefetch ? URLSessionTask.lowPriority : URLSessionTask.highPriority
       self.transfer?.priority = self.priority
     }
@@ -107,10 +120,13 @@ final class TrialClipStream: NSObject, AVAssetResourceLoaderDelegate, URLSession
   }
 
   func item() -> AVPlayerItem {
+    // Open the connection while AVFoundation prepares the item, before
+    // its first metadata request. Reopening cached bytes must stay offline.
+    Self.queue.async { self.startTransferIfNeeded() }
     var parts = URLComponents(url: url, resolvingAgainstBaseURL: true)!
     parts.scheme = "ghclip-" + parts.scheme!
     let asset = AVURLAsset(url: parts.url!)
-    asset.resourceLoader.setDelegate(self, queue: queue)
+    asset.resourceLoader.setDelegate(self, queue: Self.queue)
     return AVPlayerItem(asset: asset)
   }
 
@@ -131,12 +147,21 @@ final class TrialClipStream: NSObject, AVAssetResourceLoaderDelegate, URLSession
   #endif
 
   func invalidate() {
-    queue.async {
+    Self.queue.async {
       self.fail(URLError(.cancelled))
       self.bytes = Data()
-      self.session?.invalidateAndCancel()
-      self.session = nil
+      self.transfer?.cancel()
     }
+  }
+
+  private func startTransferIfNeeded() {
+    guard failure == nil, transfer == nil, length == nil else { return }
+    let task = Self.transport.dataTask(with: url)
+    task.delegate = self
+    task.priority = priority
+    transfer = task
+    download.withLock { $0.start = ProcessInfo.processInfo.systemUptime }
+    task.resume()
   }
 
   func resourceLoader(_ resourceLoader: AVAssetResourceLoader,
@@ -146,22 +171,6 @@ final class TrialClipStream: NSObject, AVAssetResourceLoaderDelegate, URLSession
       return true
     }
     requests.append(request)
-    if session == nil && length == nil {
-      let config = URLSessionConfiguration.ephemeral
-      config.urlCache = nil
-      config.timeoutIntervalForRequest = 15
-      config.timeoutIntervalForResource = 45
-      let callbacks = OperationQueue()
-      callbacks.maxConcurrentOperationCount = 1
-      callbacks.underlyingQueue = queue
-      let transport = URLSession(configuration: config, delegate: self, delegateQueue: callbacks)
-      session = transport
-      let task = transport.dataTask(with: url)
-      task.priority = priority
-      transfer = task
-      download.withLock { $0.start = ProcessInfo.processInfo.systemUptime }
-      task.resume()
-    }
     serve()
     return true
   }
@@ -180,6 +189,7 @@ final class TrialClipStream: NSObject, AVAssetResourceLoaderDelegate, URLSession
       return
     }
     length = size > 0 ? Int(size) : nil
+    if let length { bytes.reserveCapacity(length) }
     completionHandler(.allow)
     serve()
   }
@@ -214,8 +224,6 @@ final class TrialClipStream: NSObject, AVAssetResourceLoaderDelegate, URLSession
       completedTransfer(url)
     }
     transfer = nil
-    session.finishTasksAndInvalidate()
-    self.session = nil
   }
 
   private func fail(_ error: Error) {
@@ -236,7 +244,12 @@ final class TrialClipStream: NSObject, AVAssetResourceLoaderDelegate, URLSession
         let offset = Int(read.currentOffset)
         let end = read.requestsAllDataToEndOfResource ? length : min(length, Int(read.requestedOffset) + read.requestedLength)
         let available = min(end, bytes.count)
-        if offset < available { read.respond(with: bytes.subdata(in: offset..<available)) }
+        if offset < available {
+          // Share the final buffer on seeks/revisits. While appending, avoid
+          // retaining a slice that would force a copy of the entire prefix.
+          let range = offset..<available
+          read.respond(with: bytes.count == length ? bytes[range] : bytes.subdata(in: range))
+        }
         if read.currentOffset < Int64(end) { return false }
       }
       request.finishLoading()

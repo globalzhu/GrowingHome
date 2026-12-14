@@ -287,7 +287,7 @@ struct ProfilePhoto: View {
   @State private var loaded: (url: URL, image: UIImage)?
   private var image: UIImage? {
     guard let url = photoURL else { return nil }
-    return loaded?.url == url ? loaded?.image : ProfileThumbnails.shared.cached(url)
+    return loaded?.url == url ? loaded?.image : TrialPoster.cachedThumbnail(url)
   }
   var body: some View {
     GeometryReader { box in
@@ -308,38 +308,11 @@ struct ProfilePhoto: View {
     }.accessibilityHidden(true)
     .task(id: photoURL) {
       guard let page, let url = photoURL else { loaded = nil; return }
-      let result = await ProfileThumbnails.shared.image(page, url: url)
+      guard loaded?.url != url else { return }
+      if loaded != nil { loaded = nil }
+      let result = await TrialPoster.thumbnail(page, url: url)
       if !Task.isCancelled { loaded = result.map { (url, $0) } }
     }
-  }
-}
-
-// A cover may appear in the header, portrait and several visible tiles at once.
-@MainActor private final class ProfileThumbnails {
-  static let shared = ProfileThumbnails()
-  private let cache = NSCache<NSURL, UIImage>()
-  private var pending: [URL: Task<UIImage?, Never>] = [:]
-
-  init() { cache.totalCostLimit = 12 * 1024 * 1024 }
-
-  func cached(_ url: URL) -> UIImage? { cache.object(forKey: url as NSURL) }
-
-  func image(_ page: TrialPage, url: URL) async -> UIImage? {
-    if let cached = cache.object(forKey: url as NSURL) { return cached }
-    if let task = pending[url] { return await task.value }
-    let task = Task.detached(priority: .utility) { () -> UIImage? in
-      let data: Data?
-      if url.isFileURL { data = try? Data(contentsOf: url) }
-      else { data = try? await PetService.shared.poster(page) }
-      return data.flatMap { TrialPoster.decode($0, maxPixelSize: 580) }
-    }
-    pending[url] = task
-    let image = await task.value
-    pending[url] = nil
-    if let image {
-      cache.setObject(image, forKey: url as NSURL, cost: Int(image.size.width * image.size.height * 4))
-    }
-    return image
   }
 }
 

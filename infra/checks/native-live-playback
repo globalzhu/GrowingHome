@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""Exercise the live player against generated HLS. Requires macOS and FFMPEG."""
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import threading
+import time
+
+root = Path(__file__).resolve().parents[2]
+app = root / "apps/ios/GrowingHome"
+with tempfile.TemporaryDirectory() as work:
+    check = Path(work) / "LivePlaybackCheck"
+    subprocess.run(["swiftc", "-target", os.uname().machine + "-apple-macos15.0",
+                    app / "LivePlayback.swift", app / "LiveVideoSurface.swift",
+                    root / "infra/checks/native/LivePlaybackCheck.swift", "-o", check], check=True)
+    stream = Path(work) / "app/v1/live-stream/camera"
+    stream.mkdir(parents=True)
+    subprocess.run([os.getenv("FFMPEG", "ffmpeg"), "-v", "error", "-f", "lavfi",
+                    "-i", "testsrc2=size=320x180:rate=12", "-t", "50", "-c:v", "libx264",
+                    "-preset", "ultrafast", "-g", "12", "-f", "hls", "-hls_time", "1",
+                    "index.m3u8"], cwd=stream, check=True)
+    started = time.monotonic()
+
+    class Handler(SimpleHTTPRequestHandler):
+        extensions_map = {".ts": "video/mp2t"}
+
+        def __init__(self, *args):
+            super().__init__(*args, directory=work)
+
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            # Let the standby player's deadline elapse while the visible one plays.
+            if self.path.endswith("smooth.m3u8"):
+                shutdown.wait(12)
+                return
+            if self.path.endswith(".m3u8"):
+                first = int(time.monotonic() - started)
+                data = (f"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:{first}\n" +
+                        "".join(f"#EXTINF:1.000,\nindex{n}.ts\n" for n in range(first, first + 7))).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/vnd.apple.mpegurl")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            super().do_GET()
+
+    shutdown = threading.Event()
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            subprocess.run([check, str(server.server_port)], check=True, timeout=40)
+        finally:
+            shutdown.set()
+            server.shutdown()

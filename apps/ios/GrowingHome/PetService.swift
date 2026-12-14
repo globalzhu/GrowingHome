@@ -24,12 +24,31 @@ struct PetFeedRefresh {
   }
 }
 
+// A page can request the same asset for display, preload, playback and status
+// several times in a single transaction. Cache only validated immutable URLs.
+// Check the requested extension before consulting the shared cache.
+private enum PublishedAsset {
+  enum Kind: String { case jpg, mp4, m4a }
+  private static let urls: NSCache<NSString, NSURL> = {
+    let cache = NSCache<NSString, NSURL>()
+    cache.countLimit = 256
+    return cache
+  }()
+
+  static func url(_ name: String?, _ kind: Kind) -> URL? {
+    guard let name, name.hasSuffix("." + kind.rawValue) else { return nil }
+    if let url = urls.object(forKey: name as NSString) { return url as URL }
+    guard name.wholeMatch(of: #/asset-[a-f0-9]{64}\.(?:jpg|mp4|m4a)/#) != nil
+          || (kind == .m4a && name.wholeMatch(of: #/preset-[a-z]+\.m4a/#) != nil),
+          let url = URL(string: PetService.apiBase + "/app/v1/assets/" + name) else { return nil }
+    urls.setObject(url as NSURL, forKey: name as NSString)
+    return url
+  }
+}
+
 struct TrialPage: Codable {
   let image, text: String
-  var url: URL? {
-    guard image.wholeMatch(of: #/asset-[a-f0-9]{64}\.jpg/#) != nil else { return nil }
-    return URL(string: PetService.apiBase + "/app/v1/assets/" + image)
-  }
+  var url: URL? { PublishedAsset.url(image, .jpg) }
 }
 struct TrialMessage: Codable, Identifiable {
   let id, body: String
@@ -64,10 +83,7 @@ struct PetChannel: Codable, Identifiable {
   let loved, greeted: Bool
   var soundMode: String? = nil
   var audio: String? = nil
-  var albumTrack: URL? {
-    guard format == "album", let audio, audio.wholeMatch(of: #/(?:asset-[a-f0-9]{64}|preset-[a-z]+)\.m4a/#) != nil else { return nil }
-    return URL(string: PetService.apiBase + "/app/v1/assets/" + audio)
-  }
+  var albumTrack: URL? { format == "album" ? PublishedAsset.url(audio, .m4a) : nil }
   var portrait: String? = nil
   var members: [String]? = nil
   var petIdentity: String { petId ?? id }
@@ -104,15 +120,10 @@ struct PetChannel: Codable, Identifiable {
     return adoption ?? "暂不开放"
   }
   var displayName: String { name ?? species }
-  var compactMovie: URL? {
-    guard let compactClip, compactClip.wholeMatch(of: #/asset-[a-f0-9]{64}\.mp4/#) != nil else { return nil }
-    return URL(string: PetService.apiBase + "/app/v1/assets/" + compactClip)
-  }
+  var compactMovie: URL? { PublishedAsset.url(compactClip, .mp4) }
   var movie: URL? {
+    if let asset = PublishedAsset.url(clip, .mp4) { return asset }
     guard let clip, clip.wholeMatch(of: #/[A-Za-z0-9_-]{1,80}\.mp4/#) != nil else { return nil }
-    if clip.wholeMatch(of: #/asset-[a-f0-9]{64}\.mp4/#) != nil {
-      return URL(string: PetService.apiBase + "/app/v1/assets/" + clip)
-    }
     #if DEBUG
       // Loopback UI tests must never fetch legacy sample movies from the public origin.
       if !PetService.fixturePrefix.isEmpty && PetService.apiBase.hasPrefix("http://127.0.0.1:") { return nil }
@@ -172,8 +183,12 @@ struct PetTimeline: Codable {
   }
   mutating func appendPage(_ page: PetTimeline, after cursor: String) {
     guard username == page.username, nextCursor == cursor else { return }
-    var known = Set(groups.map(\.id))
-    groups.append(contentsOf: page.groups.filter { known.insert($0.id).inserted })
+    var known = Set(groups.lazy.map(\.id))
+    appendPage(page, after: cursor, known: &known)
+  }
+  mutating func appendPage(_ page: PetTimeline, after cursor: String, known: inout Set<String>) {
+    guard username == page.username, nextCursor == cursor else { return }
+    for card in page.groups where known.insert(card.id).inserted { groups.append(card) }
     nextCursor = page.nextCursor == cursor ? nil : page.nextCursor
   }
   func applying(_ patch: PetTimeline, metadataOnly: Bool = false) -> PetTimeline {
@@ -331,7 +346,7 @@ struct KeeperHome: Decodable {
 
 final class PetService: NSObject, URLSessionTaskDelegate {
   static let origin = "https://petgrowing.com"
-  static var apiBase: String {
+  static let apiBase: String = {
     #if DEBUG && targetEnvironment(simulator)
       if !fixturePrefix.isEmpty, let value = ProcessInfo.processInfo.environment["GH_TRIAL_LOCAL_PORT"],
         let port = UInt16(value), port >= 1024 {
@@ -339,9 +354,9 @@ final class PetService: NSObject, URLSessionTaskDelegate {
       }
     #endif
     return origin + fixturePrefix
-  }
+  }()
   // A signed Debug UI test may select an isolated same-origin fixture. Production always uses /app/v1.
-  static var fixturePrefix: String {
+  static let fixturePrefix: String = {
     #if DEBUG
       if let id = ProcessInfo.processInfo.environment["GH_TRIAL_FIXTURE"],
         UUID(uuidString: id) != nil
@@ -350,7 +365,7 @@ final class PetService: NSObject, URLSessionTaskDelegate {
       }
     #endif
     return ""
-  }
+  }()
   static let shared = PetService()
   private struct Login: Decodable {
     let token: String
@@ -506,13 +521,15 @@ final class PetService: NSObject, URLSessionTaskDelegate {
     // Revalidate the visited window when resuming deep in the feed. Cold launch reads just one page.
     var visited = Set<String>()
     var needed = Set([selected, origin].compactMap { $0 })
-    needed.subtract(first.groups.map(\.id))
+    var known = Set(first.groups.lazy.map(\.id))
+    needed.subtract(known)
     while !needed.isEmpty, feed.groups.count < loadedCount,
           let cursor = feed.nextCursor, visited.insert(cursor).inserted {
       try Task.checkCancellation()
       let page = try await cataloguePage(token: token, after: cursor)
-      feed.appendPage(page, after: cursor)
-      needed.subtract(page.groups.map(\.id))
+      guard page.username == first.username else { throw Issue.api("SIGN_IN") }
+      feed.appendPage(page, after: cursor, known: &known)
+      needed.subtract(page.groups.lazy.map(\.id))
     }
     return feed
   }

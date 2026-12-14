@@ -1,0 +1,101 @@
+import AVFoundation
+import Combine
+import Foundation
+
+// Only the room metadata is stubbed. The actual AVPlayers fetch loopback HLS.
+enum TrialMediaAudio { static func configurePlayback() {} }
+
+@MainActor final class PetService {
+  static let shared = PetService()
+  static let apiBase = "http://127.0.0.1:" + String(UInt16(CommandLine.arguments[1])!)
+  enum Issue: Error { case api(String) }
+  struct LiveRoom {
+    struct Water { let at, celsius: Double }
+    struct Qualities { let auto, standard, smooth: String }
+    let state: String
+    let water: [Water]?
+    let channel, path: String?
+    let expires: Double?
+    let qualities: Qualities?
+  }
+  var online = true
+  var requests = 0
+  func liveRoom(pet: String, token: String) async throws -> LiveRoom {
+    precondition(pet == "camera" && token == "fixture")
+    requests += 1
+    let base = "live-stream/camera/"
+    return LiveRoom(state: online ? "live" : "offline", water: [.init(at: 1, celsius: 25)],
+      channel: "channel", path: base + "index.m3u8", expires: Date().addingTimeInterval(300).timeIntervalSince1970 * 1000,
+      qualities: .init(auto: base + "auto.m3u8", standard: base + "standard.m3u8", smooth: base + "smooth.m3u8"))
+  }
+}
+
+@main @MainActor struct LivePlaybackCheck {
+  static func wait(_ condition: () -> Bool, line: UInt = #line) async throws {
+    let timeout = ContinuousClock.now.advanced(by: .seconds(12))
+    while !condition() {
+      precondition(ContinuousClock.now < timeout, "Timed out at line \(line)")
+      try await Task.sleep(for: .milliseconds(20))
+    }
+  }
+
+  static func main() async throws {
+    let wide = CGSize(width: 1280, height: 720)
+    let portrait = CGRect(x: 0, y: 0, width: 393, height: 852)
+    let fit = LiveViewport(source: wide, bounds: portrait, fill: false)
+    precondition(fit.crop.size == wide && fit.frame.width == portrait.width && fit.frame.midY == portrait.midY)
+    let fill = LiveViewport(source: wide, bounds: portrait, fill: true)
+    precondition(fill.crop == CGRect(x: 473, y: 0, width: 334, height: 720))
+    precondition(fill.frame.contains(portrait) && fill.frame.midX == portrait.midX)
+    let tall = LiveViewport(source: CGSize(width: 720, height: 1440),
+                            bounds: CGRect(x: 0, y: 0, width: 852, height: 393), fill: true)
+    precondition(tall.crop == CGRect(x: 0, y: 553, width: 720, height: 334))
+
+    let defaults = UserDefaults.standard
+    let saved = defaults.object(forKey: "live.quality")
+    defer { defaults.set(saved, forKey: "live.quality") }
+    defaults.set("auto", forKey: "live.quality")
+    let stream = LivePlayback(), service = PetService.shared
+    // A video-only camera requires an active display sink. The pending
+    // player has no access to this layer until the switch succeeds.
+    let layer = AVPlayerLayer()
+    let display = stream.$player.sink { layer.player = $0 }
+    defer { display.cancel() }
+    var changes = 0
+    let observer = stream.objectWillChange.sink { changes += 1 }
+    defer { observer.cancel() }
+    func watch() -> Task<Void, Never> {
+      Task { await stream.watch(pet: "camera", token: "fixture", muted: true) }
+    }
+    let preview = watch()
+    try await wait { stream.player != nil }
+    let original = stream.player
+    preview.cancel()
+    await preview.value
+    let room = watch()
+    defer { room.cancel() }
+    try await Task.sleep(for: .milliseconds(150))
+    precondition(stream.player === original && service.requests == 1)
+    try await wait { original?.timeControlStatus == .playing }
+    let before = changes, count = service.requests
+    try await wait { service.requests > count }
+    precondition(changes == before, "Unchanged room data invalidated the UI")
+    stream.select(.smooth)
+    let pending = changes
+    stream.select(.smooth)
+    precondition(changes == pending && stream.switching == .smooth)
+    stream.select(.standard)
+    try await wait { stream.quality == .standard }
+    let active = stream.player
+    precondition(active !== original && active?.timeControlStatus == .playing)
+    stream.select(.smooth)
+    try await wait { stream.switching == nil && stream.qualityNotice != nil }
+    precondition(stream.player === active && active?.timeControlStatus == .playing)
+    service.online = false
+    try await wait { stream.player == nil }
+    let offline = changes, polls = service.requests
+    try await wait { service.requests > polls }
+    precondition(changes == offline, "Unchanged offline state invalidated the UI")
+    print("Live preview reuse, idle polls, HLS switching, cancellation, timeout and viewport checks passed")
+  }
+}

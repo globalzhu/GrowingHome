@@ -154,6 +154,18 @@ private final class ScaleFeedFixture: URLProtocol {
             _ = try await service.interact("heart",group:"one",token:token)
             try await service.logout(token:token)
         }
+        let stem = "asset-" + String(repeating: "b", count: 64)
+        let image = TrialPage(image: stem + ".jpg", text: "")
+        precondition(image.url?.path == "/app/v1/assets/" + image.image)
+        var media = preview.groups[0]
+        media.compactClip = image.image
+        precondition(media.compactMovie == nil)
+        media.compactClip = stem + ".mp4"
+        precondition(media.compactMovie?.lastPathComponent == media.compactClip)
+        for malformed in [stem + ".mp4", "../" + image.image, image.image + "?x=1", "asset-0.jpg"] {
+            precondition(TrialPage(image: malformed, text: "").url == nil)
+        }
+        print("PASS: cached immutable media URLs keep file type and path validation")
         let family = try JSONDecoder().decode(PetTimeline.self, from: JSONSerialization.data(withJSONObject: [
             "username": "member", "today": "", "me": ["id": "member", "nickname": "member"],
             "groups": [("a", "a"), ("b", "b"), ("b1", "b"), ("a1", "a"), ("other", "other"), ("other1", "other")].map { id, petID -> [String: Any] in
@@ -188,6 +200,16 @@ private final class ScaleFeedFixture: URLProtocol {
         let additional = FeedRecommendations.related(to: family.groups[4], in: family.groups, keeping: firstBatch.ids)
         precondition(additional.ids == firstBatch.ids + ["other1"])
         print("PASS: recommendation ranking, stable pagination and related unit works")
+        let rooms = try JSONDecoder().decode([FeedLiveRoom].self, from: Data("""
+          [{"pets":[{"id":"a","name":"A"}]},{"pets":[]},{"pets":[{"id":"b","name":"B"}]},
+           {"pets":[{"id":"c","name":"C"}]}]
+          """.utf8))
+        let first = await FeedCatalogue.prepare(family, recommendations: order, keeping: family.groups.map(\.id), rooms: rooms)
+        precondition(first.discover.ids == ["a", "unit-live:a", "b", "b1", "a1", "other", "unit-live:b", "other1", "unit-live:c"])
+        precondition(first.members.cards(for: "a").ids == ["a","a1"])
+        let relatedWithRooms = FeedRecommendations.related(to: family.groups[0], in: first.discover)
+        precondition(relatedWithRooms.ids == ["a","a1","b","b1","other","other1"])
+        print("PASS: live slots keep a stable order and do not enter related works")
         var renamed = family
         let profile = try await service.changeAccount(.nickname("新昵称"), token: "sample")!
         renamed.updateProfile(profile)
@@ -209,6 +231,13 @@ private final class ScaleFeedFixture: URLProtocol {
         patch.groups[0].adoptedAt = 1234
         let joined = family.applying(patch)
         precondition(MemberPetFeeds(joined).cards(for: "other").ids == ["other", "other1"])
+        let merged = await FeedCatalogue.prepare(patch, merging: family, recommendations: order,
+          keeping: first.discover.ids, rooms: rooms, relatedTo: "other", relatedOrder: ["other", "other1"])
+        precondition(merged.discover.ids == first.discover.ids)
+        precondition(merged.members.cards(for: "other").ids == ["other", "other1"])
+        precondition(merged.related?.ids.prefix(2) == ["other", "other1"])
+        precondition(merged.related?.exactCard("other1")?.isAdopted(by: family.me) == true)
+        precondition(merged.related?.channels.contains(where: { $0.format == "live" }) == false)
         let tank = PetCatalogueSearch.match(joined.groups, term: "青团")
         precondition(tank.pets.map(\.displayName) == ["小东东们"])
         precondition(tank.pets.first?.directorySummary == "3 只东部锦龟 · 小锦、青团、豆沙")
@@ -247,6 +276,12 @@ private final class ScaleFeedFixture: URLProtocol {
         precondition(page.groups.count == 24 && ScaleFeedFixture.reads.withLock { $0 } == [0])
         let cursor = page.nextCursor!
         let more = try await scale.cataloguePage(token: nil, after: cursor)
+        let snapshot = await FeedCatalogue.appending(more, after: cursor, to: page, recommendations: order,
+          keeping: page.groups.map(\.id), rooms: [])
+        precondition(Array(snapshot.discover.ids.prefix(24)) == page.groups.map(\.id) && snapshot.all.ids.count == 48)
+        let stale = await FeedCatalogue.appending(more, after: "stale", to: page, recommendations: order,
+          keeping: [], rooms: [])
+        precondition(stale.all.ids == page.groups.map(\.id))
         page.appendPage(more, after: cursor)
         page.appendPage(more, after: cursor)
         precondition(page.groups.count == 48 && Set(page.groups.map(\.id)).count == 48)
@@ -294,6 +329,11 @@ private final class ScaleFeedFixture: URLProtocol {
         let index = PetFeedCards(complete.groups)
         for n in 0..<ScaleFeedFixture.records { precondition(index.card("work-\(n)")?.id == "work-\(n)") }
         let indexing = indexedAt.duration(to: .now)
+        let rankingAt = ContinuousClock.now
+        let rankedSnapshot = await FeedCatalogue.prepare(complete, recommendations: order, keeping: [], rooms: [])
+        let ranking = rankingAt.duration(to: .now)
+        precondition(rankedSnapshot.discover.ids == index.ids, "Equal scores must keep the editorial order")
+        print("PASS: ranked and indexed 6,000 equal-score works in \(ranking)")
         let searchAt = ContinuousClock.now
         let match = PetCatalogueSearch.match(complete.groups, term: "成长日记-5999")
         precondition(match.pets.isEmpty && match.works.map(\.id) == ["work-5999"])

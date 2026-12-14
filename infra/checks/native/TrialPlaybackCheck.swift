@@ -158,6 +158,37 @@ import Foundation
       }
       p.release()
       p.clearPreload()
+
+      // Jump past a speculative transfer, then cold-open three URLs on
+      // the same origin. A fourth selection revisits bytes without a player.
+      p.warm(base.appendingPathComponent("skipped").appendingPathComponent(clip.lastPathComponent))
+      let (_, skipped) = try await URLSession.shared.data(from: base.appendingPathComponent("skipped-started"))
+      precondition((skipped as? HTTPURLResponse)?.statusCode == 200)
+      for index in [0, 1, 2, 0] {
+        let url = base.appendingPathComponent("sequential/\(index)").appendingPathComponent(clip.lastPathComponent)
+        let start = ProcessInfo.processInfo.systemUptime
+        p.display(url, play: true, retainRecent: true)
+        let item = p.player.currentItem!
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: nil)
+        item.add(output)
+        var decoded = false
+        for _ in 0..<1000 {
+          let time = p.player.currentTime()
+          if time.seconds > 0.03 && output.hasNewPixelBuffer(forItemTime: time),
+            output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil) != nil {
+            let elapsed = ProcessInfo.processInfo.systemUptime - start
+            print("Clip \(index) selection to decoded frame after 30 ms of media: \(Int(elapsed * 1000)) ms")
+            decoded = true
+            break
+          }
+          try await Task.sleep(for: .milliseconds(10))
+        }
+        item.remove(output)
+        precondition(decoded, "No decoded sample for sequential clip")
+        try await wait("complete bytes must be retained for revisit") { p.hasCompleteClip(url) }
+      }
+      p.release()
+      p.clearPreload()
     }
     print("PASS · failed asset, retry, stale first frame, switch, pause, release, slow remote first frame, buffered preload, cancellation, one GET across revisits and fresh transport on retry")
   }
