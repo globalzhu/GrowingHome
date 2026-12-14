@@ -5,6 +5,8 @@ private struct MemberCollections {
   var suggestions: [PetChannel] = []
   var following: [PetChannel] = []
   var owned: [PetChannel] = []
+  var adopted: [PetChannel] = []
+  var available: [PetChannel] = []
   var contacts: [TrialPerson] = []
   var updates: [PetChannel] = []
   var saved: [PetChannel] = []
@@ -16,6 +18,8 @@ private struct MemberCollections {
     suggestions = Array(primaries.lazy.filter { !$0.following }.prefix(4))
     following = primaries.filter(\.following)
     owned = primaries.filter { $0.owner != nil && $0.owner?.id == timeline.me?.id }
+    adopted = primaries.filter { $0.isAdopted(by: timeline.me) }
+    available = primaries.filter { $0.adoptable == true && !$0.isAdopted(by: timeline.me) }
     var known = Set<String>()
     contacts = primaries.compactMap(\.owner).filter {
       $0.id != timeline.me?.id && known.insert($0.id).inserted
@@ -63,6 +67,7 @@ struct PetSocialPages: View {
   let adoption, keeper: (PetChannel) -> Void
   let chat: (TrialPerson) -> Void
   let read: (TrialMessage) -> Void
+  let updateAccount: (PetAccountChange) async throws -> Void
   let logout: () -> Void
   let refresh: () async -> Void
   let retry: () -> Void
@@ -122,17 +127,11 @@ struct PetSocialPages: View {
                          loading: timeline.nextCursor != nil, failed: failed, retry: retry)
       }
       .sheet(isPresented: $settings) {
-        NavigationStack {
-          VStack(alignment: .leading, spacing: 24) {
-            PetAppearanceOptions(compact: false)
-            Button(role: .destructive) { settings = false; logout() } label: {
-              Label("退出登录", systemImage: "rectangle.portrait.and.arrow.right")
-                .frame(maxWidth: .infinity, minHeight: 48)
-            }.background(PetPalette.surface, in: RoundedRectangle(cornerRadius: 14))
-            Spacer()
-          }.padding().background(PetPalette.canvas).navigationTitle("设置")
-            .toolbar { Button("完成") { settings = false } }
-        }.presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
+        PetAccountSettings(username: timeline.username, nickname: timeline.me?.nickname ?? "",
+                           update: updateAccount) {
+          settings = false
+          logout()
+        }
       }
   }
 
@@ -160,7 +159,7 @@ struct PetSocialPages: View {
           HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 7) {
               Text(pet.displayName).font(.title.bold())
-              Text(pet.species).font(.subheadline.weight(.medium)).foregroundStyle(PetPalette.leafInk)
+              Text(pet.directorySummary).font(.subheadline.weight(.medium)).foregroundStyle(PetPalette.leafInk)
             }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
             if !typeSize.isAccessibilitySize {
               Color.clear.frame(maxWidth: .infinity).overlay {
@@ -200,7 +199,7 @@ struct PetSocialPages: View {
                 portrait(pet, size: 48)
                 VStack(alignment: .leading, spacing: 3) {
                   Text(pet.displayName).font(.headline)
-                  Text(pet.species).font(.subheadline).foregroundStyle(PetPalette.secondary)
+                  Text(pet.directorySummary).font(.subheadline).foregroundStyle(PetPalette.secondary)
                 }
                 Spacer()
               }.contentShape(Rectangle())
@@ -343,7 +342,7 @@ struct PetSocialPages: View {
         .background(LinearGradient(colors: [PetPalette.parchment, PetPalette.profileGlow],
                                    startPoint: .topLeading, endPoint: .bottomTrailing))
       HStack {
-        metric(library.owned.count, "认养", filter: "认养")
+        metric(library.adopted.count, "认养", filter: "认养")
         Divider().frame(height: 22)
         metric(library.saved.count, "收藏", filter: "收藏")
         Divider().frame(height: 22)
@@ -352,12 +351,35 @@ struct PetSocialPages: View {
     }.background(PetPalette.surface).clipShape(.rect(cornerRadius: 22))
     sections([("收藏", "收藏"), ("点赞", "喜欢"), ("认养", "认养")], selected: $filter)
     if filter == "认养" {
-      ForEach(library.owned) { pet in
-        Button { keeper(pet) } label: {
-          HStack { portrait(pet, size: 48); row(symbol: nil, title: pet.displayName, detail: "查看小比兜照看记录") }
-        }.buttonStyle(.plain)
+      ForEach(library.adopted) { pet in
+        HStack {
+          Button { adoption(pet) } label: {
+            HStack { portrait(pet, size: 48); row(symbol: nil, title: pet.displayName, detail: pet.memberNames ?? "查看认养信息") }
+          }.buttonStyle(.plain).accessibilityIdentifier("member.adopted." + pet.id)
+          if pet.owner?.id == timeline.me?.id {
+            Button("小比兜") { keeper(pet) }.buttonStyle(.bordered)
+          } else {
+            Button("看作品") { open(pet, timeline.groups.filter { $0.petIdentity == pet.id }) }.buttonStyle(.bordered)
+          }
+        }
       }
-      if library.owned.isEmpty && timeline.nextCursor == nil { empty("还没有认养的爱宠", "pawprint") }
+      if library.adopted.isEmpty && timeline.nextCursor == nil { empty("还没有认养的爱宠", "pawprint") }
+      if !library.available.isEmpty {
+        Text("可认养的爱宠").font(.headline)
+        // A pet keeps its ID when it moves to the adopted list. Keep the two sets
+        // of rows in separate lazy layouts so a move can't reuse the previous button.
+        LazyVStack(alignment: .leading, spacing: 16) {
+          ForEach(library.available) { pet in
+            Button { adoption(pet) } label: {
+              HStack {
+                portrait(pet, size: 48)
+                row(symbol: nil, title: pet.displayName, detail: pet.directorySummary)
+                Text("免费认养").font(.subheadline.bold()).foregroundStyle(PetPalette.accent)
+              }
+            }.buttonStyle(.plain).accessibilityIdentifier("member.adopt." + pet.id)
+          }
+        }
+      }
     } else {
       let items = filter == "收藏" ? library.saved : library.liked
       if items.isEmpty && timeline.nextCursor == nil { empty(filter == "收藏" ? "暂无收藏" : "还没有喜欢的作品", "heart") }

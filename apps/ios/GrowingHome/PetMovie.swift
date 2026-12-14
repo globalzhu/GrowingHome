@@ -20,7 +20,6 @@ enum TrialMediaAudio {
 /// One visible player, one upcoming work and one recently viewed work.
 @MainActor final class TrialPlayback: ObservableObject {
   static let bloom = Bundle.main.url(forResource: "Bloom", withExtension: "mp4")!
-  static let opening = Bundle.main.url(forResource: "asset-09127c0020798c9876ffa2b50ca5dbdeed1414fc455274572d058dd8c41785c7", withExtension: "mp4") ?? bloom
   private(set) var player = AVPlayer()
   fileprivate var prepared: (url: URL, player: AVPlayer, card: String?)?
   private var previous: (url: URL, player: AVPlayer)?
@@ -305,7 +304,7 @@ enum TrialMediaAudio {
     startBufferedItemIfNeeded(item)
     #if DEBUG
       #if canImport(UIKit)
-        if url == Self.opening && PetPlaybackProbe.enabled && PetPlaybackProbe.openingFrame == nil {
+        if PetPlaybackProbe.enabled && PetPlaybackProbe.openingFrame == nil {
           PetPlaybackProbe.openingFrame = ProcessInfo.processInfo.systemUptime - PetPlaybackProbe.appStart
         }
       #endif

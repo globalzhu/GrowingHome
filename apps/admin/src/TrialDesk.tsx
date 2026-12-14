@@ -203,6 +203,19 @@ function Editor({ pet, desk }: { pet: TrialPet; desk: Desk }) {
       <h2>
         {pet.species} · {pet.content.name}
       </h2>
+      {content.members && (
+        <fieldset>
+          <legend>饲养单元成员 · {content.members.length} 只</legend>
+          {content.members.map((name, index) => (
+            <label key={index}>
+              成员 {index + 1}
+              <input required maxLength={30} value={name} onChange={(e) =>
+                field("members", content.members!.map((old, i) => i === index ? e.target.value : old))} />
+            </label>
+          ))}
+          <p>单元共用一个爱宠账号、直播间和认养入口。成员名称不可重复。</p>
+        </fieldset>
+      )}
       <fieldset>
         <legend>认养设置</legend>
         <label>
@@ -213,6 +226,7 @@ function Editor({ pet, desk }: { pet: TrialPet; desk: Desk }) {
           />
           开放认养
         </label>
+        <p>开启后，多位会员可免费认养。关闭仅暂停新增。下方指定的认养人会公开展示并可记录照护，设备操作需在饲养单元另行授权。</p>
         <label>
           查找注册用户（昵称或公开 ID）
           <input value={query} onChange={(e) => search(e.target.value)} />
@@ -328,7 +342,7 @@ function Editor({ pet, desk }: { pet: TrialPet; desk: Desk }) {
           />
         </label>
       )}
-      <label>
+      {!content.members && <label>
         演示设备绑定
         <select
           value={content.binding}
@@ -340,7 +354,7 @@ function Editor({ pet, desk }: { pet: TrialPet; desk: Desk }) {
           <option value="feeder">虚拟喂食器</option>
           {pet.species !== "孔雀鱼" && <option value="lamp">虚拟互动灯</option>}
         </select>
-      </label>
+      </label>}
       <label>
         <input
           type="checkbox"

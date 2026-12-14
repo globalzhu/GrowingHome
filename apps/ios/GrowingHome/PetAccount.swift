@@ -36,7 +36,7 @@ struct PetAccount: View {
     return input.wholeMatch(of: #/(?:\+[1-9][0-9]{7,14}|1[3-9][0-9]{9})/#) != nil
   }
   private var validPass: Bool {
-    (8...128).contains(password.count)
+    (8...128).contains(password.utf16.count)
       && (!register
         || (password.range(of: "[a-zA-Z]", options: .regularExpression) != nil
           && password.range(of: "[0-9]", options: .regularExpression) != nil))

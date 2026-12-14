@@ -12,7 +12,7 @@ export async function trialCatalog(c: Context) {
     const items = await c.sql(
       `select id,species,revision,published,content,adoptable,adopter,sort_order as rank
        from gh_trial_pets where ($1::bigint is null or (sort_order,id)>($1,$2))
-       and ($3='' or strpos(lower(concat_ws(' ',id,species,content->>'name',content->>'title')),lower($3))>0)
+       and ($3='' or strpos(lower(concat_ws(' ',id,species,content->>'name',content->>'members',content->>'title')),lower($3))>0)
        order by sort_order,id limit $4`,
       after,
     );

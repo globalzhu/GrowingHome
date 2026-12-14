@@ -7,6 +7,8 @@ type Publication = {
   enabled: boolean;
   pets: string[];
   choices: Choice[];
+  account: string | null;
+  memberCount: number;
   cameras: Choice[];
   online: boolean;
   water?: { asset: string; at: number; celsius: number }[];
@@ -23,6 +25,9 @@ export function UnitLive({ desk, unit }: { desk: Desk; unit: string }) {
       revision: number;
       json: string;
     }>();
+  const [accountName, setAccountName] = useState("");
+  const [names, setNames] = useState("");
+  const members = names.split(/[、，,]/).map((s) => s.trim()).filter(Boolean);
   const version = useRef(0);
   const form = draft ?? data;
   const staleDraft = draft !== undefined && draft.revision !== data?.revision;
@@ -146,6 +151,26 @@ export function UnitLive({ desk, unit }: { desk: Desk; unit: string }) {
               在设备台账确认 C110
               已入库且检测正常，再在本单元套装里将其设为「选用」。
             </p>
+          )}
+          {!data.account && data.memberCount > 0 && data.memberCount <= 100 && !data.pets.length && (
+            <fieldset>
+              <legend>为本饲养单元建立爱宠账号</legend>
+              <label>账号名称<input value={accountName} maxLength={30} onChange={e => setAccountName(e.target.value)} /></label>
+              <label>成员姓名（共 {data.memberCount} 只，用顿号分隔）
+                <input value={names} onChange={e => setNames(e.target.value)} />
+              </label>
+              <button type="button" disabled={!accountName.trim() || members.length !== data.memberCount ||
+                new Set(members).size !== members.length || members.some(s => s.length > 30)}
+                onClick={async () => {
+                  setBusy(true);
+                  try {
+                    await desk.api("unitPetCreate", {name: accountName.trim(), members}, unit);
+                    await read();
+                    setMessage("已建立未发布的账号。请在爱宠管理中编辑作品、认养和发布状态。");
+                  } catch { setMessage("请刷新后核对该单元的成员数量和账号。"); }
+                  finally { setBusy(false); }
+                }}>建立账号草稿</button>
+            </fieldset>
           )}
           <fieldset>
             <legend>向已登录用户开放直播的爱宠主页（可留空）</legend>

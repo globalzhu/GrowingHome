@@ -52,7 +52,8 @@ struct PetWorkProfile: View {
     }
     return available.filter { card in
       (filter == "全部" || kind(card) == filter) &&
-        (term.isEmpty || (card.title ?? "").localizedCaseInsensitiveContains(term) ||
+        (term.isEmpty || card.members?.contains { $0.localizedCaseInsensitiveContains(term) } == true ||
+          (card.title ?? "").localizedCaseInsensitiveContains(term) ||
           (card.intro ?? "").localizedCaseInsensitiveContains(term))
     }
   }
@@ -69,11 +70,11 @@ struct PetWorkProfile: View {
           searching.toggle()
           if searching { editing = true } else { query = "" }
         } label: { Image(systemName: searching ? "xmark" : "magnifyingglass") }
-          .accessibilityLabel(searching ? "关闭作品搜索" : "搜索这只爱宠的作品")
+          .accessibilityLabel(searching ? "关闭作品搜索" : "搜索主页作品")
           .accessibilityIdentifier("profile.search")
       }.buttonStyle(ProfileToolbarButton()).padding(.horizontal, 8)
       if searching {
-        TextField("搜索作品标题或简介", text: $query).focused($editing)
+        TextField(pet.memberNames == nil ? "搜索作品标题或简介" : "搜索同缸成员、作品标题或简介", text: $query).focused($editing)
           .textFieldStyle(.roundedBorder).submitLabel(.search).padding(.horizontal).padding(.bottom, 8)
           .accessibilityIdentifier("profile.query")
       }
@@ -133,7 +134,7 @@ struct PetWorkProfile: View {
           .frame(width: 76, height: 76)
         VStack(alignment: .leading, spacing: 5) {
           Text(pet.displayName).font(.largeTitle.bold())
-          Text(pet.species).font(.subheadline.weight(.medium))
+          Text(pet.speciesSummary).font(.subheadline.weight(.medium))
         }.foregroundStyle(.white)
       }.padding(18)
     }.frame(height: 192).clipped()
@@ -146,13 +147,21 @@ struct PetWorkProfile: View {
         metric(works.reduce(0) { $0 + $1.hearts }, "获赞")
         metric(works.reduce(0) { $0 + ($1.saves ?? 0) }, "被收藏")
       }
+      if let names = pet.memberNames {
+        Label("同缸成员  " + names, systemImage: "tortoise.fill")
+          .font(.subheadline.weight(.semibold)).foregroundStyle(PetPalette.leafInk)
+          .padding(.horizontal, 12).padding(.vertical, 8)
+          .background(PetPalette.leafWash, in: .rect(cornerRadius: 12))
+          .accessibilityIdentifier("profile.members")
+      }
       if let intro = (primary ?? fetchedPet)?.intro, !intro.isEmpty {
         Text(intro).font(.subheadline).fixedSize(horizontal: false, vertical: true)
       }
       HStack(spacing: 10) {
+        let available = pet.adoptable == true && !pet.isAdopted(by: timeline.me)
         Button { adopt(pet) } label: {
-          Label(pet.owner.map { "认养人 · " + $0.nickname } ?? pet.adoption ?? "认养信息",
-                systemImage: "person.crop.circle").lineLimit(2)
+          Label(available ? "免费认养" : pet.adoptionLabel(for: timeline.me),
+                systemImage: pet.isAdopted(by: timeline.me) ? "heart.fill" : "heart").lineLimit(2)
         }.accessibilityIdentifier("profile.adoption")
         Button { keeper(pet) } label: { Label("小比兜", systemImage: "sun.max") }
           .accessibilityIdentifier("profile.keeper")

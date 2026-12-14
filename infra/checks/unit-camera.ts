@@ -16,6 +16,7 @@ import {
 } from "../../services/api/base";
 import { equipment } from "../../services/api/equipment";
 import { unitKits } from "../../services/api/unit-kits";
+import { edgePoll, powerAdmin } from "../../services/api/unit-power";
 import { server } from "../../services/api/server";
 import { inviteDigest } from "../../services/api/mobile-trial";
 
@@ -38,15 +39,22 @@ const db = await database(),
 const invite = nonce().slice(0, 16).toUpperCase(),
   email = "viewer@example.invalid",
   password = "View-" + nonce() + "2";
-await db.tx(async (sql) => {
-  const c = {
+function fixtureAdmin(sql: Context["sql"]): Context {
+  return {
     sql,
     env,
     now: Date.now(),
     staff: { actor: "admin" },
     params: {},
     query: {},
-  } as Context;
+    headers: {},
+    body: {},
+    raw: "",
+    ip: "127.0.0.1",
+  };
+}
+await db.tx(async (sql) => {
+  const c = fixtureAdmin(sql);
   for (const [plan, model] of [
     ["GH-002", "玻璃缸"],
     ["GH-005", "Tapo C110"],
@@ -245,6 +253,61 @@ let edge: ReturnType<typeof spawn> | undefined;
 const exec = promisify(execFile),
   ffmpeg = process.env.FFMPEG ?? "ffmpeg";
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+// Isolated outlet simulator. Exercise the regular grant, queue and edge
+// readback path without any gateway credentials or device network calls.
+async function powerFixture(adopter: string) {
+  const strip = "fixture-strip", device = "fixture-switch";
+  const assets = ["heater", "pump", "lamp"];
+  const ids = [strip, ...assets];
+  const temporaryPlans: string[] = [];
+  const { key, parts } = await db.tx(async (sql) => {
+    const [kit] = await sql("select data->'parts' parts from gh_unit_kits where id=$1", [unit]);
+    for (const [i, id] of ids.entries()) {
+      const plan = ["GH-039", "GH-027", "GH-044", "GH-045"][i];
+      const location = "摄像头验收缸" + (i
+        ? ` · 排插 ${strip} · 插孔 ${i} · 涂鸦 ${device} / switch_${i}`
+        : ` · 涂鸦 CT3AM · ${device}`);
+      const added = await sql("insert into equipment_plans values($1,1,'{}') on conflict do nothing returning id", [plan]);
+      if (added.length) temporaryPlans.push(plan);
+      await sql("insert into equipment_assets values($1,$2,$3)", [id, plan, JSON.stringify({ state: "installed", location })]);
+    }
+    await sql("update gh_unit_kits set data=jsonb_set(data,'{parts}',(data->'parts')||$2::jsonb) where id=$1",
+      [unit, JSON.stringify(ids.map(asset => ({ asset, role: "use" })))]);
+    const c = { ...fixtureAdmin(sql), params: { id: unit } };
+    const pair = await powerAdmin("unitPowerPair", { ...c, body: { strip, device, assets } });
+    assert.ok(pair && "key" in pair);
+    await powerAdmin("unitPowerAdopt", { ...c, body: { previous: null, adopter } });
+    return { key: pair.key, parts: kit.parts };
+  });
+  const states = [false, true, false];
+  let receipt: { id: string; status: string } | undefined;
+  let stop = false;
+  const loop = (async () => {
+    while (!stop) {
+      const at = Date.now();
+      const { command } = await db.tx(sql => edgePoll(sql, "Bearer " + key,
+        { device, at, states, heatReady: false, receipt }, at));
+      receipt = undefined;
+      if (command) {
+        states[command.outlet - 1] = command.on;
+        receipt = { id: command.id, status: "confirmed" };
+      }
+      await pause(600);
+    }
+  })();
+  return async () => {
+    stop = true;
+    await loop;
+    await db.tx(async (sql) => {
+      await sql("delete from gh_unit_switch_requests where kit_id=$1", [unit]);
+      await sql("delete from gh_unit_power where kit_id=$1", [unit]);
+      await sql("update gh_unit_kits set data=jsonb_set(data,'{parts}',$2::jsonb) where id=$1", [unit, JSON.stringify(parts)]);
+      await sql("delete from equipment_assets where id=any($1::text[])", [ids]);
+      await sql("delete from equipment_plans where id=any($1::text[])", [temporaryPlans]);
+    });
+    return states;
+  };
+}
 try {
   const context = await browser.newContext();
   const page = await context.newPage();
@@ -610,6 +673,10 @@ try {
   console.log(
     "PASS scoped keeper memories, shared daily film decoded, owner-only evidence reply and idempotent history",
   );
+  const stopPower = await powerFixture(home.me.id);
+  const scoped = await (await call("unit-power?pet=razor&channel=" + room.channel, token)).json();
+  assert.equal(scoped.channel, room.channel);
+  assert.equal(scoped.units[0].kit, unit);
   if (process.argv.includes("--ios")) {
     const file = join(tmp, "ui.json");
     await writeFile(
@@ -635,7 +702,12 @@ try {
         },
       },
     );
-    assert.equal(await new Promise((r) => run.once("exit", r)), 0);
+    const result = await new Promise((r) => run.once("exit", r));
+    const finalStates = await stopPower();
+    assert.equal(result, 0);
+    assert.deepEqual(finalStates, [false, true, true]);
+  } else {
+    assert.deepEqual(await stopPower(), [false, true, false]);
   }
   const stopped = new Promise(resolve => edge!.once("exit", resolve));
   edge.kill();

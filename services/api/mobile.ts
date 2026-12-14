@@ -9,6 +9,7 @@ import { edgePoll, memberPower } from "./unit-power";
 import { liveDirectory, liveRoom } from "./unit-live";
 import type { Express } from "express";
 import { z } from "zod";
+import { trialInteraction } from "../../packages/contracts/mobile-trial";
 import {
   DAY,
   day,
@@ -22,6 +23,8 @@ import {
 } from "./base";
 import type { Store } from "./db";
 import { hash, verify } from "./password";
+import { mobilePassword } from "../../packages/contracts/mobile-account";
+import { requireMobilePassword, updateMobileNickname, updateMobilePassword } from "./mobile-account";
 
 import { conversation, ensureProfile } from "./trial-people";
 import { trialAction, trialHome as home, inviteDigest } from "./mobile-trial";
@@ -37,22 +40,8 @@ const credentials = z.strictObject({
     .min(4)
     .max(254)
     .transform((s) => s.toLowerCase()),
-  password: z.string().min(8).max(128),
+  password: mobilePassword,
   invite: z.string().trim().max(32).optional(),
-});
-const action = z.strictObject({
-  group: z.string().regex(/^[a-z0-9-]{1,40}$/),
-  kind: z.enum([
-    "heart",
-    "unheart",
-    "save",
-    "unsave",
-    "follow",
-    "unfollow",
-    "feed",
-    "light",
-  ]),
-  request: z.uuid().optional(),
 });
 const digest = (token: string) => sha("gh-mobile-v1:" + token);
 
@@ -117,13 +106,7 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
         const result = await db.tx(async (sql) => {
           let uid = uuid() as string;
           if (register) {
-            if (
-              password.toLowerCase() === username ||
-              !/\d/.test(password) ||
-              !/[a-zA-Z]/.test(password) ||
-              /^(password|qwerty|abc123|123456|admin)\d*$/i.test(password)
-            )
-              deny(422, "WEAK_PASSWORD");
+            requireMobilePassword(username, password);
             if (
               (
                 await sql(
@@ -200,6 +183,8 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
           "POST /send",
           "POST /interact",
           "POST /read",
+          "POST /account/nickname",
+          "POST /account/password",
           "POST /logout",
         ].includes(route)
       )
@@ -212,15 +197,19 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
         | NonNullable<Awaited<ReturnType<typeof prepareQuestion>>["job"]>
         | undefined;
       const result = await db.tx(async (sql) => {
-        const [u] = await sql(
+        const [u] = await sql<{ id: string; user_id: string; username: string }>(
           `select s.id,s.user_id,a.username from sessions s join gh_app_accounts a on s.user_id=a.user_id
           join users u on u.id=s.user_id where s.access_hash=$1 and s.access_until>$2 and u.deletion_ms is null
           and not exists(select 1 from customer_bans where user_id=u.id)`,
           [digest(token), now],
         );
         if (!u) deny(401, "SIGN_IN");
+        if (route === "POST /account/nickname")
+          return updateMobileNickname(sql, u.user_id, req.body);
+        if (route === "POST /account/password")
+          return updateMobilePassword(sql, u, req.body, now, env.secret);
         if (route === "GET /unit-power" || route === "POST /unit-power/switch")
-          return memberPower(sql, u.user_id, now, route.startsWith("POST") ? req.body : undefined);
+          return memberPower(sql, u.user_id, now, route.startsWith("POST") ? req.body : undefined, req.query);
         if (route === "GET /search") return searchTrialCatalogue(sql, u.user_id, env.secret, req.query);
         if (route === "GET /keeper")
           return keeperHome(
@@ -259,7 +248,7 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
             now,
           );
         if (route === "POST /interact") {
-          const { group, kind, request } = action.parse(req.body);
+          const { group, kind, request } = trialInteraction.parse(req.body);
           await trialAction(sql, u.user_id, group, kind, request, today, now);
         }
         if (route === "POST /read") {
@@ -275,6 +264,7 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
             ? await trialFeedPage(sql, limit, after) : undefined;
         return home(sql, u.user_id, u.username, today, selection);
       });
+      if (result instanceof Failure) throw result;
       res.json(question ? await answerQuestion(db, question) : result);
     } catch (e) {
       if (e instanceof Failure) res.status(e.status).json({ code: e.code });

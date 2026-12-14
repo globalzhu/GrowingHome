@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { createServer, request } from "node:http";
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { chromium } from "playwright-core";
 import { uploadTrialMedia } from "../../services/api/trial-media";
 import { database } from "../../services/api/db";
@@ -37,9 +37,8 @@ const out = checkOnly ? root + "/check-" + fixture : root;
 await mkdir(out, { recursive: true, mode: 0o700 });
 let elapsed = 0;
 const db = await database();
-const iosMedia = "apps/ios/GrowingHome/";
-const opening = (await readdir(iosMedia)).find(name => /^asset-.*\.mp4$/.test(name))!;
-const fixtureClip = await uploadTrialMedia(out, "mp4", (await readFile(iosMedia+opening)).toString("base64"));
+const opening = "infra/checks/fixtures/editorial.mp4";
+const fixtureClip = await uploadTrialMedia(out, "mp4", (await readFile(opening)).toString("base64"));
 await db.tx(async sql => {
   await sql("update gh_trial_pets set content=jsonb_set(content,'{clip}',to_jsonb($1::text)) where content->>'format'='video'",[fixtureClip.name]);
   await sql(`update gh_trial_pets set content=jsonb_set(content,'{sound}','{"mode":"preset","preset":"nest"}'::jsonb) where content->>'format'='album'`);
@@ -460,7 +459,7 @@ try {
     );
   }
   if (publicationUI) {
-    publicationStep = publicationBrowser(page, base, iosMedia + opening);
+    publicationStep = publicationBrowser(page, base, opening);
     console.log("READY · isolated publication browser");
     await new Promise<void>(resolve => { process.once("SIGTERM", resolve); });
   }

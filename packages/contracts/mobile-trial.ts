@@ -1,7 +1,26 @@
 import { z } from "zod";
 import { trialSound } from "./trial-sound";
+export const trialInteraction = z.strictObject({
+  group: z.string().regex(/^[a-z0-9-]{1,40}$/),
+  kind: z.enum([
+    "heart",
+    "unheart",
+    "save",
+    "unsave",
+    "follow",
+    "unfollow",
+    "adopt",
+    "unadopt",
+    "feed",
+    "light",
+  ]),
+  request: z.uuid().optional(),
+});
 const short = (n: number) => z.string().trim().min(1).max(n);
+const memberNames = z.array(short(30)).min(1).max(100)
+  .refine((names) => new Set(names).size === names.length);
 export const trialContent = z.strictObject({
+  members: memberNames.optional(),
   name: short(30),
   title: short(80),
   intro: short(240),
@@ -100,6 +119,13 @@ export function trialRoutes(route: typeof import("./registry").route) {
       z.strictObject({ review: z.uuid(), accept: z.boolean() }),
       z.object({ ok: z.boolean() }),
     ),
+    unitPetCreate: route(
+      "post",
+      "/admin/v1/unit-pet/{id}",
+      "staff",
+      z.strictObject({ name: short(30), members: memberNames }),
+      z.object({ id: z.string() }),
+    ),
     unitLiveRead: route(
       "get",
       "/admin/v1/unit-live/{id}",
@@ -111,6 +137,8 @@ export function trialRoutes(route: typeof import("./registry").route) {
         enabled: z.boolean(),
         pets: z.array(z.string()),
         choices: z.array(z.object({ id: z.string(), name: z.string() })),
+        account: z.string().nullable(),
+        memberCount: z.int().nonnegative(),
         cameras: z.array(z.object({ id: z.string(), name: z.string() })),
         online: z.boolean(),
         water: z.array(z.object({ asset: z.string(), at: z.number(), celsius: z.number() })),

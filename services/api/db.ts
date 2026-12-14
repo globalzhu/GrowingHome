@@ -25,7 +25,7 @@ export async function database(location?: string): Promise<Store> {
 async function openStore(location?: string): Promise<Store> {
   const dir = fileURLToPath(new URL("./migrations/", import.meta.url));
   const migrations = readdirSync(dir)
-    .filter((n) => n.endsWith(".sql"))
+    .filter((n) => n.endsWith(".sql") && (n !== "093_trial_examples.sql" || process.env.NODE_ENV !== "production"))
     .sort()
     .map((n) => readFileSync(dir + n, "utf8"));
   if (location?.startsWith("postgres")) {

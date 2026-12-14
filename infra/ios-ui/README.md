@@ -20,3 +20,30 @@
 本机内存夹具为每轮邮箱和手机号注册分别签发单次码。`testPhoneInvitationAndPrivateInbox` 使用夹具文件中的 `phoneInvite` 注册手机号、检查新账号的消息列表、验证另一手机号用同码注册失败，再用原手机号登录。`testSearchEmptyResultsAndAppearancePersistence` 检查清除无结果查询后恢复爱宠列表，并在重启后核对主题选中状态。两项均在隔离模式下运行。
 
 给 `infra/checks/mobile-trial-fixture.ts` 传入 `--scale` 会在本机内存库加入 360 只爱宠和 6,000 条含发布及下架状态的作品。`testLargeCatalogueGuestPagingAndMemberSearch` 验证游客跨过第 24 张卡片、反向滑回、收藏时登录并回到原片。随后在会员搜索中翻页、快速改词，核对未发布的第 6,000 条作品不可见，打开已发布的第 5,995 条作品并关注和收藏，再回到原片并从个人收藏重开该作品。夹具计数器同时核对首页续页、搜索分页、互动应答大小，以及这些操作是否触发整库读取。
+
+### 账号设置
+
+模拟器上的 App 需要钥匙串权限。使用 Xcode 构建本机 Debug 包，保留模拟器签名。临时的 `temporary.entitlements` 只供此包使用，设置 `application-identifier` 为 `SIMULATOR0.org.growinghome.ios`，`keychain-access-groups` 数组只包含同一个字符串。下面命令中的 `workdir` 为放置该文件的本机临时目录。
+
+```sh
+xcodebuild -project apps/ios/GrowingHome.xcodeproj -scheme GrowingHome \
+  -sdk iphonesimulator -configuration Debug -jobs 2 -destination 'generic/platform=iOS Simulator' \
+  CODE_SIGN_IDENTITY=- GH_API_ORIGIN=https://petgrowing.com \
+  GH_ENTITLEMENTS_FILE="$workdir/temporary.entitlements" -derivedDataPath "$workdir/app" build
+```
+
+`testAccountSettings` 仅通过模拟器单独运行。为它指定本机内存库的 `GH_TRIAL_LOCAL_PORT`，并把未使用的夹具文件路径传给 `GH_UI_FIXTURE_FILE`。该用例先核对隔离首页水印，再注册一次性账号，进入「我 → 设置」，检查昵称清空与保存、密码隐藏与二次确认，最后用新密码重新登录并核对昵称。它和 `testInvitedMemberJourney` 应使用不同的单次码。
+
+`tests/mobile-account.test.ts` 在独立内存库验证 `POST /app/v1/account/nickname` 和 `POST /app/v1/account/password`。昵称限 1–24 个字符，改名保留原公开 ID。修改密码要求提供当前密码，校验通过后其他会话失效，本机保持登录。10 分钟内连续 5 次输错当前密码后，暂时不能继续尝试改密。
+
+### 自助认养
+
+`testSharedAdoptionAndRelease` 使用模拟器和本机内存夹具的访客账号，核对首页水印后，从「我 → 认养」认养已在 PC 端开放的小锦。用例检查「我的爱宠」中的作品和认养状态，取消认养后回到个人页确认可再次认养。
+
+`testRelatedFeedReturn` 在同一类隔离夹具上测试「遇见」。先从视频进入相关作品并纵向切换，返回核对原作品。再从图文的第二张进入，纵向切换后返回，核对原图页和底部导航。两个用例都要求模拟器使用本地夹具的端口和水印。线上不发布这些示例账号。
+
+### 直播间设备操作
+
+运行 `GH_CAMERA_SIM="$SIM_UDID" FFMPEG="$FFMPEG" node_modules/.bin/tsx infra/checks/unit-camera.ts --ios`，指定已启动并装有 Debug 版的隔离模拟器和本机 FFmpeg 路径。可用 `GH_UI_TEST_OUTPUT` 单独指定测试构建与结果目录。脚本在内存库创建摄像头、同缸爱宠、会员和模拟排插，使用本机回环地址发送视频及排插读数。仅该模拟器用例可操作夹具中的设备。
+
+`testUnitCameraPlayback` 核对首页水印后登录，点预览进入直播间，展开设备面板，检查加热保护、取消氧气泵操作、开启照明灯并等待回读。收起面板时直播继续播放，返回后仍在原预览卡。服务端断言最终只有照明灯改变状态。

@@ -119,7 +119,7 @@ function ring(env: Runtime) {
   return map;
 }
 export async function unitLiveAdmin(
-  op: "unitLiveRead" | "unitLiveSave" | "unitKeeperPublish",
+  op: "unitPetCreate" | "unitLiveRead" | "unitLiveSave" | "unitKeeperPublish",
   c: Context,
 ) {
   if (c.staff?.actor !== "admin") deny(403, "FORBIDDEN");
@@ -129,6 +129,25 @@ export async function unitLiveAdmin(
     [kit],
   );
   if (!unit) deny(404, "NOT_FOUND");
+  if (op === "unitPetCreate") {
+    const { members, name } = c.body;
+    const { count, species, purpose } = unit.data.unit;
+    if (purpose !== "occupied" || count !== members.length) deny(422, "UNIT_MEMBERS");
+    if ((await c.sql("select 1 from gh_unit_live_pages where kit_id=$1", [kit])).length)
+      deny(409, "KIT_STALE");
+    const id = uuid();
+    const draft = {
+      name, members, title: name + "的日常", intro: members.join("、") + "住在这里。",
+      format: "live", clip: "", binding: "none", liveNote: "直播暂未开始",
+      pages: [{ image: "dawn", text: name }],
+    };
+    const added = await c.sql(
+      "insert into gh_trial_pets (id,kit_id,species,sort_order,published,content) values ($1,$2,$3,1,false,$4) on conflict do nothing returning id",
+      [id, kit, species, JSON.stringify(draft)],
+    );
+    if (!added.length) deny(409, "KIT_STALE");
+    return { id };
+  }
   if (op === "unitKeeperPublish") {
     const updated = await c.sql(
       "update gh_keeper_reels set visible=$3 where kit_id=$1 and id=$2 returning id",
@@ -144,9 +163,11 @@ export async function unitLiveAdmin(
     `select asset id,name from (${eligible}) e where kit=$1 order by asset`,
     [kit],
   );
+  const [account] = await c.sql("select id from gh_trial_pets where kit_id=$1", [kit]);
   const choices = await c.sql(
-    `select p.id,p.content->>'name' name from gh_trial_pets p left join gh_unit_live_pages m on m.pet_id=p.id where p.species=$1 and (m.kit_id is null or m.kit_id=$2) order by p.sort_order`,
-    [unit.data.unit.species, kit],
+    `select p.id,p.content->>'name' name from gh_trial_pets p left join gh_unit_live_pages m on m.pet_id=p.id where p.species=$1 and (m.kit_id is null or m.kit_id=$2)
+    and (p.kit_id=$2 or (p.kit_id is null and $3::text is null)) order by p.sort_order`,
+    [unit.data.unit.species, kit, account?.id ?? null],
   );
   if (op === "unitLiveRead")
     return {
@@ -159,6 +180,8 @@ export async function unitLiveAdmin(
         ])
       ).map((r) => r.pet_id),
       choices,
+      account: account?.id ?? null,
+      memberCount: unit.data.unit.purpose === "occupied" ? unit.data.unit.count : 0,
       cameras,
       water: await unitWater(c.sql, kit, c.now),
       reels: await c.sql(

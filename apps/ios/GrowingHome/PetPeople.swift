@@ -4,26 +4,93 @@ struct PetAdoption: View {
   let pet: PetChannel
   let timeline: PetTimeline
   let token: String
+  let busy: Bool
+  let change: (Bool) async throws -> PetChannel
+  @State private var confirmed: PetChannel?
+  @State private var submitting = false
+  @State private var confirmRelease = false
+  @State private var issue: String?
   @Environment(\.dismiss) private var dismiss
+  private var current: PetChannel { confirmed ?? pet }
+
   var body: some View {
     NavigationStack {
       List {
-        Section(pet.displayName) {
-          Text(pet.adoption ?? "暂不开放")
-          if let owner = pet.owner {
+        Section {
+          HStack(spacing: 14) {
+            PetPortrait(card: current, primary: current.petId == nil ? current : nil)
+              .frame(width: 64, height: 64).clipShape(Circle())
+            VStack(alignment: .leading, spacing: 4) {
+              Text(current.displayName).font(.title2.bold())
+              Text(current.speciesSummary).foregroundStyle(PetPalette.secondary)
+              if let names = current.memberNames {
+                Text(names).font(.subheadline.weight(.medium)).accessibilityIdentifier("adoption.members")
+              }
+            }
+          }
+          if let date = current.adoptedAt {
+            Label(confirmed == nil ? "已认养" : "认养成功", systemImage: "heart.fill")
+              .font(.headline).foregroundStyle(PetPalette.accent)
+            Text("从" + Date(timeIntervalSince1970: date / 1000).formatted(date: .long, time: .omitted)
+                 + "开始陪伴。打开「我的爱宠」就能看作品和直播。")
+            Button("取消认养", role: .destructive) { confirmRelease = true }
+              .disabled(submitting || busy).accessibilityIdentifier("adoption.release")
+              .confirmationDialog("确认取消对" + current.displayName + "的认养？",
+                                  isPresented: $confirmRelease, titleVisibility: .visible) {
+                Button("确认取消认养", role: .destructive) { submit(false) }
+                Button("继续陪伴", role: .cancel) {}
+              } message: { Text("取消后会清除本次认养时间，关注和收藏会保留。") }
+          } else {
+            if confirmed != nil { Label("已取消认养", systemImage: "checkmark.circle") }
+            if current.owner?.id == timeline.me?.id && current.owner != nil {
+              Label("你是公开认养人", systemImage: "heart.fill")
+            } else if current.adoptable == true {
+              if current.memberNames != nil {
+                Text("一次认养同缸的全部成员。在「我的爱宠」看大家的日常和直播，可与其他人一起陪伴，随时取消。")
+              } else {
+                Text("认养后，在「我的爱宠」看它的日常和直播。可以和其他人一起陪伴，随时取消。")
+              }
+              Text("线上认养免费，只有你能看到这条认养记录。实物归属不变，照护记录和设备操作需另行授权。")
+                .font(.footnote).foregroundStyle(PetPalette.secondary)
+              Button { submit(true) } label: {
+                Label("免费认养", systemImage: "heart").frame(maxWidth: .infinity)
+              }.buttonStyle(PetActionStyle()).disabled(submitting || busy).accessibilityIdentifier("adoption.confirm")
+            } else {
+              Text("暂未开放新的认养。")
+            }
+          }
+          if submitting { ProgressView("正在同步认养状态") }
+          if let issue { Text(issue).foregroundStyle(PetPalette.danger).font(.footnote) }
+        }
+        if let owner = current.owner {
+          Section("公开认养人") {
             NavigationLink {
               PublicCompanion(person: owner, timeline: timeline, token: token)
             } label: {
               Label(owner.nickname, systemImage: "person.crop.circle")
             }
-            .accessibilityIdentifier("adoption.owner")
-          } else {
-            Text(pet.adoption == "可认养" ? "由管理员确认并登记认养人。" : "目前没有公开的认养人。")
+            .disabled(submitting).accessibilityIdentifier("adoption.owner")
           }
         }
-      }.listStyle(.insetGrouped).scrollContentBackground(.hidden).background(PetPalette.canvas).navigationTitle("认养信息").toolbar {
-        ToolbarItem(placement: .topBarTrailing) { Button("关闭") { dismiss() } }
+      }.listStyle(.insetGrouped).scrollContentBackground(.hidden).background(PetPalette.canvas)
+        .navigationTitle("认养信息").navigationBarTitleDisplayMode(.inline).toolbar {
+        ToolbarItem(placement: .topBarTrailing) { Button("关闭") { dismiss() }.disabled(submitting) }
       }
+    }.interactiveDismissDisabled(submitting)
+  }
+
+  private func submit(_ adopt: Bool) {
+    guard !submitting else { return }
+    submitting = true
+    issue = nil
+    Task {
+      defer { submitting = false }
+      do { confirmed = try await change(adopt) }
+      catch PetService.Issue.api("ADOPTION_CLOSED") { issue = "已暂停新认养，请稍后再来。" }
+      catch PetService.Issue.api("GROUP_CLOSED") { issue = "爱宠主页已下架，请关闭后刷新。" }
+      catch PetService.Issue.api("SIGN_IN") { issue = "登录已过期，请关闭后重新登录。" }
+      catch PetService.Issue.api("BUSY") { issue = "正在同步，请稍后重试。" }
+      catch { issue = "暂时无法确认结果，请检查网络后重试。" }
     }
   }
 }
@@ -40,7 +107,7 @@ struct PublicCompanion: View {
       Section("认养的爱宠") {
         if timeline.nextCursor != nil { ProgressView("正在加载完整目录") }
         ForEach(timeline.groups.filter { $0.petId == nil && $0.owner?.id == person.id }) {
-          Text($0.displayName + " · " + $0.species)
+          Text($0.displayName + " · " + $0.directorySummary)
         }
       }
       if timeline.me?.id != person.id {

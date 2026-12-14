@@ -28,7 +28,6 @@ struct PetFeed: View {
     case search, library
     var id: String { rawValue }
   }
-  @State private var showPower = false
   @State private var contextPet: PetChannel?
   @AppStorage(TrialMediaAudio.muteKey) private var muted = false
   @State private var clean = false
@@ -42,6 +41,7 @@ struct PetFeed: View {
   private var canPlay: Bool { scene == .active && !paused && !sheet && panel == nil && !authorOpen && contextPet == nil }
   @State private var panel: Panel?
   @State private var searchAfterLogin = false
+  @State private var adoptionAfterLogin: String?
   private struct SearchOrigin {
     let tab: Tab
     let mode: FeedMode
@@ -77,6 +77,19 @@ struct PetFeed: View {
   @State private var rooms: [FeedLiveRoom] = []
   @State private var liveCards = PetFeedCards()
   @State private var discoverCards = PetFeedCards()
+  @State private var recommendations = FeedRecommendations()
+  @State private var visibleSince = ProcessInfo.processInfo.systemUptime
+  private struct WorkOrigin {
+    let id: String
+    let album: (card: String, page: Int, direction: Int)?
+    let expanded: String?
+  }
+  @State private var workOrigin: WorkOrigin?
+  @State private var relatedCards = PetFeedCards()
+  private var browsingRelated: Bool { workOrigin != nil && profileOrigin == nil }
+  private var canEnterWork: Bool {
+    feedMode == .discover && workOrigin == nil && searchOrigin == nil && profileOrigin == nil
+  }
   @State private var memberLiveCards: [String: PetFeedCards] = [:]
   @State private var paused = false
   @State private var sheet = false
@@ -113,7 +126,7 @@ struct PetFeed: View {
   }
   private var cardList: PetFeedCards {
     switch feedMode {
-    case .discover: return searchPreview ?? discoverCards
+    case .discover: return searchPreview ?? (browsingRelated ? relatedCards : discoverCards)
     case .live: return liveCards
     case .mine:
       if let id = selectedPetID ?? memberPets.pets.first?.petIdentity, let cards = memberLiveCards[id] { return cards }
@@ -121,14 +134,23 @@ struct PetFeed: View {
     }
   }
 
-  private func rebuildLiveCards() {
+  private func rebuildLiveCards(rerank: Bool = false) {
     let live = rooms.compactMap { room in room.pets.first.map { room.card(for: $0) } }
     liveCards = PetFeedCards(live)
-    var mixed = allCards.channels
+    let order = rerank ? [] : discoverCards.ids
+    var mixed = recommendations.ordered(allCards.channels, member: timeline?.me, keeping: order)
+    if let origin = workOrigin {
+      if let anchor = allCards.exactCard(origin.id) {
+        relatedCards = FeedRecommendations.related(to: anchor, in: mixed, keeping: relatedCards.ids)
+      } else {
+        workOrigin = nil
+        relatedCards = PetFeedCards()
+      }
+    }
     for (index, card) in live.enumerated() {
       mixed.insert(card, at: min(1 + index * 5, mixed.count))
     }
-    discoverCards = live.isEmpty ? allCards : PetFeedCards(mixed)
+    discoverCards = PetFeedCards(mixed)
     var member: [String: PetFeedCards] = [:]
     for room in rooms {
       for pet in room.pets {
@@ -155,7 +177,7 @@ struct PetFeed: View {
   private var video: URL? {
     guard tab == .home, scene == .active, live == nil, keeperPet == nil, adoptionPet == nil, peer == nil
     else { return nil }
-    if timeline == nil { return TrialPlayback.opening }
+    if timeline == nil { return nil }
     guard let c = current, (c.format ?? "video") == "video" else { return nil }
     if let movie = movie(for: c) { return online || playback.source == movie || movie.isFileURL || playback.hasCompleteClip(movie) ? movie : nil }
     return TrialPlayback.bloom
@@ -164,7 +186,7 @@ struct PetFeed: View {
   private var feedContent: some View {
     GeometryReader { safe in
       GeometryReader { _ in
-        let bottom = safe.safeAreaInsets.bottom + 48
+        let bottom = safe.safeAreaInsets.bottom + (workOrigin == nil ? 48 : 8)
         ZStack {
           // Keep the bounded collection view across tab switches. Playback still stops
           // off Home. Backgrounding or a memory warning releases the hidden pager.
@@ -180,7 +202,9 @@ struct PetFeed: View {
             ZStack(alignment: .top) {
               Color.clear.allowsHitTesting(false)
               if !quiet {
-                header.padding(.top, max(30, safe.safeAreaInsets.top - 2))
+                Group {
+                  if browsingRelated { workHeader } else { header }
+                }.padding(.top, max(30, safe.safeAreaInsets.top - 2))
                   .background(alignment: .top) {
                     if overMedia {
                       LinearGradient(stops: [
@@ -212,7 +236,7 @@ struct PetFeed: View {
           }
         }
         .overlay(alignment: .bottom) {
-          if tab != .home || !quiet {
+          if tab != .home || (!quiet && workOrigin == nil) {
             footer.frame(height: 48).padding(.bottom, safe.safeAreaInsets.bottom)
               .background {
                 if overMedia {
@@ -287,6 +311,11 @@ struct PetFeed: View {
           returnPet = nil
           if searchAfterLogin && signedIn { panel = .search }
           searchAfterLogin = false
+          if let id = adoptionAfterLogin, signedIn {
+            adoptionPet = allCards.exactCard(id)
+            if adoptionPet == nil { notice = "未找到爱宠主页，请刷新后重试。" }
+          }
+          adoptionAfterLogin = nil
           errorText = nil
         }
       ) {
@@ -298,7 +327,10 @@ struct PetFeed: View {
       }
       .sheet(item: $adoptionPet, onDismiss: { Task { await load() } }) { c in
         if let token, let timeline {
-          PetAdoption(pet: c, timeline: timeline, token: token).foregroundStyle(PetPalette.text).tint(PetPalette.accent)
+          PetAdoption(pet: allCards.exactCard(c.petIdentity) ?? searchPreview?.exactCard(c.id) ?? c,
+                      timeline: timeline, token: token, busy: busy) { adopt in
+            try await changeAdoption(adopt, pet: c.petIdentity, token: token)
+          }.foregroundStyle(PetPalette.text).tint(PetPalette.accent)
         }
       }
   }
@@ -317,14 +349,11 @@ struct PetFeed: View {
         }
       }
       .fullScreenCover(item: $live) { c in
-        ZStack(alignment: .topLeading) {
+        Group {
           if let token {
-            UnitLivePlayer(pet: c.petIdentity, token: token, note: c.liveNote, title: c.displayName + "的直播间")
+            LiveRoomFeed(entry: c, rooms: rooms, token: token, close: { live = nil })
           }
-          Button { live = nil } label: {
-            Label("返回", systemImage: "chevron.left").padding(12).background(.black.opacity(0.55), in: Capsule())
-          }.foregroundStyle(.white).padding(.leading).accessibilityIdentifier("live.close")
-        }.background(Color.black)
+        }
         .safeAreaInset(edge: .bottom) {
           if let cap = c.capability {
             VStack(spacing: 3) {
@@ -426,18 +455,21 @@ struct PetFeed: View {
         updatePlayback()
       }
       .onChange(of: current?.id) {
+        visibleSince = ProcessInfo.processInfo.systemUptime
         paused = false
         clean = false
         resetBoost()
         updatePlayback()
         loadNextPageIfNeeded()
       }
-      .onChange(of: canPlay) { updatePlayback() }
+      .onChange(of: canPlay) {
+        visibleSince = ProcessInfo.processInfo.systemUptime
+        updatePlayback()
+      }
       .onChange(of: scene) { if scene != .active { resetBoost() } }
   }
   var body: some View {
     playbackChanges
-      .sheet(isPresented: $showPower) { if let token { UnitPowerPanel(token: token) } }
       #if DEBUG
       .onAppear { FriendsSwitchProbe.shared.prepareScreenMeasurement() }
       #endif
@@ -545,7 +577,7 @@ struct PetFeed: View {
         emptyCard(size: geo.size)
       } else {
         PetPager(ids: cardList.ids, selected: selected, revision: restoreScroll, visible: tab == .home,
-                 refresh: { await load() }, select: { selected = $0 }) { index in
+                 refresh: { await load(rerank: canEnterWork) }, select: selectPage) { index in
           card(cards[index], size: geo.size, footerHeight: footerHeight)
         }
       }
@@ -554,9 +586,8 @@ struct PetFeed: View {
   private func emptyCard(size: CGSize) -> some View {
     ZStack {
       if timeline == nil {
-        Image("OpeningAquarium.jpg").resizable().scaledToFill()
-          .frame(width: size.width, height: size.height).clipped().accessibilityHidden(true)
-        PetMovie(playback: playback, url: TrialPlayback.opening).allowsHitTesting(false)
+        PetPalette.mediaBackdrop
+        ProgressView("正在加载作品").tint(.white).foregroundStyle(.white)
       } else {
         PetPalette.canvas
         VStack(spacing: 16) {
@@ -568,10 +599,10 @@ struct PetFeed: View {
             .accessibilityHidden(true)
           if mine && timeline?.nextCursor != nil { catalogueStatus }
           else {
-            Text(feedMode == .live ? "目前没有开播的饲养单元" : mine ? "还没有关注的爱宠" : "暂无已发布内容")
+            Text(feedMode == .live ? "目前没有开播的饲养单元" : mine ? "还没有认养或关注的爱宠" : "暂无已发布内容")
               .font(.title2.bold()).foregroundStyle(PetPalette.text)
             if mine {
-              Text("在「遇见」关注爱宠，就能在这里看到它的新动态。")
+              Text("在「遇见」点头像旁的「可认养」，就能在这里看到新动态和直播。")
                 .font(.subheadline).foregroundStyle(PetPalette.secondary)
             }
           }
@@ -592,7 +623,8 @@ struct PetFeed: View {
       if c.format == "live" {
         Color.black
         if let token, c.id == current?.id, tab == .home, scene == .active, live == nil, canPlay, keeperPet == nil, adoptionPet == nil, peer == nil {
-          UnitLivePlayer(pet: c.petIdentity, token: token, note: c.liveNote, title: c.title ?? c.displayName, bottomInset: footerHeight + 12)
+          UnitLivePlayer(pet: c.petIdentity, token: token, note: c.liveNote, title: c.title ?? c.displayName, bottomInset: footerHeight + 12,
+                         enterRoom: feedMode == .live ? nil : { openLive(c) })
         } else if !signedIn {
           Button("登录观看直播") { account() }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -605,6 +637,7 @@ struct PetFeed: View {
               let previous = albumPosition.flatMap { $0.card == c.id ? $0.page : nil } ?? 0
               if previous != page { albumPosition = (c.id, page, page > previous ? 1 : -1) }
             }), retry: updateCovers)
+            .simultaneousGesture(TapGesture().onEnded { if canEnterWork { enterWork(c) } })
           if !quiet {
             caption(c).padding(.leading, 12).padding(.trailing, 66)
               .padding(.vertical, 8)
@@ -649,7 +682,7 @@ struct PetFeed: View {
   }
   private func touchSurface(_ c: PetChannel) -> some View {
     FeedTouchSurface(video: (c.format ?? "video") == "video", tap: {
-      if c.format == "live" { openLive(c) } else { paused.toggle() }
+      if canEnterWork && !quiet { enterWork(c) } else { paused.toggle() }
     }, love: { act("heart", c) }, menu: { contextPet = c }, focus: { clean = $0 }, boost: { held, lock in
       guard current?.id == c.id else { return }
       boosting = held
@@ -657,7 +690,9 @@ struct PetFeed: View {
       if !held && lock { lockedSpeed = true }
       playback.setSpeed(held || lockedSpeed ? 2 : chosenRate)
     }, slide: { fraction, finished, commit in
-      if signedIn {
+      if browsingRelated && fraction > 0 {
+        if finished && commit { leaveWork() }
+      } else if signedIn {
         if finished {
           author.settle(open: commit)
           authorOpen = commit
@@ -690,6 +725,55 @@ struct PetFeed: View {
       }
     }
   }
+  private func selectPage(_ id: String) {
+    if let current, current.id != id, canPlay, canEnterWork || browsingRelated {
+      recommendations.visit(current, seconds: ProcessInfo.processInfo.systemUptime - visibleSince)
+    }
+    selected = id
+  }
+  private func enterWork(_ card: PetChannel) {
+    guard canEnterWork, current?.id == card.id else { return }
+    recommendations.visit(card, seconds: 0, opened: true)
+    relatedCards = FeedRecommendations.related(to: card, in: discoverCards.channels)
+    workOrigin = WorkOrigin(id: card.id, album: albumPosition, expanded: expandedID)
+    selected = card.id
+    expandedID = card.id
+    restoreScroll += 1
+  }
+  private func leaveWork() {
+    guard let origin = workOrigin else { return }
+    workOrigin = nil
+    selected = discoverCards.card(origin.id)?.id
+    albumPosition = origin.album
+    expandedID = origin.expanded
+    relatedCards = PetFeedCards()
+    paused = false
+    restoreScroll += 1
+  }
+  private var workHeader: some View {
+    HStack {
+      Button(action: leaveWork) {
+        Label("返回", systemImage: "chevron.backward").font(.subheadline.bold())
+          .padding(.horizontal, 12).frame(height: 44).background(.black.opacity(0.35), in: Capsule())
+      }.accessibilityIdentifier("feed.related.back")
+      Spacer()
+      if let i = relatedCards.index(of: current?.id) {
+        Text("\(i + 1) / \(relatedCards.ids.count)").font(.caption.monospacedDigit())
+          .padding(.trailing, 10)
+      }
+    }.padding(.horizontal, 12).overlay { Text("相关作品").font(.headline).allowsHitTesting(false) }
+  }
+  @ViewBuilder private func workTitle(_ card: PetChannel) -> some View {
+    if canEnterWork {
+      HStack(spacing: 4) {
+        Text(card.title ?? card.species).lineLimit(1)
+        Image(systemName: "chevron.forward").font(.caption2.bold()).accessibilityHidden(true)
+      }.frame(minHeight: 30).contentShape(Rectangle()).onTapGesture { enterWork(card) }
+        .accessibilityAction(named: "进入相关作品") { enterWork(card) }
+    } else {
+      Text(card.title ?? card.species).lineLimit(expandedID == card.id ? nil : 1)
+    }
+  }
   private var header: some View {
     HStack(spacing: 20) {
       ForEach(FeedMode.allCases, id: \.self) { mode in
@@ -717,11 +801,7 @@ struct PetFeed: View {
           .padding(.trailing, 8)
       }
       .overlay(alignment: .leading) {
-        if mine && signedIn && profileOrigin == nil && searchOrigin == nil && memberPets.pets.count <= 1 {
-          Button { showPower = true } label: {
-            Image(systemName: "powerplug").frame(width: 44, height: 44)
-          }.accessibilityLabel("饲养单元设备").padding(.leading, 6)
-        } else if let origin = profileOrigin {
+        if let origin = profileOrigin {
           Button {
             searchPreview = origin.preview
             feedMode = origin.mode
@@ -749,7 +829,6 @@ struct PetFeed: View {
             .padding(.leading, 8)
         } else if mine && memberPets.pets.count > 1 {
           Menu {
-            Button("饲养单元设备") { showPower = true }
             ForEach(memberPets.pets) { pet in
               Button {
                 selectedPetID = pet.petIdentity
@@ -769,6 +848,7 @@ struct PetFeed: View {
       }
   }
   private func selectFeed(_ mode: FeedMode) {
+    if workOrigin != nil { leaveWork() }
     if mode != .discover && !signedIn {
       account()
       return
@@ -776,7 +856,7 @@ struct PetFeed: View {
     if profileOrigin != nil { closeAuthor(); profileOrigin = nil }
     searchOrigin = nil
     searchPreview = nil
-    if feedMode == mode { Task { await load() } }
+    if feedMode == mode { Task { await load(rerank: mode == .discover) } }
     if mode == .mine, selectedPetID.flatMap({ memberPets.works[$0] }) == nil {
       selectedPetID = memberPets.cards(for: current?.petIdentity).channels.first?.petIdentity
     }
@@ -870,13 +950,13 @@ struct PetFeed: View {
   private var library: some View {
     let pets = (timeline?.groups ?? []).filter { $0.petId == nil }.filter { c in
       libraryQuery.isEmpty
-        || [c.displayName, c.species, c.title ?? ""].contains {
+        || [c.displayName, c.directorySummary, c.title ?? ""].contains {
           $0.localizedCaseInsensitiveContains(libraryQuery)
         }
     }
     return NavigationStack {
       List {
-        TextField("名称、物种或作品标题", text: $libraryQuery)
+        TextField("名称、成员、物种或作品标题", text: $libraryQuery)
           .accessibilityIdentifier("pet.search.input").submitLabel(.search)
           .autocorrectionDisabled().textInputAutocapitalization(.never)
         if timeline?.nextCursor != nil { catalogueStatus }
@@ -889,7 +969,7 @@ struct PetFeed: View {
             } label: {
               VStack(alignment: .leading, spacing: 3) {
                 Text(c.displayName).bold()
-                Text(c.species + " · " + (c.adoption ?? "暂不开放")).font(.caption).foregroundStyle(
+                Text(c.directorySummary + " · " + c.adoptionLabel(for: timeline?.me)).font(.caption).foregroundStyle(
                   .secondary)
               }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
@@ -917,7 +997,7 @@ struct PetFeed: View {
         Button { if signedIn { keeperPet = c } else { account() } } label: {
           Label("小比兜", systemImage: "sun.max.fill").font(.caption.weight(.semibold)).padding(.vertical, 5)
         }.accessibilityIdentifier("keeper.open." + c.id)
-        Text("内测素材").font(.system(size: 10, weight: .medium)).foregroundStyle(.white.opacity(0.85))
+        Text(c.age).font(.system(size: 10, weight: .medium)).foregroundStyle(.white.opacity(0.85))
         if c.format == "video" || c.albumTrack != nil {
           FeedMediaStatus(playback: playback, channel: c, movie: movie(for: c), active: current?.id == c.id, online: online) { url in
             paused = false
@@ -929,7 +1009,7 @@ struct PetFeed: View {
         let index = min(max(0, albumPosition?.card == c.id ? albumPosition?.page ?? 0 : 0), pages.count - 1)
         let page = pages[index]
         HStack(alignment: .firstTextBaseline) {
-          Text(c.title ?? c.species).font(.subheadline.weight(.semibold)).lineLimit(1)
+          workTitle(c).font(.subheadline.weight(.semibold))
           Spacer(minLength: 4)
           Text("\(index + 1) / \(pages.count) · 图文").font(.caption2).monospacedDigit()
         }
@@ -949,13 +1029,13 @@ struct PetFeed: View {
           }
         }
       } else {
-        Text(c.title ?? c.species).lineLimit(expandedID == c.id ? nil : 1)
+        workTitle(c).font(.subheadline.weight(.semibold))
         HStack(alignment: .lastTextBaseline, spacing: 4) {
           Text(c.intro ?? c.species).lineLimit(expandedID == c.id ? nil : 1)
           Button(expandedID == c.id ? "收起" : "展开") { expandedID = expandedID == c.id ? nil : c.id }
             .fontWeight(.bold).fixedSize().accessibilityLabel(expandedID == c.id ? "收起文案" : "展开文案")
         }
-        if expandedID == c.id { Text(c.species + " · " + (c.adoption ?? "暂不开放")).font(.caption) }
+        if expandedID == c.id { Text(c.directorySummary + " · " + c.adoptionLabel(for: timeline?.me)).font(.caption) }
       }
     }.font(.system(size: 14)).shadow(color: .black.opacity(0.85), radius: 2, y: 1)
   }
@@ -974,15 +1054,15 @@ struct PetFeed: View {
             .frame(width: 46, height: 46).clipShape(Circle())
             .overlay(Circle().stroke(.white, lineWidth: 1.5))
         }.accessibilityLabel(c.displayName + "的主页").accessibilityIdentifier("pet.avatar." + c.id)
-          .accessibilityValue(c.petIdentity + "/" + (PetPortrait.page(c, primary: allCards.exactCard(c.petIdentity))?.image ?? c.species))
+          .accessibilityValue(c.directorySummary)
         Button {
-          if signedIn { adoptionPet = c } else { account() }
+          if signedIn { adoptionPet = c } else { adoptionAfterLogin = c.id; account() }
         } label: {
-          Text(c.adoption ?? "暂不开放").font(.system(size: 9, weight: .bold)).padding(.horizontal, 5)
-            .padding(.vertical, 2).background(.black.opacity(0.78), in: Capsule())
+          Text(c.adoptionLabel(for: timeline?.me)).font(.system(size: 10, weight: .bold)).padding(.horizontal, 6)
+            .padding(.vertical, 3).background(.black.opacity(0.78), in: Capsule())
             .frame(minWidth: 44, minHeight: 25).contentShape(Rectangle())
         }.offset(y: -12)
-          .accessibilityLabel(c.adoption ?? "暂不开放").accessibilityIdentifier("pet.adoption." + c.id)
+          .accessibilityLabel(c.adoptionLabel(for: timeline?.me)).accessibilityIdentifier("pet.adoption." + c.id)
       }.buttonStyle(.plain).position(x: x, y: h * 0.425)
       Button {
         act(c.following ? "unfollow" : "follow", c)
@@ -1078,6 +1158,7 @@ struct PetFeed: View {
                          reveal(work)
                        }, follow: { act("follow", $0) }, adoption: { adoptionPet = $0 }, keeper: { keeperPet = $0 },
                        chat: { peer = $0 }, read: { message in Task { await read(message) } },
+                       updateAccount: { try await updateAccount($0, token: token) },
                        logout: { Task { await logout() } }, refresh: { await load() },
                        retry: { Task { await load() } }, failed: errorText != nil)
       } else {
@@ -1099,22 +1180,34 @@ struct PetFeed: View {
     errorText = nil
     sheet = true
   }
+  private func changeAdoption(_ adopt: Bool, pet: String, token: String) async throws -> PetChannel {
+    guard self.token == token else { throw PetService.Issue.api("SIGN_IN") }
+    guard !busy else { throw PetService.Issue.api("BUSY") }
+    busy = true
+    defer { if self.token == token { busy = false } }
+    let patch = try await api.interact(adopt ? "adopt" : "unadopt", group: pet, token: token)
+    guard self.token == token else { throw PetService.Issue.api("SIGN_IN") }
+    guard let updated = patch.groups.first(where: { $0.id == pet }),
+          (updated.adoptedAt != nil) == adopt else { throw PetService.Issue.api("GROUP_CLOSED") }
+    apply(patch)
+    return updated
+  }
   @ViewBuilder private var catalogueStatus: some View {
     if errorText != nil { Button("重试加载目录") { Task { await load() } } }
     else { ProgressView("正在加载完整目录") }
   }
-  private func apply(_ response: PetTimeline, metadataOnly: Bool = false) {
+  private func apply(_ response: PetTimeline, metadataOnly: Bool = false, rerank: Bool = false) {
     let previous = cardList
     let data = timeline?.applying(response, metadataOnly: metadataOnly) ?? response
     if metadataOnly || (response.catalogMode == "patch" && response.groups.isEmpty) {
       timeline = data
       return
     }
-    OpeningClips.select(data.groups.first?.movie)
     timeline = data
     allCards = PetFeedCards(data.groups)
     memberPets = MemberPetFeeds(data)
-    rebuildLiveCards()
+    rebuildLiveCards(rerank: rerank || previous.ids.isEmpty)
+    OpeningClips.select(discoverCards.channels.first?.movie)
     if mine { selectedPetID = memberPets.cards(for: selectedPetID).channels.first?.petIdentity }
     if let preview = searchPreview {
       if response.catalogMode == "patch" {
@@ -1126,7 +1219,7 @@ struct PetFeed: View {
     }
     catalogueRevision += 1
     if !data.signedIn { feedMode = .discover }
-    selected = cardList.retainedSelection(selected, from: previous)
+    selected = rerank && canEnterWork ? cardList.ids.first : cardList.retainedSelection(selected, from: previous)
     updatePlayback()
   }
   private func refreshCatalogueWhenReady() {
@@ -1141,7 +1234,7 @@ struct PetFeed: View {
   private func loadNextPageIfNeeded(retry: Bool = false) {
     guard online, scene == .active, tab == .home, !busy, !needsFullCatalogue, searchPreview == nil, pageTask == nil,
       let feed = timeline, let cursor = feed.nextCursor, failedPageCursor != cursor,
-      retry || feed.groups.suffix(4).contains(where: { $0.id == selected })
+      retry || cardList.ids.suffix(4).contains(where: { $0 == selected })
     else { return }
     let requestedToken = token
     pageTask = Task {
@@ -1152,6 +1245,7 @@ struct PetFeed: View {
         timeline?.appendPage(page, after: cursor)
         allCards = PetFeedCards(timeline?.groups ?? [])
         memberPets = MemberPetFeeds(timeline)
+        rebuildLiveCards()
         catalogueRevision += 1
         errorText = nil
         updatePlayback()
@@ -1167,7 +1261,7 @@ struct PetFeed: View {
       }
     }
   }
-  private func load(queuedOnly: Bool = false, resetPosition: Bool = false, metadataOnly: Bool = false, publicationChanged: Bool = false) async {
+  private func load(queuedOnly: Bool = false, resetPosition: Bool = false, metadataOnly: Bool = false, publicationChanged: Bool = false, rerank: Bool = false) async {
     let ready = !busy && (!queuedOnly || (restored && scene == .active && online))
     guard catalogueRefresh.begin(queuedOnly: queuedOnly, ready: ready) else { return }
     cancelPage()
@@ -1183,11 +1277,12 @@ struct PetFeed: View {
         unpaged = unpaged || PetPlaybackProbe.enabled
       #endif
       let data = try await api.timeline(token: requestedToken, retaining: resetPosition || metadata ? nil : selected,
+                                        origin: resetPosition || metadata ? nil : workOrigin?.id,
                                         loadedCount: timeline?.groups.count ?? 0, complete: unpaged)
       guard !Task.isCancelled, token == requestedToken else { return }
-      apply(data, metadataOnly: metadata)
+      apply(data, metadataOnly: metadata, rerank: rerank)
       if publicationChanged && data.nextCursor == nil {
-        if let room = live, allCards.exactCard(room.id) == nil { live = nil }
+        if let room = live, allCards.exactCard(room.petIdentity) == nil { live = nil }
         if let origin = profileOrigin, allCards.exactCard(origin.entry.petIdentity) == nil { profileOrigin = nil }
         if authorOpen, let entry = author.item, allCards.exactCard(entry.petIdentity) == nil { closeAuthor() }
       }
@@ -1213,6 +1308,7 @@ struct PetFeed: View {
       [
         "INVALID": "账号或密码不正确", "INPUT": "请检查账号格式", "TAKEN": "该账号已被使用",
         "INVITE": "邀请码无效、已使用、已停用或已过期",
+        "KEYCHAIN": "暂时无法访问本机钥匙串，请解锁设备后重试",
         "WEAK_PASSWORD": "请换一个更安全的字母数字组合", "SIGN_IN": "请重新登录", "DISABLED": "当前设备未启用此能力",
         "QUOTA": "今日演示次数已用完", "GROUP_CLOSED": "素材已下架，请刷新", "SLOW_DOWN": "尝试过于频繁，请稍后再试",
       ][code] ?? String(localized: "brand.connectionError")
@@ -1227,12 +1323,21 @@ struct PetFeed: View {
     do {
       let (key, first) = try await api.signIn(
         register: register, username: name, password: password, invite: invite)
-      try PetSession.save(key)
+      do {
+        try PetSession.save(key)
+      } catch {
+        Task { try? await api.logout(token: key) }
+        busy = false
+        errorText = register
+          ? "账号已注册，但无法保存登录信息。请解锁设备后切换到登录。"
+          : "无法将登录信息保存到本机钥匙串，请解锁设备后重试"
+        return
+      }
       token = key
       var data = first
       var restoredTarget = true
       do {
-        data = try await api.restoring(first, token: key, selected: target, loadedCount: visitedCount)
+        data = try await api.restoring(first, token: key, selected: target, origin: workOrigin?.id, loadedCount: visitedCount)
       } catch {
         guard token == key else { return }
         if case PetService.Issue.api("SIGN_IN") = error { handle(error); return }
@@ -1252,6 +1357,23 @@ struct PetFeed: View {
       handle(error)
     }
   }
+  private func updateAccount(_ change: PetAccountChange, token requested: String) async throws {
+    guard token == requested else { throw PetService.Issue.api("SIGN_IN") }
+    guard !busy else { throw PetService.Issue.api("BUSY") }
+    busy = true
+    defer { if token == requested { busy = false } }
+    do {
+      let profile = try await api.changeAccount(change, token: requested)
+      guard token == requested else { throw PetService.Issue.api("SIGN_IN") }
+      if let profile, var data = timeline {
+        data.updateProfile(profile)
+        apply(data)
+      }
+    } catch {
+      if token == requested, case PetService.Issue.api("SIGN_IN") = error { handle(error) }
+      throw error
+    }
+  }
   private func logout() async {
     guard let token else { return }
     do { try PetSession.retire(token) } catch { handle(error); return }
@@ -1269,6 +1391,9 @@ struct PetFeed: View {
     cancelPage()
     token = nil
     timeline = nil
+    recommendations = FeedRecommendations()
+    workOrigin = nil
+    relatedCards = PetFeedCards()
     allCards = PetFeedCards()
     memberPets = MemberPetFeeds()
     rooms = []
@@ -1294,6 +1419,7 @@ struct PetFeed: View {
     searchOrigin = nil
     searchPreview = nil
     searchAfterLogin = false
+    adoptionAfterLogin = nil
     sheet = false
     feedMode = .discover
     activeMark = nil
@@ -1404,7 +1530,7 @@ private struct PetSearch: View {
       VStack(spacing: 0) {
         HStack {
           Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-          TextField("爱宠名称、物种或作品", text: $query, prompt: Text("爱宠名称、物种或作品").foregroundColor(PetPalette.secondary))
+          TextField("爱宠名称、成员、物种或作品", text: $query, prompt: Text("爱宠名称、成员、物种或作品").foregroundColor(PetPalette.secondary))
             .accessibilityIdentifier("pet.search.input").focused($focused).submitLabel(.search)
             .onSubmit { focused = false }.autocorrectionDisabled().textInputAutocapitalization(.never)
           if !query.isEmpty {
@@ -1427,7 +1553,7 @@ private struct PetSearch: View {
             List {
               if !page.pets.isEmpty {
                 Section("爱宠") { ForEach(page.pets) { c in
-                  row(c, title: c.displayName, subtitle: c.species, kind: "pet", candidates: page.pets)
+                  row(c, title: c.displayName, subtitle: c.directorySummary, kind: "pet", candidates: page.pets)
                 } }
               }
               if !page.works.isEmpty {

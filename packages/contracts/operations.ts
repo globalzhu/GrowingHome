@@ -278,6 +278,7 @@ export const operations = {
   unitAdviceModel: {"method":"POST","path":"/admin/v1/unit-advice/{id}/model"},
   unitAdviceRun: {"method":"POST","path":"/admin/v1/unit-advice/{id}/run"},
   unitAdviceDecide: {"method":"POST","path":"/admin/v1/unit-advice/{id}/decide"},
+  unitPetCreate: {"method":"POST","path":"/admin/v1/unit-pet/{id}"},
   unitLiveRead: {"method":"GET","path":"/admin/v1/unit-live/{id}"},
   unitKeeperPublish: {"method":"POST","path":"/admin/v1/unit-live/{id}/reel"},
   unitLiveSave: {"method":"POST","path":"/admin/v1/unit-live/{id}"},

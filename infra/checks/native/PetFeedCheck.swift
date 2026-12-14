@@ -23,6 +23,26 @@ private final class FeedFixture: URLProtocol {
             precondition(request.httpMethod == "POST")
             precondition(request.value(forHTTPHeaderField:"Origin") == PetService.origin)
             payload = "{\"token\":\"sample\",\"home\":" + home + "}"
+        case "/app/v1/unit-power", "/app/v1/unit-power/switch":
+            precondition(request.value(forHTTPHeaderField:"Authorization") == "Bearer sample")
+            let channel = "9e0b29ac-ef1c-464c-961f-aa61cf9679cc"
+            let ticket = "3437399f-a057-4d20-b75b-609c3fe1a68a"
+            if url.query == "pet=legacy&channel=" + channel {
+                payload = #"{"units":[]}"#
+            } else {
+                precondition(url.query == "pet=one&channel=" + channel)
+                if url.path.hasSuffix("/switch") {
+                    precondition(request.httpMethod == "POST")
+                    payload = #"{"id":"\#(ticket)","status":"queued"}"#
+                } else {
+                    payload = #"{"channel":"\#(channel)","units":[{"kit":"k","name":"缸","outlets":[{"outlet":1,"label":"加热器","on":false,"canStart":false},{"outlet":2,"label":"氧气泵","on":null,"canStart":false},{"outlet":3,"label":"照明灯","on":false,"canStart":true}],"latest":{"id":"\#(ticket)","status":"sent"}}]}"#
+                }
+            }
+        case "/app/v1/account/nickname", "/app/v1/account/password":
+            precondition(request.httpMethod == "POST" && url.query == nil)
+            precondition(request.value(forHTTPHeaderField:"Origin") == PetService.origin)
+            precondition(request.value(forHTTPHeaderField:"Authorization") == "Bearer sample")
+            payload = url.path.hasSuffix("nickname") ? #"{"id":"member","nickname":"新昵称"}"# : #"{"ok":true}"#
         case "/app/v1/home", "/app/v1/interact", "/app/v1/logout":
             if request.value(forHTTPHeaderField:"Authorization") == "Bearer expired" {
                 status = 401
@@ -107,6 +127,22 @@ private final class ScaleFeedFixture: URLProtocol {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [FeedFixture.self]
         let service = PetService(configuration:config)
+        let channel = "9e0b29ac-ef1c-464c-961f-aa61cf9679cc"
+        let unit = try await service.powerUnit(pet: "one", channel: channel, token: "sample")!
+        precondition(unit.outlets.map(\.available) == [false, false, true] && unit.latest?.waiting == true)
+        let receipt = try await service.switchOutlet(pet: "one", channel: channel, kit: unit.kit,
+            outlet: 3, expected: false, request: unit.latest!.id, token: "sample")
+        precondition(receipt.id == unit.latest?.id && receipt.status == "queued")
+        do {
+            _ = try await service.powerUnit(pet: "legacy", channel: channel, token: "sample")
+            preconditionFailure("Unscoped device list must not be shown in a live room")
+        } catch PetService.Issue.api("ROOM_CHANGED") {}
+        do {
+            _ = try await service.switchOutlet(pet: "one", channel: channel, kit: unit.kit,
+                outlet: 3, expected: false, request: UUID(), token: "sample")
+            preconditionFailure("An unrelated command receipt must not be accepted")
+        } catch PetService.Issue.api("RECEIPT") {}
+        print("PASS: room-scoped power, stale and interlocked controls, matching command receipts")
         let preview = try await service.timeline(token:nil)
         precondition(!preview.signedIn && preview.groups.map(\.id) == ["one"])
         for register in [true,false] {
@@ -120,18 +156,68 @@ private final class ScaleFeedFixture: URLProtocol {
         }
         let family = try JSONDecoder().decode(PetTimeline.self, from: JSONSerialization.data(withJSONObject: [
             "username": "member", "today": "", "me": ["id": "member", "nickname": "member"],
-            "groups": [("a", "a"), ("b", "b"), ("b1", "b"), ("a1", "a"), ("other", "other")].map { id, petID -> [String: Any] in
+            "groups": [("a", "a"), ("b", "b"), ("b1", "b"), ("a1", "a"), ("other", "other"), ("other1", "other")].map { id, petID -> [String: Any] in
                 var row: [String: Any] = ["id": id, "species": "鱼", "age": "", "count": 1, "hearts": 0, "days": 0,
                                           "following": petID == "a", "loved": false, "greeted": false]
                 if id != petID { row["petId"] = petID }
                 if petID == "b" { row["owner"] = ["id": "member", "nickname": "member"] }
+                if petID == "other" {
+                    row["owner"] = ["id": "another", "nickname": "another"]
+                    row["name"] = "小东东们"
+                    row["species"] = "东部锦龟"
+                    row["members"] = ["小锦", "青团", "豆沙"]
+                    row["count"] = 3
+                    row["adoptable"] = true
+                    row["adoption"] = "已认养"
+                }
                 return row
             }
         ]))
+        var order = FeedRecommendations()
+        precondition(order.ordered(family.groups, member: family.me).first?.petIdentity == "b")
+        order.visit(family.groups[0], seconds: 0.5)
+        order.visit(family.groups[4], seconds: 8, opened: true)
+        let ranked = order.ordered(family.groups, member: nil)
+        let pinned = order.ordered(family.groups.reversed(), member: nil, keeping: ranked.map(\.id))
+        precondition(pinned.map(\.id) == ranked.map(\.id))
+        precondition(Set(ranked.map(\.id)).count == family.groups.count)
+        let related = FeedRecommendations.related(to: family.groups[4], in: family.groups)
+        precondition(related.ids.prefix(2) == ["other", "other1"])
+        precondition(related.ids.count == family.groups.count)
+        let firstBatch = FeedRecommendations.related(to: family.groups[4], in: Array(family.groups.prefix(5)))
+        let additional = FeedRecommendations.related(to: family.groups[4], in: family.groups, keeping: firstBatch.ids)
+        precondition(additional.ids == firstBatch.ids + ["other1"])
+        print("PASS: recommendation ranking, stable pagination and related unit works")
+        var renamed = family
+        let profile = try await service.changeAccount(.nickname("新昵称"), token: "sample")!
+        renamed.updateProfile(profile)
+        precondition(renamed.me == profile && renamed.groups[1].owner == profile && renamed.groups[2].owner == profile)
+        precondition(renamed.groups[0].owner == nil && renamed.groups[4].owner == family.groups[4].owner)
+        renamed.updateProfile(TrialPerson(id: "other", nickname: "不应更新"))
+        precondition(renamed.me == profile)
+        let result = try await service.changeAccount(.password(current: "fixture123", new: "fixture456"), token: "sample")
+        precondition(result == nil)
+        print("PASS: authenticated account edits and immediate public profile rename on matching works")
         let feeds = MemberPetFeeds(family)
         precondition(feeds.pets.map(\.id) == ["a", "b"])
         precondition(feeds.cards(for: nil).ids == ["a", "a1"] && feeds.cards(for: "b").ids == ["b", "b1"])
         precondition(feeds.cards(for: "removed").ids == ["a", "a1"])
+        var patch = family
+        patch.catalogMode = "patch"
+        patch.groups = [family.groups[4]]
+        precondition(patch.groups[0].adoptionLabel(for: family.me) == "可认养")
+        patch.groups[0].adoptedAt = 1234
+        let joined = family.applying(patch)
+        precondition(MemberPetFeeds(joined).cards(for: "other").ids == ["other", "other1"])
+        let tank = PetCatalogueSearch.match(joined.groups, term: "青团")
+        precondition(tank.pets.map(\.displayName) == ["小东东们"])
+        precondition(tank.pets.first?.directorySummary == "3 只东部锦龟 · 小锦、青团、豆沙")
+        precondition(tank.works.map(\.id) == ["other", "other1"])
+        precondition(joined.groups[5].adoptionLabel(for: family.me) == "已认养")
+        precondition(!joined.groups[5].following && joined.groups[5].owner?.id == "another")
+        patch.groups[0].adoptedAt = nil
+        precondition(MemberPetFeeds(joined.applying(patch)).pets.map(\.id) == ["a", "b"])
+        print("PASS: private adoption and release propagate to sibling works without changing public keepers or follows")
         var refresh = PetFeedRefresh()
         precondition(!refresh.network(true) && !refresh.pending, "initial Wi-Fi must not duplicate launch loading")
         precondition(!refresh.network(false))
@@ -172,6 +258,8 @@ private final class ScaleFeedFixture: URLProtocol {
         precondition(ScaleFeedFixture.reads.withLock { $0 } == [0,24,0,24])
         let atTop = try await scale.timeline(token: nil, retaining: "work-4", loadedCount: 48)
         precondition(atTop.groups.count == 24 && ScaleFeedFixture.reads.withLock { $0.last } == 0)
+        let deepOrigin = try await scale.timeline(token: nil, retaining: "work-4", origin: "work-42", loadedCount: 48)
+        precondition(deepOrigin.groups.count == 48 && deepOrigin.groups[42].id == "work-42")
         var member = try await scale.timeline(token:"sample")
         do {
             precondition(member.groups.count == 24 && member.nextCursor != nil)

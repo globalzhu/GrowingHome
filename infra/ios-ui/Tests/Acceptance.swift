@@ -434,6 +434,33 @@ import Vision
         tapInViewport(app.buttons["profile.back"])
     }
 
+    func testRelatedFeedReturn() throws {
+        try fixtureHome()
+        let back = app.buttons["feed.related.back"]
+        let pager = app.collectionViews["pet.feed.pager"]
+        point(0.46, 0.43).tap()
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["nav.profile"].exists)
+        XCTAssertTrue(app.buttons["keeper.open.razor"].exists)
+        pager.swipeUp()
+        XCTAssertTrue(app.buttons["keeper.open.painted-3"].waitForExistence(timeout: 5))
+        capture("related-video")
+        back.tap()
+        XCTAssertTrue(app.buttons["keeper.open.razor"].waitForExistence(timeout: 5))
+        pager.swipeUp()
+        XCTAssertTrue(app.staticTexts["1 / 2 · 图文"].waitForExistence(timeout: 5))
+        point(0.8, 0.4).press(forDuration: 0.1, thenDragTo: point(0.15, 0.4))
+        XCTAssertTrue(app.staticTexts["2 / 2 · 图文"].waitForExistence(timeout: 5))
+        point(0.46, 0.43).tap()
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        pager.swipeUp()
+        XCTAssertTrue(app.buttons["keeper.open.guppy"].waitForExistence(timeout: 5))
+        back.tap()
+        XCTAssertTrue(app.staticTexts["2 / 2 · 图文"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["nav.profile"].exists)
+        capture("outer-album-return")
+    }
+
     func testDiscoverPlaybackGestures() throws {
         let entry = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "keeper.open.")).firstMatch
         XCTAssertTrue(entry.waitForExistence(timeout: 18))
@@ -612,10 +639,32 @@ import Vision
         app.buttons["看全缸"].tap()
         XCTAssertTrue(app.buttons["铺满屏幕"].exists)
         capture("unit-camera-discover-inline")
+        tapInViewport(app.buttons["live.enter"])
+        XCTAssertTrue(app.buttons["live.close"].waitForExistence(timeout: 8))
+        XCTAssertTrue(playing.waitForExistence(timeout: 30))
+        tapInViewport(app.buttons["live.power"])
+        let heater = app.buttons["live.power.1"], pump = app.buttons["live.power.2"]
+        let lamp = app.buttons["live.power.3"]
+        XCTAssertTrue(lamp.waitForExistence(timeout: 8))
+        XCTAssertFalse(heater.isEnabled)
+        XCTAssertEqual(lamp.value as? String, "已关闭")
+        tapInViewport(pump)
+        XCTAssertTrue(app.buttons["live.power.confirm"].waitForExistence(timeout: 4))
+        press("取消")
+        tapInViewport(lamp)
+        let confirmed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "已开启"), object: lamp)
+        XCTAssertEqual(XCTWaiter.wait(for: [confirmed], timeout: 10), .completed)
+        XCTAssertTrue(playing.exists)
+        capture("unit-camera-lamp-confirmed")
+        tapInViewport(app.buttons["live.power"])
+        XCTAssertFalse(lamp.waitForExistence(timeout: 1))
+        tapInViewport(app.buttons["live.close"])
+        XCTAssertTrue(app.buttons["live.enter"].waitForExistence(timeout: 15))
         press("我的爱宠")
         XCTAssertTrue(playing.waitForExistence(timeout: 30))
         press("直播")
         XCTAssertTrue(playing.waitForExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["live.power"].exists)
         capture("unit-camera-live-tab")
         press("遇见")
         press("直播间")
@@ -760,7 +809,7 @@ import Vision
             tapInViewport(memberEntry)
             let discover = app.buttons["去遇见爱宠"]
             XCTAssertTrue(discover.waitForExistence(timeout: 12))
-            let title = app.staticTexts["还没有关注的爱宠"]
+            let title = app.staticTexts["还没有认养或关注的爱宠"]
             XCTAssertTrue(title.isHittable)
             let image = try XCTUnwrap(title.screenshot().image.cgImage)
             XCTAssertGreaterThan(try textContrast(image), 4.5, "Empty-state title in \(theme)")
@@ -1025,6 +1074,38 @@ import Vision
         nav("我"); press("退出登录")
     }
 
+    func testSharedAdoptionAndRelease() throws {
+        try fixtureHome()
+        try fixtureLogin("NEUTRAL")
+        nav("我")
+        app.buttons["member.stat.认养"].tap()
+        let available = app.buttons["member.adopt.painted-1"]
+        XCTAssertTrue(available.waitForExistence(timeout: 8))
+        available.tap()
+        let join = app.buttons["adoption.confirm"]
+        XCTAssertTrue(join.waitForExistence(timeout: 6))
+        join.tap()
+        XCTAssertTrue(app.buttons["adoption.release"].waitForExistence(timeout: 8))
+        capture("adoption-confirmed")
+        press("关闭")
+        let joined = app.buttons["member.adopted.painted-1"]
+        XCTAssertTrue(joined.waitForExistence(timeout: 8))
+        nav("首页")
+        press("我的爱宠")
+        XCTAssertTrue(app.buttons["pet.adoption.painted-1"].waitForExistence(timeout: 8))
+        tapBadge("已认养")
+        let release = app.buttons["adoption.release"]
+        XCTAssertTrue(release.waitForExistence(timeout: 6))
+        release.tap()
+        press("确认取消认养")
+        XCTAssertTrue(join.waitForExistence(timeout: 8))
+        press("关闭")
+        nav("我")
+        app.buttons["member.stat.认养"].tap()
+        XCTAssertTrue(available.waitForExistence(timeout: 8))
+        XCTAssertFalse(joined.exists)
+    }
+
     func testAdopterPrivateConversation() throws {
         try fixtureHome()
         try fixtureLogin("NEUTRAL")
@@ -1111,7 +1192,7 @@ import Vision
     }
 
     // Match the dedicated fixture watermark before registering or interacting.
-    func testInvitedMemberJourney() throws {
+    private func registerDisposableMember() throws -> (String, String) {
         let env = ProcessInfo.processInfo.environment
         let fixture = try XCTUnwrap(env["GH_TRIAL_FIXTURE"])
         let invite = try XCTUnwrap(env["GH_TRIAL_INVITE"])
@@ -1137,6 +1218,48 @@ import Vision
         submit.tap()
         XCTAssertTrue(memberEntry.waitForExistence(timeout: 10))
         dismissPasswordSaveOffer()
+        return (email, password)
+    }
+
+    func testAccountSettings() throws {
+        let port = try XCTUnwrap(UInt16(ProcessInfo.processInfo.environment["GH_TRIAL_LOCAL_PORT"] ?? ""))
+        XCTAssertGreaterThanOrEqual(port, 1024)
+        let (email, password) = try registerDisposableMember()
+        let nickname = "Maple" + UUID().uuidString.prefix(6)
+        let replacement = "Fixture8-" + UUID().uuidString.prefix(8)
+        nav("我")
+        press("设置")
+        press("修改昵称")
+        press("清空昵称")
+        let save = app.buttons["settings.save"]
+        XCTAssertFalse(save.isEnabled)
+        enter(app.textFields["settings.nickname"], nickname)
+        save.tap()
+        XCTAssertTrue(app.staticTexts["昵称已更新"].waitForExistence(timeout: 8))
+        press("修改密码")
+        XCTAssertTrue(app.secureTextFields["settings.current"].waitForExistence(timeout: 5))
+        press("显示密码")
+        enter(app.textFields["settings.current"], password)
+        enter(app.textFields["settings.new"], replacement)
+        XCTAssertFalse(save.isEnabled)
+        enter(app.textFields["settings.confirm"], replacement)
+        save.tap()
+        XCTAssertTrue(app.staticTexts["密码已更新，其他设备已退出登录"].waitForExistence(timeout: 8))
+        press("退出登录")
+        XCTAssertTrue(guestEntry.waitForExistence(timeout: 8))
+        tapInViewport(guestEntry)
+        enter(app.textFields["account.identifier"],email)
+        enter(app.secureTextFields["account.password"],replacement)
+        app.buttons["account.submit"].tap()
+        XCTAssertTrue(memberEntry.waitForExistence(timeout: 10))
+        dismissPasswordSaveOffer()
+        nav("我")
+        XCTAssertTrue(app.staticTexts[nickname].waitForExistence(timeout: 6))
+        press("退出登录")
+    }
+
+    func testInvitedMemberJourney() throws {
+        let (email, password) = try registerDisposableMember()
         press("关注"); press("点赞"); press("收藏")
         nav("朋友")
         let friend = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "栗子")).firstMatch

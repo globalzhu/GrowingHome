@@ -18,7 +18,7 @@ import type { SQL } from "./db";
 export const inviteDigest = (code: string) =>
   sha("mobile-invite:" + code.trim().toUpperCase());
 export async function trialDesk(op: Op, c: Context, media: string) {
-  if (op === "unitLiveRead" || op === "unitLiveSave" || op === "unitKeeperPublish") return unitLiveAdmin(op, c);
+  if (op === "unitPetCreate" || op === "unitLiveRead" || op === "unitLiveSave" || op === "unitKeeperPublish") return unitLiveAdmin(op, c);
   if (
     op !== "trialDesk" &&
     op !== "trialEdit" &&
@@ -142,8 +142,15 @@ export async function trialDesk(op: Op, c: Context, media: string) {
     ).length
   )
     deny(422, "MEMBER_UNAVAILABLE");
-  const existing = (await c.sql("select revision,content from gh_trial_pets where id=$1", [c.params.id]))[0];
+  const existing = (await c.sql("select revision,content,kit_id from gh_trial_pets where id=$1", [c.params.id]))[0];
   if (existing?.revision !== revision) deny(409,"TRIAL_STALE");
+  if (existing.kit_id) {
+    // Older editors omit members. Do not lose identities or enable demo actions on real units.
+    content.members ??= existing.content.members;
+    const [unit] = await c.sql("select data from gh_unit_kits where id=$1", [existing.kit_id]);
+    if (content.binding !== "none" || content.members?.length !== unit.data.unit.count)
+      deny(422, "UNIT_MEMBERS");
+  } else if (content.members) deny(422, "UNIT_MEMBERS");
   if (!content.sound && existing.content.format === content.format && existing.content.sound) {
     content.sound = existing.content.sound;
   }
@@ -179,6 +186,7 @@ function capability(species: string, binding: TrialContent["binding"]) {
 export async function trialCards(sql: SQL, uid: string, page?: TrialFeedSelection) {
   const pets = await sql(
     `select p.id,p.species,p.content,p.play_clip,r.compact,p.adoptable,a.id as owner,a.nickname,
+    (select adopted_ms::float8 from gh_trial_adoptions where pet_id=p.id and user_id=$1) adopted,
     (select count(*)::int from gh_trial_marks where pet_id=p.id and kind='heart') hearts,
     (select count(*)::int from gh_trial_marks where pet_id=p.id and kind='save') saves,
     array(select kind from gh_trial_marks where pet_id=p.id and user_id=$1) marks
@@ -205,6 +213,7 @@ export async function trialCards(sql: SQL, uid: string, page?: TrialFeedSelectio
       saves,
       marks,
       adoptable,
+      adopted,
       owner,
       nickname,
     }) => {
@@ -218,7 +227,9 @@ export async function trialCards(sql: SQL, uid: string, page?: TrialFeedSelectio
         soundMode: sound?.mode ?? "original",
         audio: fields.format === "album" ? selectedTrack(sound) : undefined,
         portrait: fields.pages[0]?.image,
-        adoption: owner ? "已认养" : adoptable ? "可认养" : "暂不开放",
+        adoption: owner || adopted !== null ? "已认养" : adoptable ? "可认养" : "暂不开放",
+        adoptable,
+        adoptedAt: adopted,
         owner: uid && owner ? { id: owner, nickname } : null,
         capability: capability(species, binding),
         hearts,
@@ -226,8 +237,8 @@ export async function trialCards(sql: SQL, uid: string, page?: TrialFeedSelectio
         following: marks.includes("follow"),
         loved: marks.includes("heart"),
         saved: marks.includes("save"),
-        age: "内测素材",
-        count: 1,
+        age: fields.members?.length ? "同缸日常" : "内测素材",
+        count: fields.members?.length ?? 1,
         days: 0,
         greeted: false,
       };
@@ -306,11 +317,29 @@ export async function trialAction(
   }
   if (work) group = work.pet_id;
   const [pet] = await sql(
-    "select species,content from gh_trial_pets where id=$1 and published for update",
+    "select species,content,adoptable from gh_trial_pets where id=$1 and published for update",
     [group],
   );
   if (!pet) deny(404, "GROUP_CLOSED");
   const { name, binding } = pet.content as TrialContent;
+  // Never change the public keeper, equipment authorization, or independent follow mark.
+  if (kind === "unadopt") {
+    await sql("delete from gh_trial_adoptions where user_id=$1 and pet_id=$2", [uid, group]);
+    return;
+  }
+  if (kind === "adopt") {
+    if (!pet.adoptable) deny(409, "ADOPTION_CLOSED");
+    const added = await sql(
+      "insert into gh_trial_adoptions(user_id,pet_id,adopted_ms) values($1,$2,$3) on conflict do nothing returning pet_id",
+      [uid, group, now],
+    );
+    if (added.length)
+      await sql(
+        "insert into gh_trial_messages(id,user_id,pet_id,body,created_ms) values($1,$2,$3,$4,$5)",
+        [uuid(), uid, group, "已认养" + name + "，在「我的爱宠」看日常和直播。", now],
+      );
+    return;
+  }
   if (kind === "feed" || kind === "light") {
     if (!request || capability(pet.species, binding) !== kind)
       deny(409, "DISABLED");

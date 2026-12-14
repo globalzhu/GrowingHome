@@ -38,6 +38,10 @@ struct TrialMessage: Codable, Identifiable {
 }
 
 struct TrialPerson: Codable, Identifiable, Hashable { let id, nickname: String }
+enum PetAccountChange {
+  case nickname(String)
+  case password(current: String, new: String)
+}
 struct TrialThread: Codable, Identifiable {
   let id, nickname, body: String
   let seen: Bool
@@ -64,7 +68,20 @@ struct PetChannel: Codable, Identifiable {
     return URL(string: PetService.apiBase + "/app/v1/assets/" + audio)
   }
   var portrait: String? = nil
+  var members: [String]? = nil
   var petIdentity: String { petId ?? id }
+  var memberNames: String? {
+    guard let members, !members.isEmpty else { return nil }
+    return members.joined(separator: "、")
+  }
+  var speciesSummary: String {
+    guard memberNames != nil else { return species }
+    return "\(count) 只" + species
+  }
+  var directorySummary: String {
+    guard let memberNames else { return species }
+    return speciesSummary + " · " + memberNames
+  }
   let petId: String?
   var compactClip: String? = nil
   let clip: String?
@@ -72,8 +89,19 @@ struct PetChannel: Codable, Identifiable {
   let pages: [TrialPage]?
   let saves: Int?
   let saved: Bool?
-  let adoption: String?
-  let owner: TrialPerson?
+  var adoption: String?
+  var adoptable: Bool? = nil
+  var adoptedAt: Double? = nil
+  var owner: TrialPerson?
+  func isAdopted(by member: TrialPerson?) -> Bool {
+    guard let member else { return false }
+    return adoptedAt != nil || owner?.id == member.id
+  }
+  func adoptionLabel(for member: TrialPerson?) -> String {
+    if isAdopted(by: member) { return "已认养" }
+    if adoptable == true { return "可认养" }
+    return adoption ?? "暂不开放"
+  }
   var displayName: String { name ?? species }
   var compactMovie: URL? {
     guard let compactClip, compactClip.wholeMatch(of: #/asset-[a-f0-9]{64}\.mp4/#) != nil else { return nil }
@@ -86,6 +114,24 @@ struct PetChannel: Codable, Identifiable {
     }
     return URL(string: PetService.origin + "/app-clips/" + clip)
   }
+}
+
+struct PowerUnit: Decodable {
+  struct Outlet: Decodable, Equatable {
+    let outlet: Int
+    let label: String
+    let on: Bool?
+    let canStart: Bool
+    var available: Bool { on == true || (on == false && canStart) }
+  }
+  struct Receipt: Decodable {
+    let id: UUID
+    let status: String
+    var waiting: Bool { status == "queued" || status == "sent" }
+  }
+  let kit, name: String
+  let outlets: [Outlet]
+  let latest: Receipt?
 }
 
 struct FeedLiveRoom: Decodable, Equatable {
@@ -108,10 +154,17 @@ struct PetTimeline: Codable {
   var publicationRevision: String?
   var catalogMode: String?
   let messages: [TrialMessage]?
-  let me: TrialPerson?
+  var me: TrialPerson?
   let threads: [TrialThread]?
   var signedIn: Bool { !username.isEmpty }
   var favorites: [PetChannel] { groups.filter(\.following) }
+  mutating func updateProfile(_ profile: TrialPerson) {
+    guard me?.id == profile.id else { return }
+    me = profile
+    for i in groups.indices where groups[i].owner?.id == profile.id {
+      groups[i].owner = profile
+    }
+  }
   mutating func appendPage(_ page: PetTimeline, after cursor: String) {
     guard username == page.username, nextCursor == cursor else { return }
     var known = Set(groups.map(\.id))
@@ -137,7 +190,7 @@ struct MemberPetFeeds {
 
   init(_ timeline: PetTimeline? = nil) {
     let cards = timeline?.groups.filter { card in
-      card.following || (card.owner != nil && card.owner?.id == timeline?.me?.id)
+      card.following || card.isAdopted(by: timeline?.me)
     } ?? []
     var seen = Set<String>()
     let ids = cards.map(\.petIdentity).filter { seen.insert($0).inserted }
@@ -171,7 +224,13 @@ struct PetFeedCards {
     var result = groups
     for i in result.indices {
       if let replacement = changed[result[i].id] { result[i] = replacement }
-      else if let parent = result[i].petId.flatMap({ changed[$0] }) { result[i].following = parent.following }
+      else if let parent = result[i].petId.flatMap({ changed[$0] }) {
+        result[i].following = parent.following
+        result[i].adoption = parent.adoption
+        result[i].adoptable = parent.adoptable
+        result[i].adoptedAt = parent.adoptedAt
+        result[i].owner = parent.owner
+      }
     }
     return result
   }
@@ -201,6 +260,7 @@ enum PetCatalogueSearch {
     for c in groups {
       if Task.isCancelled { break }
       let named = term.isEmpty || matchesName(c.displayName) || matchesName(c.species)
+        || c.members?.contains(where: matchesName) == true
       if c.petId == nil && named { pets.append(c) }
       if !term.isEmpty && (named || c.title?.localizedCaseInsensitiveContains(term) == true || c.intro?.localizedCaseInsensitiveContains(term) == true) { works.append(c) }
     }
@@ -255,6 +315,7 @@ struct KeeperHome: Decodable {
     let at: Double
   }
   let name: String
+  let members: [String]?
   let owner: Bool
   let count: Int
   let since: Double?
@@ -361,14 +422,29 @@ final class PetService: NSObject, URLSessionTaskDelegate {
     struct Water: Decodable { let at, celsius: Double }
     let water: [Water]?
     let state: String; let channel, path: String?; let expires: Double? }
-  func powerUnits(token: String) async throws -> [PowerUnit] {
-    struct ListResponse: Decodable { let units: [PowerUnit] }
-    return try JSONDecoder().decode(ListResponse.self, from: await send("unit-power", token: token)).units
+  private func powerScope(pet: String, channel: String) throws -> String {
+    guard pet.wholeMatch(of: #/[A-Za-z0-9-]{1,40}/#) != nil, UUID(uuidString: channel) != nil else {
+      throw Issue.api("INPUT")
+    }
+    return "?pet=" + pet + "&channel=" + channel
   }
-  func switchOutlet(kit: String, outlet: Int, expected: Bool, token: String) async throws {
-    struct Command: Encodable { let request, kit: String; let outlet: Int; let expected, on: Bool }
-    let command = Command(request: UUID().uuidString, kit: kit, outlet: outlet, expected: expected, on: !expected)
-    _ = try await send("unit-power/switch", token: token, encoded: JSONEncoder().encode(command))
+  func powerUnit(pet: String, channel: String, token: String) async throws -> PowerUnit? {
+    struct Response: Decodable { let channel: String?; let units: [PowerUnit] }
+    let path = try "unit-power" + powerScope(pet: pet, channel: channel)
+    let response = try JSONDecoder().decode(Response.self, from: await send(path, token: token))
+    // Never show an older server's account-wide device list in a single live room.
+    guard response.channel == channel, response.units.count <= 1 else { throw Issue.api("ROOM_CHANGED") }
+    return response.units.first
+  }
+  func switchOutlet(pet: String, channel: String, kit: String, outlet: Int, expected: Bool,
+                    request: UUID, token: String) async throws -> PowerUnit.Receipt {
+    struct Command: Encodable { let request: UUID; let kit: String; let outlet: Int; let expected, on: Bool }
+    let path = try "unit-power/switch" + powerScope(pet: pet, channel: channel)
+    let command = Command(request: request, kit: kit, outlet: outlet, expected: expected, on: !expected)
+    let data = try await send(path, token: token, encoded: JSONEncoder().encode(command))
+    let receipt = try JSONDecoder().decode(PowerUnit.Receipt.self, from: data)
+    guard receipt.id == request else { throw Issue.api("RECEIPT") }
+    return receipt
   }
   func liveRoom(pet: String, token: String) async throws -> LiveRoom {
     guard pet.wholeMatch(of: #/[A-Za-z0-9-]{1,40}/#) != nil else { throw Issue.api("INPUT") }
@@ -384,8 +460,10 @@ final class PetService: NSObject, URLSessionTaskDelegate {
   func askKeeper(pet: String, question: String, token: String, request: UUID) async throws {
     _ = try await send("keeper/ask", token: token, body: ["pet":pet, "question":question, "request":request.uuidString])
   }
-  func recordKeeper(pet: String, kind: String, value: String, request: UUID, token: String) async throws {
-    _ = try await send("keeper/observe", token: token, body: ["pet":pet,"kind":kind,"value":value,"request":request.uuidString])
+  func recordKeeper(pet: String, member: String?, kind: String, value: String, request: UUID, token: String) async throws {
+    var data = ["pet":pet,"kind":kind,"value":value,"request":request.uuidString]
+    data["member"] = member
+    _ = try await send("keeper/observe", token: token, body: data)
   }
   static let guestPageSize = 24
   func search(_ term: String, after: String? = nil, token: String) async throws -> PetSearchPage {
@@ -408,23 +486,26 @@ final class PetService: NSObject, URLSessionTaskDelegate {
     let encoded = (parts.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B")
     return try await JSONDecoder().decode(PetTimeline.self, from: send((token == nil ? "feed?" : "home?") + encoded, token: token, window: true))
   }
-  func timeline(token: String?, retaining selected: String? = nil, loadedCount: Int = 0,
+  func timeline(token: String?, retaining selected: String? = nil, origin: String? = nil, loadedCount: Int = 0,
                 complete: Bool = false) async throws -> PetTimeline {
     if complete {
       return try await JSONDecoder().decode(PetTimeline.self, from: send(token == nil ? "feed" : "home", token: token))
     }
     let first = try await cataloguePage(token: token)
-    return try await restoring(first, token: token, selected: selected, loadedCount: loadedCount)
+    return try await restoring(first, token: token, selected: selected, origin: origin, loadedCount: loadedCount)
   }
-  func restoring(_ first: PetTimeline, token: String?, selected: String?, loadedCount: Int) async throws -> PetTimeline {
+  func restoring(_ first: PetTimeline, token: String?, selected: String?, origin: String? = nil, loadedCount: Int) async throws -> PetTimeline {
     var feed = first
     // Revalidate the visited window when resuming deep in the feed. Cold launch reads just one page.
     var visited = Set<String>()
-    while let selected, feed.groups.count < loadedCount, !feed.groups.contains(where: { $0.id == selected }),
+    var needed = Set([selected, origin].compactMap { $0 })
+    needed.subtract(first.groups.map(\.id))
+    while !needed.isEmpty, feed.groups.count < loadedCount,
           let cursor = feed.nextCursor, visited.insert(cursor).inserted {
       try Task.checkCancellation()
       let page = try await cataloguePage(token: token, after: cursor)
       feed.appendPage(page, after: cursor)
+      needed.subtract(page.groups.map(\.id))
     }
     return feed
   }
@@ -457,6 +538,19 @@ final class PetService: NSObject, URLSessionTaskDelegate {
     body["request"] = request
     return try await JSONDecoder().decode(
       TrialConversation.self, from: send(text == nil ? "chat" : "send", token: token, body: body))
+  }
+  func changeAccount(_ change: PetAccountChange, token: String) async throws -> TrialPerson? {
+    switch change {
+    case .nickname(let value):
+      let data = try await send("account/nickname", token: token, body: ["nickname": value])
+      return try JSONDecoder().decode(TrialPerson.self, from: data)
+    case .password(let current, let new):
+      struct Result: Decodable { let ok: Bool }
+      let data = try await send("account/password", token: token,
+                                body: ["currentPassword": current, "newPassword": new])
+      guard try JSONDecoder().decode(Result.self, from: data).ok else { throw Issue.api("UNAVAILABLE") }
+      return nil
+    }
   }
   func logout(token: String) async throws { _ = try await send("logout", token: token, body: [:]) }
 }

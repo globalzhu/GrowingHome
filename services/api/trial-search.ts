@@ -31,11 +31,11 @@ const pageSize = 24;
 
 // Read only IDs/ranks for matching. Hydrate captions, media and this member's marks for the returned page.
 const primary = `select 0 as section,p.sort_order::bigint as rank,p.id,p.id as pet,
-  lower(p.content->>'name') as name,lower(p.species) as species,
+  lower(p.content->>'name') as name,lower(concat_ws(' ',p.species,p.content->>'members')) as species,
   lower(p.content->>'title') as title,lower(p.content->>'intro') as intro
   from gh_trial_pets p where p.published`;
 const videos = `select 1 as section,v.created_ms as rank,v.id,v.pet_id as pet,
-  lower(p.content->>'name') as name,lower(p.species) as species,
+  lower(p.content->>'name') as name,lower(concat_ws(' ',p.species,p.content->>'members')) as species,
   lower(v.title) as title,lower(v.intro) as intro from gh_trial_videos v
   join gh_trial_pets p on p.id=v.pet_id where p.published and v.published`;
 

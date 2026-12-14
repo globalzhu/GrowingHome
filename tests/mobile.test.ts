@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { database } from "../services/api/db";
@@ -93,10 +93,7 @@ test("Mobile trial invitations, publishing, account isolation, reversible marks 
     const editor = (await call(adminBase, 200, undefined, staff)).json;
     assert.equal(editor.items.length, 5);
     const pet = editor.items[0];
-    const filmName = (await readdir("apps/ios/GrowingHome")).find((name) =>
-      /^asset-.*\.mp4$/.test(name),
-    )!;
-    const film = await readFile("apps/ios/GrowingHome/" + filmName);
+    const film = await readFile("infra/checks/fixtures/editorial.mp4");
     pet.content.clip = (
       await call(
         "/admin/v1/trial-media",
@@ -126,10 +123,10 @@ test("Mobile trial invitations, publishing, account isolation, reversible marks 
     );
     let cover = "";
     for (const [format, file] of [
-      ["jpg", "BloomDusk.jpg"],
-      ["mp4", filmName],
+      ["jpg", "apps/ios/GrowingHome/BloomDusk.jpg"],
+      ["mp4", "infra/checks/fixtures/editorial.mp4"],
     ]) {
-      const data = (await readFile("apps/ios/GrowingHome/" + file)).toString(
+      const data = (await readFile(file)).toString(
         "base64",
       );
       const {
@@ -527,6 +524,7 @@ test("Mobile trial invitations, publishing, account isolation, reversible marks 
       true,
     );
     await interact("unfollow", draft.id);
+    assert.equal((await interact("adopt", draft.id, 409)).code, "ADOPTION_CLOSED");
     await saveVideo(false, draft.revision + 1);
     await interact("save", draft.id, 404);
     assert.equal((await call(path + "feed", 200)).json.messages.length, 0);
@@ -564,6 +562,91 @@ test("Mobile trial invitations, publishing, account isolation, reversible marks 
     assert.equal(group.owner.id, peer);
     assert.doesNotMatch(JSON.stringify(group.owner), /@|password|username/);
     assert.equal((await call(path + "feed", 200)).json.groups[0].owner, null);
+    assert.equal(group.adoptable, true);
+    assert.equal(group.adoptedAt, null);
+    const adopt = { kind: "adopt", group: pet.id };
+    await call(path + "interact", 401, adopt);
+    await call(path + "interact", 422, { ...adopt, adopter: peer }, bearer);
+    await saveVideo(true, draft.revision + 2);
+    const started = now;
+    const patch = (
+      await call(
+        path + "interact",
+        200,
+        { ...adopt, group: draft.id },
+        { ...bearer, "X-GH-Catalog": "window-v1" },
+      )
+    ).json;
+    assert.equal(patch.catalogMode, "patch");
+    assert.deepEqual(
+      patch.groups.map((g: any) => g.id),
+      [pet.id, draft.id],
+    );
+    for (const g of patch.groups) {
+      assert.equal(g.owner.id, peer);
+      assert.equal(g.adoptedAt, started);
+      assert.equal(g.following, false);
+    }
+    now += 100;
+    const retry = await interact("adopt");
+    assert.equal(retry.groups[0].adoptedAt, started);
+    assert.equal(
+      retry.messages.filter((m: any) => m.body.startsWith("已认养")).length,
+      1,
+    );
+    assert.equal(
+      (await call(path + "feed", 200)).json.groups[0].adoptedAt,
+      null,
+    );
+    assert.equal(
+      (await call(path + "home", 200, undefined, priv(stranger))).json.groups[0]
+        .adoptedAt,
+      null,
+    );
+    const second = (await call(path + "interact", 200, adopt, priv(stranger)))
+      .json;
+    assert.equal(second.groups[0].adoptedAt, now);
+    assert.equal(
+      (await call(path + "keeper?pet=" + pet.id, 200, undefined, bearer)).json
+        .owner,
+      false,
+    );
+    assert.equal(
+      (await call(path + "keeper?pet=" + pet.id, 200, undefined, priv(owner)))
+        .json.owner,
+      true,
+    );
+    await call(
+      path + "keeper/observe",
+      403,
+      {
+        pet: pet.id,
+        kind: "mass",
+        value: "42",
+        request: crypto.randomUUID(),
+      },
+      bearer,
+    );
+    await interact("follow");
+    await db.tx((sql) =>
+      sql("update gh_trial_pets set adoptable=false where id=$1", [pet.id]),
+    );
+    const released = await interact("unadopt");
+    assert.equal(released.groups[0].adoptedAt, null);
+    assert.equal(released.groups[0].following, true);
+    assert.equal(released.groups[0].owner.id, peer);
+    assert.equal((await interact("unadopt")).groups[0].adoptedAt, null);
+    assert.equal(
+      (await interact("adopt", pet.id, 409)).code,
+      "ADOPTION_CLOSED",
+    );
+    assert.equal(
+      (await call(path + "home", 200, undefined, priv(stranger))).json.groups[0]
+        .adoptedAt,
+      now,
+    );
+    await saveVideo(false, draft.revision + 3);
+    await interact("adopt", draft.id, 404);
     const note = {
       peer,
       text: "今天的照片收到了",

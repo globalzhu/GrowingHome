@@ -3,6 +3,7 @@ import { setOutlet } from "../../packages/contracts/unit-power";
 import { deny, sign, sha, log, type Context } from "./base";
 import type { SQL, Row } from "./db";
 import { activeProfiles } from "./trial-people";
+import { publishedUnitCamera } from "./unit-live";
 
 const labels = ["加热器", "氧气泵", "照明灯"];
 const plans = ["GH-039", "GH-027", "GH-044", "GH-045"];
@@ -195,19 +196,35 @@ export async function powerAdmin(op: string, c: Context) {
   }
   return enqueue(c.sql, p, "admin", c.now, setOutlet.parse(c.body));
 }
+const liveScope = z.strictObject({
+  pet: z.string().regex(/^[a-zA-Z0-9-]{1,40}$/),
+  channel: z.uuid(),
+});
 export async function memberPower(
   sql: SQL,
   uid: string,
   now: number,
   body?: unknown,
+  query: Record<string, unknown> = {},
 ) {
-  const rows = await sql(
-    units +
-      ` join (${activeProfiles}) m on m.id=p.adopter where m.user_id=$1 order by p.kit_id`,
-    [uid],
-  );
+  // A room may share a camera with several pets. Scope both reads and
+  // commands to its current publication in addition to the operator grant.
+  // Older clients have no room query and retain the account-wide endpoint.
+  const room = Object.keys(query).length ? liveScope.parse(query) : null;
+  const granted = units + ` join (${activeProfiles}) m on m.id=p.adopter`;
+  const rows = room
+    ? await sql(
+        granted +
+          ` join (${publishedUnitCamera}) l on l.kit_id=p.kit_id
+           where m.user_id=$2 and l.channel=$3`,
+        [room.pet, uid, room.channel],
+      )
+    : await sql(granted + " where m.user_id=$1 order by p.kit_id", [uid]);
   if (body === undefined)
-    return { units: await Promise.all(rows.map((p) => status(sql, p, now))) };
+    return {
+      ...(room && { channel: room.channel }),
+      units: await Promise.all(rows.map((p) => status(sql, p, now))),
+    };
   const { kit, ...command } = setOutlet.extend({ kit: z.uuid() }).parse(body);
   const p = rows.find((row) => row.kit_id === kit);
   if (!p) deny(403, "FORBIDDEN");

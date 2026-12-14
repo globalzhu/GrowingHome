@@ -95,7 +95,7 @@ struct FeedTouchSurface: UIViewRepresentable {
       switch pan.state {
       case .began, .changed: actions.slide(progress * sign, false, false)
       case .ended:
-        actions.slide(progress, true, progress > 0.28 || pan.velocity(in: view).x * sign > 640)
+        actions.slide(progress * sign, true, progress > 0.28 || pan.velocity(in: view).x * sign > 640)
       case .cancelled, .failed: actions.slide(0, true, false)
       default: break
       }

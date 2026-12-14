@@ -8,13 +8,20 @@ struct UnitLivePlayer: View {
   let note: String?
   let title: String
   var bottomInset: CGFloat = 24
+  var enterRoom: (() -> Void)? = nil
   @State private var fill = true
+  @State private var devicesOpen = false
   @State private var water: PetService.LiveRoom.Water?
   @Environment(\.scenePhase) private var scene
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var player: AVPlayer?
   @State private var channel: String?
   @State private var expires = Date.distantPast
   @State private var status = "正在连接直播间…"
+  private struct Connection: Equatable {
+    let scene: ScenePhase
+    let pet, token: String
+  }
 
   var body: some View {
     ZStack(alignment: .bottomLeading) {
@@ -28,8 +35,11 @@ struct UnitLivePlayer: View {
           }
           .accessibilityLabel("饲养单元实时画面")
       }
+      if let enterRoom {
+        Color.clear.contentShape(Rectangle()).onTapGesture(perform: enterRoom).accessibilityHidden(true)
+      }
       LinearGradient(colors: [.clear, .black.opacity(0.82)], startPoint: .top, endPoint: .bottom)
-        .frame(height: bottomInset + 160).allowsHitTesting(false)
+        .frame(height: bottomInset + (devicesOpen ? 360 : 205)).allowsHitTesting(false)
       VStack(alignment: .leading, spacing: 9) {
         HStack(spacing: 10) {
           Label(status, systemImage: "dot.radiowaves.left.and.right")
@@ -41,18 +51,22 @@ struct UnitLivePlayer: View {
         }
         Text(title).font(.title2.bold()).lineLimit(2)
         if status == "尚未开播", let note { Text(note).font(.footnote) }
-        if player != nil {
-          HStack(spacing: 20) {
-            Button { fill.toggle() } label: {
-              Label(fill ? "看全缸" : "铺满屏幕", systemImage: fill ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-            }.buttonStyle(.plain).frame(minHeight: 44)
-            Toggle("静音播放", isOn: $muted).fixedSize()
-          }.font(.subheadline)
+        if player != nil, let channel {
+          tools
+          if enterRoom == nil && devicesOpen {
+            UnitPowerPanel(token: token, pet: pet, channel: channel, playing: status == "直播中")
+              .id(channel)
+              .transition(.opacity.combined(with: .move(edge: .bottom)))
+          }
         }
       }.padding(.horizontal, 16).padding(.bottom, bottomInset)
     }.clipped().foregroundStyle(.white).tint(.white)
-    .task(id: scene) {
-      guard scene == .active else { stop(); return }
+    .task(id: Connection(scene: scene, pet: pet, token: token)) {
+      stop()
+      water = nil
+      devicesOpen = false
+      status = "正在连接直播间…"
+      guard scene == .active else { return }
       while !Task.isCancelled {
         do {
           let room = try await PetService.shared.liveRoom(pet: pet, token: token)
@@ -105,6 +119,42 @@ struct UnitLivePlayer: View {
       player?.isMuted = muted
     }
     .onDisappear { stop() }
+  }
+
+  private var tools: some View {
+    HStack(spacing: 12) {
+      Button { fill.toggle() } label: {
+        Label(fill ? "看全缸" : "铺满屏幕", systemImage: fill ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+          .frame(minHeight: 44).contentShape(Rectangle())
+      }
+      Toggle(isOn: $muted) {
+        Label("静音播放", systemImage: muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+          .labelStyle(.iconOnly)
+      }.fixedSize().tint(PetPalette.sun)
+      Spacer(minLength: 0)
+      if let enterRoom {
+        Button(action: enterRoom) {
+          HStack(spacing: 5) {
+            Text("进入直播间")
+            Image(systemName: "chevron.right").font(.caption.bold())
+          }.padding(.horizontal, 13).frame(minHeight: 44)
+            .background(PetPalette.sun, in: Capsule()).foregroundStyle(PetPalette.mediaShade)
+        }.accessibilityIdentifier("live.enter")
+      } else {
+        Button {
+          withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { devicesOpen.toggle() }
+        } label: {
+          HStack(spacing: 5) {
+            Image(systemName: "switch.2")
+            Text("设备")
+            Image(systemName: devicesOpen ? "chevron.down" : "chevron.up").font(.caption.bold())
+          }.padding(.horizontal, 12).frame(minHeight: 44)
+            .background(devicesOpen ? .white.opacity(0.2) : PetPalette.sun, in: Capsule())
+            .foregroundStyle(devicesOpen ? .white : PetPalette.mediaShade)
+        }.accessibilityLabel(devicesOpen ? "收起设备面板" : "展开设备面板")
+          .accessibilityIdentifier("live.power")
+      }
+    }.font(.subheadline.weight(.semibold)).buttonStyle(.plain).lineLimit(1).minimumScaleFactor(0.8)
   }
 
   private func stop() {
