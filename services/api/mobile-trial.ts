@@ -7,6 +7,7 @@ import { unitLiveAdmin } from "./unit-live";
 import { requireCatalogSection } from "./staff-catalog-page";
 import { trialCatalog } from "./trial-catalog";
 import { activeProfiles, peopleHome } from "./trial-people";
+import { visibleCommentCounts } from "./trial-comments";
 import { uploadTrialMedia, requireTrialAssets } from "./trial-media";
 import { randomBytes } from "node:crypto";
 import type { Op } from "../../packages/contracts/registry";
@@ -264,7 +265,10 @@ export async function trialCards(sql: SQL, uid: string, page?: TrialFeedSelectio
     saved: v.marks.includes("save"),
   }));
   const primaryIds = page && new Set(page.rows.filter((row) => row.section === 0).map((row) => row.id));
-  return [...(primaryIds ? groups.filter((g) => primaryIds.has(g.id)) : groups), ...works];
+  const cards = [...(primaryIds ? groups.filter((g) => primaryIds.has(g.id)) : groups), ...works];
+  if (!uid) return cards;
+  const counts = await visibleCommentCounts(sql, uid, cards.filter(c => c.format !== "live").map(c => c.id));
+  return cards.map(card => card.format === "live" ? card : { ...card, comments: counts.get(card.id) ?? 0 });
 }
 export async function trialHome(
   sql: SQL,

@@ -59,6 +59,7 @@ struct TrialConversation: Decodable {
 struct PetChannel: Codable, Identifiable {
   let id, species, age: String
   let count, hearts, days: Int
+  var comments: Int? = nil
   var following: Bool
   let loved, greeted: Bool
   var soundMode: String? = nil
@@ -379,7 +380,7 @@ final class PetService: NSObject, URLSessionTaskDelegate {
     completionHandler: @escaping (URLRequest?) -> Void
   ) { completionHandler(nil) }
 
-  private func send(_ path: String, token: String? = nil, body: [String: String]? = nil, window: Bool = false, encoded: Data? = nil)
+  func send(_ path: String, token: String? = nil, body: [String: String]? = nil, window: Bool = false, encoded: Data? = nil)
     async throws -> Data
   {
     var request = URLRequest(

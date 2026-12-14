@@ -622,6 +622,35 @@ import Vision
         pager.swipeDown(); movie("clip-a")
     }
 
+    private func checkRoomInteraction() {
+        func message(_ text: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(
+                format: "identifier == 'live.message' AND label CONTAINS %@", text)).firstMatch
+        }
+        let welcome = message("好可爱呀")
+        XCTAssertTrue(welcome.waitForExistence(timeout: 15))
+        tapInViewport(app.buttons["live.audience"])
+        let close = app.buttons["live.audience.close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        capture("unit-camera-audience")
+        tapInViewport(close)
+        tapInViewport(welcome)
+        let input = app.textFields["live.input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        input.typeText("一起看栗子")
+        capture("unit-camera-reply")
+        tapInViewport(app.buttons["live.send"])
+        XCTAssertTrue(message("一起看栗子").waitForExistence(timeout: 8))
+        tapInViewport(app.buttons["live.heart"])
+        tapInViewport(app.buttons["live.gifts"])
+        tapInViewport(app.buttons["live.gift.flower"])
+        capture("unit-camera-gifts")
+        tapInViewport(app.buttons["live.gift.send"])
+        XCTAssertTrue(message("小花").waitForExistence(timeout: 8))
+        capture("unit-camera-social")
+        XCTAssertTrue(app.staticTexts["直播中"].exists)
+    }
+
     func testUnitCameraPlayback() throws {
         guard ProcessInfo.processInfo.environment["GH_TRIAL_LOCAL_PORT"] != nil else {
             throw XCTSkip("Requires the isolated unit camera relay")
@@ -692,6 +721,7 @@ import Vision
         XCTAssertTrue(app.buttons[portrait ? "看全缸" : "铺满屏幕"].exists)
         XCTAssertTrue(app.buttons["live.power"].exists)
         capture("unit-camera-live-tab")
+        checkRoomInteraction()
         point(0.5, 0.5).tap()
         XCTAssertTrue(closeLive.waitForNonExistence(timeout: 4))
         point(0.5, 0.5).tap()
@@ -1016,6 +1046,33 @@ import Vision
         press("已收藏"); press("已关注")
         nav("我"); press("退出登录")
     }
+    private func checkWorkInteraction(_ kind: String) {
+        press("点赞")
+        XCTAssertTrue(app.buttons["已点赞"].waitForExistence(timeout: 6))
+        press("收藏")
+        XCTAssertTrue(app.buttons["已收藏"].waitForExistence(timeout: 6))
+        let open = app.buttons["work.comments"]
+        let close = app.buttons["work.comments.close"]
+        let text = kind == "album" ? "第二张真有趣" : "喜欢这段视频"
+        tapInViewport(open)
+        enter(app.textFields["work.comment.input"], text)
+        tapInViewport(app.buttons["work.comment.send"])
+        let posted = app.staticTexts[text].firstMatch
+        XCTAssertTrue(posted.waitForExistence(timeout: 8))
+        capture("comments-" + kind)
+        tapInViewport(close)
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+        tapInViewport(open)
+        XCTAssertTrue(posted.waitForExistence(timeout: 8))
+        tapInViewport(app.buttons["work.comment.delete"].firstMatch)
+        press("删除评论")
+        XCTAssertTrue(posted.waitForNonExistence(timeout: 6))
+        tapInViewport(close)
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+        press("已点赞")
+        press("已收藏")
+    }
+
     func testLivePublicationFromPC() async throws {
         #if targetEnvironment(simulator)
         let env = ProcessInfo.processInfo.environment
@@ -1041,11 +1098,13 @@ import Vision
         let status = app.staticTexts["media.status." + ids["video"]!]
         XCTAssertTrue(status.waitForExistence(timeout: 12))
         XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:NSPredicate(format:"label CONTAINS %@ OR value CONTAINS %@", "画面就绪","画面就绪"),object:status)],timeout:12),.completed)
+        checkWorkInteraction("video")
         app.buttons["profile.works.back"].tap()
         tile("album").tap()
         XCTAssertTrue(app.staticTexts["1 / 2 · 图文"].waitForExistence(timeout:8))
         point(0.79,0.45).press(forDuration:0.08,thenDragTo:point(0.18,0.45))
         XCTAssertTrue(app.staticTexts["2 / 2 · 图文"].waitForExistence(timeout:8))
+        checkWorkInteraction("album")
         app.buttons["profile.works.back"].tap()
         tile("live").tap()
         press("进入直播间")

@@ -20,7 +20,7 @@ const notBlocked = (field: string, viewer: string) =>
 async function visible(sql: SQL, user: string | null, id: string) {
   return one(
     sql,
-    `select c.* from visible_contributions c where c.id=$1 and ${allowedAttachment}
+    `select c.* from visible_contributions c where c.id=$1 and c.channel<>'trial_comment' and ${allowedAttachment}
     and ${notBlocked("c.owner_id", "$2")}
     and (c.channel<>'family' or exists(select 1 from adoptions a where a.user_id=$2 and a.pet=c.pet and active))
     and (c.parent is null or exists(select 1 from visible_contributions p where p.id=c.parent and (p.receipt_id is null or exists(select 1 from authorized_post_receipts a where a.post_id=p.id)) and ${notBlocked("p.owner_id", "$2")}))`,
@@ -400,11 +400,17 @@ export async function social(op: Op, c: Context) {
       return ok;
     case "moderation": {
       const rows = await sql(
-        `select c.id,c.channel,c.pet,c.body,c.state,c.ts,c.owner_id,c.official,${identity} as nickname,
+        `select c.id,case when w.id is null then c.channel else 'comment' end as channel,
+        case when w.id is null then c.pet else '懒阳窝 · ' || coalesce(v.title,p.content->>'title','已下架作品') end as pet,
+        c.body,c.state,c.ts,c.owner_id,c.official,coalesce(a.nickname,${identity}) as nickname,
         case when c.photo_id is not null then 'photo' when c.receipt_id is not null then 'video' end as attachment,
         (select json_agg(reason) from reports where post=c.id) as reports,
         (select until_ms::float8 from community_mutes where user_id=c.owner_id and until_ms>$1) as muted_until
-        from contributions c left join users u on u.id=c.owner_id where
+        from contributions c left join users u on u.id=c.owner_id
+        left join gh_trial_comments w on w.id=c.id
+        left join gh_trial_videos v on v.id=w.work_id
+        left join gh_trial_pets p on p.id=w.work_id
+        left join gh_trial_profiles a on a.user_id=w.user_id where
         (c.state='pending' or (c.state='published' and exists(select 1 from reports where post=c.id)))
         and (c.parent is null or exists(select 1 from visible_contributions where id=c.parent))
         order by c.ts,c.id limit 100`,

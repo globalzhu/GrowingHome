@@ -7,6 +7,7 @@ import {
 } from "./pet-keeper";
 import { edgePoll, memberPower } from "./unit-power";
 import { liveDirectory, liveRoom } from "./unit-live";
+import { liveSocial } from "./live-social";
 import type { Express } from "express";
 import { z } from "zod";
 import { trialInteraction } from "../../packages/contracts/mobile-trial";
@@ -27,6 +28,7 @@ import { mobilePassword } from "../../packages/contracts/mobile-account";
 import { requireMobilePassword, updateMobileNickname, updateMobilePassword } from "./mobile-account";
 
 import { conversation, ensureProfile } from "./trial-people";
+import { trialComments } from "./trial-comments";
 import { trialAction, trialHome as home, inviteDigest } from "./mobile-trial";
 import { searchTrialCatalogue } from "./trial-search";
 import { publicationRevision, trialFeedPage, trialFeedPatch } from "./trial-feed-page";
@@ -179,9 +181,14 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
           "POST /keeper/observe",
           "GET /live",
           "GET /live-directory",
+          "POST /live-social",
           "POST /chat",
           "POST /send",
           "POST /interact",
+          "GET /comments",
+          "POST /comments",
+          "POST /comments/delete",
+          "POST /comments/report",
           "POST /read",
           "POST /account/nickname",
           "POST /account/password",
@@ -228,6 +235,8 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
           return pending.job ? null : pending;
         }
         if (route === "GET /live-directory") return liveDirectory(sql, env);
+        if (route === "POST /live-social")
+          return liveSocial(sql, env, u, req.body);
         if (route === "GET /live")
           return liveRoom(
             sql,
@@ -247,6 +256,8 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
             route === "POST /send",
             now,
           );
+        if (req.path.startsWith("/comments"))
+          return trialComments(sql, u.user_id, now, route, req.method === "GET" ? req.query : req.body);
         if (route === "POST /interact") {
           const { group, kind, request } = trialInteraction.parse(req.body);
           await trialAction(sql, u.user_id, group, kind, request, today, now);

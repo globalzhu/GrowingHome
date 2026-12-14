@@ -102,6 +102,7 @@ export async function unitWater(sql: SQL, kit: string, now: number) {
 const ingressKey = (env: Runtime, channel: string) =>
   sign(env.secret, "unit-ingest:" + channel);
 type Segment = Source & {
+  broadcast: object;
   jpeg?: Buffer;
   mediaSequence: number;
   discontinuities: number;
@@ -160,6 +161,12 @@ function ring(env: Runtime) {
   for (const [key, items] of map)
     if (items.at(-1)!.at + stale <= env.now()) map.delete(key);
   return map;
+}
+// A channel can stop and later reconnect with the same UUID. Only consecutive
+// live windows share this identity, even after all initial segments roll out.
+export function currentBroadcast(env: Runtime, channel: string) {
+  const items = ring(env).get(channel);
+  return items && items.length >= 2 ? items[0].broadcast : undefined;
 }
 export async function unitLiveAdmin(
   op: "unitPetCreate" | "unitLiveRead" | "unitLiveSave" | "unitKeeperPublish",
@@ -462,6 +469,7 @@ export function mountUnitStream(app: Express, db: Store, env: Runtime) {
       }
       const gap = !!last && last.seq !== seq - 1;
       items.push({
+        broadcast: last?.broadcast ?? {},
         seq,
         mediaSequence: last ? last.mediaSequence + 1 : seq,
         discontinuities: (last?.discontinuities ?? 0) + Number(gap),

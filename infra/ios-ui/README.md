@@ -21,6 +21,13 @@
 
 给 `infra/checks/mobile-trial-fixture.ts` 传入 `--scale` 会在本机内存库加入 360 只爱宠和 6,000 条含发布及下架状态的作品。`testLargeCatalogueGuestPagingAndMemberSearch` 验证游客跨过第 24 张卡片、反向滑回、收藏时登录并回到原片。随后在会员搜索中翻页、快速改词，核对未发布的第 6,000 条作品不可见，打开已发布的第 5,995 条作品并关注和收藏，再回到原片并从个人收藏重开该作品。夹具计数器同时核对首页续页、搜索分页、互动应答大小，以及这些操作是否触发整库读取。
 
+### Build 30 作品与直播互动
+
+只在独立的本机模拟器和内存库运行下列用例。使用带钥匙串权限的 Debug 构建，勿指定个人云端模拟器。
+
+- 用 `node --import tsx infra/checks/mobile-trial-fixture.ts --publication-ui` 启动本地发布夹具。等待浏览器就绪，向 `infra/ios-ui/run sim "$SIM_UDID" testLivePublicationFromPC` 传入对应的 `GH_UI_FIXTURE_FILE` 和 `GH_TRIAL_LOCAL_PORT`。此用例会实际通过隔离 PC 后台发布短视频和图文，分别点赞、收藏、评论、重开评论区、删除留言并撤销标记，再检查编辑和撤回。每次重跑使用新夹具。
+- 下方 `unit-camera.ts --ios` 会注册另一个临时账号，经同缸的另一张爱宠页进入。iOS 端查看在线观众、点公屏消息回复、点赞并送出小花。另一端必须收到带主播标记且回复对象正确的消息、礼物和点赞。验收还会检查播放器清晰度、清屏、旋转和模拟设备面板。
+
 ### Build 28 全屏直播
 
 仅在独立的测试模拟器上安装有钥匙串权限的 Debug 包。设置 `GH_CAMERA_SIM` 为该模拟器的 UDID，`FFMPEG` 指向本机 FFmpeg，然后运行 `node --import tsx infra/checks/unit-camera.ts --ios`。本机临时库、回环服务、文件视频和模拟排插共同提供数据。勿使用已登录的「懒阳窝·云端」。

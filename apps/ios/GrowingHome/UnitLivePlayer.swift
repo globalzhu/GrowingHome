@@ -29,10 +29,19 @@ struct UnitLivePlayer: View {
   @State private var imageSize = CGSize.zero
   @State private var clean = false
   @State private var playing = false
-  private enum Panel { case devices, effects, quality }
+  @StateObject private var room = LiveSocial()
+  @State private var draft = ""
+  @State private var reply: LiveMessage?
+  @FocusState private var composing: Bool
+  @State private var keyboardTop: CGFloat?
+  private enum Panel { case devices, effects, quality, audience, gifts, emoji }
   @State private var panel: Panel?
   private var preview: Bool { enterRoom != nil }
   private var player: AVPlayer? { stream.matches(pet, token) ? stream.player : nil }
+  private var attendance: LiveVisit? {
+    guard !preview, player != nil, scene == .active, let channel = stream.channel else { return nil }
+    return LiveVisit(token: token, pet: pet, channel: channel)
+  }
   private var animation: Animation? { reduceMotion ? nil : .easeOut(duration: 0.18) }
   private var resolution: String? {
     guard imageSize.width > 0, imageSize.height > 0 else { return nil }
@@ -42,6 +51,10 @@ struct UnitLivePlayer: View {
   var body: some View {
     GeometryReader { geometry in
       let wide = geometry.size.width > geometry.size.height
+      // PetPager hosts an edge-to-edge controller without keyboard safe areas.
+      // Keep the video full size and lift only the composer above the keyboard.
+      let overlap = composing ? geometry.size.height - (keyboardTop ?? geometry.size.height) : 0
+      let bottom = max(insets.bottom, overlap)
       // Fit a wide tank on a portrait display. Rotating exposes the full landscape canvas.
       let fill = framing ?? (imageSize.height > imageSize.width && !wide)
       ZStack {
@@ -79,29 +92,29 @@ struct UnitLivePlayer: View {
         }
         if !clean {
           VStack(spacing: 8) {
-            if !preview { roomHeader }
+            let available = geometry.size.height - insets.top - bottom
+            if !preview && available > 205 { roomHeader }
             Spacer(minLength: 0)
             if preview { previewHeader }
-            if let demo, panel == nil {
-              VStack(spacing: 3) {
-                Button(demo.kind == "feed" ? "演示喂食" : "演示灯光互动", action: demo.perform)
-                  .disabled(demo.busy).frame(minHeight: 44).font(.subheadline.bold())
-                Text(demo.feedback ?? "内测虚拟设备 · 每只每日一次，仅生成演示回执。").font(.caption)
-              }.padding(.horizontal, 14).padding(.bottom, 10)
-                .background(.black.opacity(0.65), in: .rect(cornerRadius: 18))
-            }
+            if player == nil, let demo { demoControl(demo) }
             if player != nil {
-              if panel == .effects { lookPicker }
-              if panel == .quality { qualityPicker }
-              if panel == .devices, let channel = stream.channel {
-                UnitPowerPanel(token: token, pet: pet, channel: channel, playing: playing)
-                  .id(channel).transition(.opacity.combined(with: .move(edge: .bottom)))
+              if preview {
+                HStack(spacing: 8) {
+                  frameButton(fill)
+                  muteButton
+                  Spacer()
+                  if let enterRoom {
+                    Button(action: enterRoom) { actionLabel("进入直播间", icon: "play.fill") }
+                      .accessibilityIdentifier("live.enter")
+                  }
+                }.buttonStyle(.plain)
+              } else {
+                roomControls(wide: wide, fill: fill, height: available)
               }
-              tools(fill: fill)
             }
           }
           .padding(.leading, insets.leading + 14).padding(.trailing, insets.trailing + 14)
-          .padding(.top, insets.top + 8).padding(.bottom, insets.bottom + 10)
+          .padding(.top, insets.top + 8).padding(.bottom, bottom + 10)
           .transition(.opacity)
         }
       }
@@ -112,6 +125,33 @@ struct UnitLivePlayer: View {
     .task(id: Connection(scene: scene, pet: pet, token: token)) {
       guard !Task.isCancelled, scene == .active else { return }
       await stream.watch(pet: pet, token: token, muted: muted)
+    }
+    .task(id: attendance) {
+      guard let attendance else { return }
+      await room.join(attendance) {
+        stream.stop()
+        stream.expiredSession.send(attendance.token)
+      }
+    }
+    .onChange(of: stream.channel) {
+      draft = ""; reply = nil; composing = false; panel = nil
+    }
+    .onChange(of: composing) {
+      if composing { panel = nil }
+      else { keyboardTop = nil }
+    }
+    .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { change in
+      if !preview, let frame = change.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect {
+        keyboardTop = frame.minY
+      }
+    }
+    .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+      keyboardTop = nil
+    }
+    .task(id: room.notice) {
+      guard room.notice != nil else { return }
+      do { try await Task.sleep(for: .seconds(4)) } catch { return }
+      room.notice = nil
     }
     .onChange(of: stream.player == nil) {
       if stream.player == nil {
@@ -124,12 +164,15 @@ struct UnitLivePlayer: View {
   private func tapVideo() {
     if let enterRoom { enterRoom(); return }
     withAnimation(animation) {
-      if panel != nil { panel = nil }
+      if composing || panel != nil { composing = false; panel = nil }
+      else if reply != nil { reply = nil }
       else { clean.toggle() }
     }
   }
 
   private func toggle(_ selection: Panel) {
+    composing = false
+    room.notice = nil
     withAnimation(animation) { panel = panel == selection ? nil : selection }
   }
 
@@ -152,24 +195,37 @@ struct UnitLivePlayer: View {
   }
 
   private var roomHeader: some View {
-    HStack(spacing: 10) {
-      Image(systemName: "pawprint.fill").font(.headline).foregroundStyle(PetPalette.mediaShade)
-        .frame(width: 36, height: 36).background(PetPalette.sun.gradient, in: Circle())
-      VStack(alignment: .leading, spacing: 4) {
-        Text(title).font(.headline).lineLimit(1)
-        HStack(spacing: 8) {
-          badge
-          if let resolution { Text(resolution).monospacedDigit().opacity(0.85).accessibilityIdentifier("live.resolution") }
-        }.font(.caption)
+    VStack(alignment: .leading, spacing: 7) {
+      HStack(spacing: 6) {
+        HStack(spacing: 7) {
+          Image(systemName: "pawprint.fill").font(.headline).foregroundStyle(PetPalette.mediaShade)
+            .frame(width: 36, height: 36).background(PetPalette.sun.gradient, in: Circle())
+          VStack(alignment: .leading, spacing: 1) {
+            Text(title).font(.subheadline.bold()).lineLimit(1)
+            if let state = room.snapshot {
+              Text("\(state.hearts) 本场点赞").font(.caption2.weight(.medium)).monospacedDigit()
+                .foregroundStyle(.white.opacity(0.88)).lineLimit(1).accessibilityIdentifier("live.hearts")
+            }
+          }
+        }.padding(.leading, 4).padding(.trailing, 11).frame(height: 44).background(.black.opacity(0.39), in: Capsule())
+        Spacer(minLength: 0)
+        if player != nil {
+          LiveAudienceButton(snapshot: room.connected ? room.snapshot : nil) { toggle(.audience) }
+        }
+        if let close {
+          Button(action: close) {
+            Image(systemName: "xmark").font(.headline).frame(width: 44, height: 44)
+              .background(.black.opacity(0.35), in: Circle())
+          }.accessibilityLabel("返回").accessibilityIdentifier("live.close")
+        }
       }
-      Spacer(minLength: 2)
-      if let close {
-        Button(action: close) {
-          Image(systemName: "xmark").font(.headline).frame(width: 44, height: 44)
-            .background(.black.opacity(0.35), in: Circle())
-        }.accessibilityLabel("返回").accessibilityIdentifier("live.close")
-      }
-    }.shadow(radius: 3)
+      HStack(spacing: 8) {
+        badge
+        if let resolution {
+          Text(resolution).monospacedDigit().opacity(0.85).accessibilityIdentifier("live.resolution")
+        }
+      }.font(.caption).shadow(radius: 3)
+    }
   }
 
   private var previewHeader: some View {
@@ -179,47 +235,123 @@ struct UnitLivePlayer: View {
     }.frame(maxWidth: .infinity, alignment: .leading).shadow(radius: 3)
   }
 
-  private func tools(fill: Bool) -> some View {
-    HStack(spacing: 8) {
-      Button { framing = !fill } label: {
-        Image(systemName: fill ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-          .frame(width: 44, height: 44).background(.black.opacity(0.42), in: Circle())
-      }.accessibilityLabel(fill ? "看全缸" : "铺满屏幕")
-      Button { muted.toggle() } label: {
-        Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-          .frame(width: 44, height: 44).background(.black.opacity(0.42), in: Circle())
-      }.accessibilityLabel("静音播放").accessibilityValue(muted ? "已静音" : "已开声")
-        .accessibilityIdentifier("live.mute")
-      if !preview {
-        Button { toggle(.effects) } label: {
-          Label(look.rawValue, systemImage: "camera.filters")
-            .padding(.horizontal, 9).frame(height: 44)
-            .background(.black.opacity(0.42), in: Capsule())
-        }.accessibilityLabel("画面效果").accessibilityValue(look.rawValue)
-          .accessibilityIdentifier("live.effects")
-        Button { toggle(.quality) } label: {
-          HStack(spacing: 4) {
-            Text((stream.switching ?? stream.quality).title)
-            if stream.switching != nil { ProgressView().controlSize(.mini) }
-            else { Image(systemName: panel == .quality ? "chevron.down" : "chevron.up").font(.caption2) }
-          }.padding(.horizontal, 10).frame(height: 44)
-            .background(.black.opacity(0.42), in: Capsule())
-        }.accessibilityLabel("直播清晰度").accessibilityValue(stream.quality.title)
-          .accessibilityIdentifier("live.quality")
+  private func frameButton(_ fill: Bool) -> some View {
+    Button { framing = !fill } label: {
+      Image(systemName: fill ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+        .frame(width: 44, height: 44).background(.black.opacity(0.42), in: Circle())
+    }.accessibilityLabel(fill ? "看全缸" : "铺满屏幕")
+  }
+
+  private var muteButton: some View {
+    Button { muted.toggle() } label: {
+      Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+        .frame(width: 44, height: 44).background(.black.opacity(0.42), in: Circle())
+    }.accessibilityLabel("静音播放").accessibilityValue(muted ? "已静音" : "已开声")
+      .accessibilityIdentifier("live.mute")
+  }
+
+  private func tools(_ fill: Bool) -> some View {
+    VStack(spacing: 5) {
+      frameButton(fill)
+      muteButton
+      Button { toggle(.effects) } label: {
+        Image(systemName: "camera.filters").font(.title3).frame(width: 44, height: 44)
+          .background(.black.opacity(0.42), in: Circle())
+      }.accessibilityLabel("画面效果").accessibilityValue(look.rawValue).accessibilityIdentifier("live.effects")
+      Button { toggle(.quality) } label: {
+        ZStack {
+          if stream.switching != nil { ProgressView().controlSize(.small) }
+          else { Text(stream.quality.title).font(.subheadline.bold()) }
+        }.frame(width: 44, height: 44).background(.black.opacity(0.42), in: Circle())
+      }.accessibilityLabel("直播清晰度").accessibilityValue(stream.quality.title)
+        .accessibilityIdentifier("live.quality")
+    }.buttonStyle(.plain)
+  }
+
+  private func demoControl(_ demo: Demo) -> some View {
+    VStack(spacing: 3) {
+      Button(demo.kind == "feed" ? "演示喂食" : "演示灯光互动", action: demo.perform)
+        .disabled(demo.busy).frame(minHeight: 44).font(.subheadline.bold())
+      Text(demo.feedback ?? "内测虚拟设备 · 每只每日一次，仅生成演示回执。").font(.caption)
+    }.padding(.horizontal, 14).padding(.bottom, 10)
+      .background(.black.opacity(0.65), in: .rect(cornerRadius: 18))
+  }
+
+  private func roomControls(wide: Bool, fill: Bool, height: CGFloat) -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      if height > 210 {
+        HStack(alignment: .bottom, spacing: 8) {
+          roomPanel(wide: wide, height: height)
+            .frame(maxWidth: wide ? 560 : .infinity, alignment: .bottomLeading)
+          if wide { Spacer(minLength: 0) }
+          if !composing && panel != .emoji { tools(fill) }
+        }.frame(maxHeight: max(70, height - 160), alignment: .bottom)
       }
-      Spacer(minLength: 0)
-      if let enterRoom {
-        Button(action: enterRoom) {
-          actionLabel("进入直播间", icon: "play.fill")
-        }.accessibilityIdentifier("live.enter")
-      } else {
-        Button { toggle(.devices) } label: {
-          actionLabel("设备", icon: "switch.2")
-        }.accessibilityLabel(panel == .devices ? "收起设备面板" : "展开设备面板")
-          .accessibilityIdentifier("live.power")
+      if let notice = room.notice ?? (room.reconnecting ? "互动暂时断开，正在重连…" : nil) {
+        Text(notice).font(.caption).padding(8).background(.black.opacity(0.65), in: Capsule())
+          .accessibilityIdentifier("live.notice")
       }
-    }.font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
-     .buttonStyle(.plain)
+      HStack(spacing: 8) {
+        LiveComposer(room: room, draft: $draft, reply: $reply, focus: $composing, compact: wide && height < 210,
+                     emojiPanel: panel == .emoji, toggleEmoji: {
+          if panel == .emoji { panel = nil; composing = true }
+          else { toggle(.emoji) }
+        }, sent: { panel = nil })
+        if !composing && panel != .emoji && reply == nil && draft.isEmpty {
+          Button { room.send(.heart) } label: {
+            Image(systemName: "heart.fill").font(.title2).foregroundStyle(.pink.gradient)
+              .frame(width: 44, height: 44).background(.black.opacity(0.42), in: Circle())
+          }.accessibilityLabel("直播点赞").accessibilityIdentifier("live.heart").disabled(!room.canSend)
+          Button { toggle(.gifts) } label: {
+            Image(systemName: "gift.fill").font(.title3).frame(width: 44, height: 44)
+              .background(LinearGradient(colors: [.orange, .pink], startPoint: .topLeading,
+                                         endPoint: .bottomTrailing), in: Circle())
+          }.accessibilityLabel("免费礼物").accessibilityIdentifier("live.gifts").disabled(!room.connected)
+          Button { toggle(.devices) } label: {
+            Image(systemName: "switch.2").font(.title3).foregroundStyle(PetPalette.sun)
+              .frame(width: 44, height: 44).background(.black.opacity(0.42), in: Circle())
+          }.accessibilityLabel(panel == .devices ? "收起设备面板" : "展开设备面板")
+            .accessibilityIdentifier("live.power")
+        }
+      }.buttonStyle(.plain)
+    }
+    .overlay(alignment: .bottomTrailing) {
+      if let reaction = room.reaction, panel == nil && !composing {
+        LiveReaction(symbol: reaction.symbol).id(reaction.id).padding(.trailing, 64).padding(.bottom, 52)
+          .allowsHitTesting(false)
+      }
+    }
+  }
+
+  @ViewBuilder private func roomPanel(wide: Bool, height: CGFloat) -> some View {
+    switch panel {
+    case .effects: lookPicker
+    case .quality: qualityPicker
+    case .devices:
+      VStack(spacing: 4) {
+        if let demo { demoControl(demo) }
+        if let channel = stream.channel {
+          UnitPowerPanel(token: token, pet: pet, channel: channel, playing: playing).id(channel)
+        }
+      }
+    case .audience:
+      if let snapshot = room.snapshot { LiveAudienceList(snapshot: snapshot) { panel = nil } }
+    case .gifts: LiveGiftPicker(room: room, wide: wide) { panel = nil }
+    case .emoji:
+      LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: wide ? 12 : 6), spacing: 2) {
+        ForEach(["🐾", "❤️", "🥰", "😍", "👏", "✨", "🥳", "😂", "😘", "👍", "🐠", "🌈"], id: \.self) { emoji in
+          Button { draft += emoji } label: { Text(emoji).font(.title2).frame(maxWidth: .infinity, minHeight: 44) }
+        }
+      }.livePanel()
+    case nil:
+      if let snapshot = room.snapshot {
+        LiveChat(snapshot: snapshot, height: max(64, min(190, height * 0.24))) { message in
+          reply = message
+          room.notice = nil
+          composing = true
+        }
+      }
+    }
   }
 
   private func actionLabel(_ title: String, icon: String) -> some View {

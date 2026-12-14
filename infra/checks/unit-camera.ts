@@ -697,6 +697,29 @@ try {
   assert.equal(scoped.channel, room.channel);
   assert.equal(scoped.units[0].kit, unit);
   if (process.argv.includes("--ios")) {
+    // A second, independent member watches the same camera from its sibling
+    // page. Exercise the real mobile routes in both directions, not UI echoes.
+    const code = nonce().slice(0, 16).toUpperCase();
+    await db.tx(sql => sql(
+      "insert into gh_trial_invites(digest,expires_ms,remaining,code_id) values($1,$2,1,$3)",
+      [inviteDigest(code), Date.now() + 3600000, uuid()],
+    ));
+    const peer = await fetch(base + "/app/v1/register", {
+      method: "POST", headers: { origin, "content-type": "application/json" },
+      body: JSON.stringify({ username: "peer@example.invalid", password, invite: code }),
+    });
+    assert.equal(peer.status, 200);
+    const other = await peer.json();
+    const visit = uuid();
+    async function social(action: Record<string, string>) {
+      const response = await fetch(base + "/app/v1/live-social", {
+        method: "POST",
+        headers: { origin, "content-type": "application/json", authorization: "Bearer " + other.token },
+        body: JSON.stringify({ pet: "sibling", channel: room.channel, visit, ...action }),
+      });
+      assert.equal(response.status, 200);
+      return response.json();
+    }
     const file = join(tmp, "ui.json");
     await writeFile(
       file,
@@ -721,9 +744,35 @@ try {
         },
       },
     );
-    const result = await new Promise((r) => run.once("exit", r));
+    let finished = false;
+    const exited = new Promise((r) => run.once("exit", code => { finished = true; r(code); }));
+    let joined = false, delivered = false;
+    try {
+      while (!finished && !delivered) {
+        const snapshot = await social({ kind: "watch" });
+        if (!joined && snapshot.viewers === 2) {
+          await social({ kind: "text", request: uuid(), text: "好可爱呀" });
+          joined = true;
+        }
+        const events = snapshot.messages.filter((event: {author: {id: string}}) => event.author.id === home.me.id);
+        if (events.some((event: {gift?: string}) => event.gift === "flower") && snapshot.hearts > 0) {
+          const reply = events.find((event: {text?: string}) => event.text === "一起看栗子");
+          assert.equal(reply?.reply?.id, other.home.me.id);
+          assert.equal(reply?.author.host, true);
+          delivered = true;
+          await social({ kind: "leave" });
+        }
+        await new Promise(resolve => setTimeout(resolve, 1500));
+      }
+    } catch (error) {
+      if (!finished) run.kill();
+      throw error;
+    }
+    const result = await exited;
     const finalStates = await stopPower();
     assert.equal(result, 0);
+    assert.ok(joined && delivered, "Second viewer did not receive the host reply, gift and heart");
+    console.log("PASS separate viewer received iOS host reply, gift and heart across sibling pages");
     assert.deepEqual(finalStates, [false, true, true]);
     for (const name of ["index.m3u8", "standard.m3u8", "smooth.m3u8", "auto.m3u8"]) {
       assert.ok(simulatorPlaylists.has(name), "Simulator did not load " + name);

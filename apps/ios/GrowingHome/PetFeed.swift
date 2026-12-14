@@ -30,6 +30,9 @@ struct PetFeed: View {
     var id: String { rawValue }
   }
   @State private var contextPet: PetChannel?
+  @State private var commentWork: PetChannel?
+  @State private var commentAfterLogin: PetChannel?
+  @State private var commentCounts: [String: Int] = [:]
   @AppStorage(TrialMediaAudio.muteKey) private var muted = false
   @State private var clean = false
   @State private var boosting = false
@@ -39,7 +42,7 @@ struct PetFeed: View {
   @State private var author = FeedAuthorSlide()
   @State private var authorOpen = false
   private var quiet: Bool { clean || boosting }
-  private var canPlay: Bool { scene == .active && !paused && !sheet && panel == nil && !authorOpen && contextPet == nil }
+  private var canPlay: Bool { scene == .active && !paused && !sheet && panel == nil && !authorOpen && contextPet == nil && commentWork == nil }
   @State private var panel: Panel?
   @State private var searchAfterLogin = false
   @State private var liveAfterLogin = false
@@ -302,6 +305,16 @@ struct PetFeed: View {
         }, focus: { clean = true; contextPet = nil }, close: { contextPet = nil })
         .presentationDetents([.height((c.format ?? "video") == "video" ? (c.compactMovie != nil ? 385 : 320) : 265)]).presentationDragIndicator(.visible)
       }
+      .sheet(item: $commentWork) { work in
+        if let token {
+          PetComments(work: work, token: token, updateCount: { total in
+            if self.token == token { commentCounts[work.id] = total }
+          }, expired: {
+            if self.token == token { handle(PetService.Issue.api("SIGN_IN")) }
+          })
+          .presentationDetents([.fraction(0.58), .large]).presentationDragIndicator(.visible)
+        }
+      }
       .sheet(item: $panel) { value in directory(value).tint(PetPalette.accent) }
       .sheet(
         isPresented: $sheet,
@@ -321,6 +334,8 @@ struct PetFeed: View {
             if adoptionPet == nil { notice = "未找到爱宠主页，请刷新后重试。" }
           }
           adoptionAfterLogin = nil
+          if let work = commentAfterLogin, signedIn { commentWork = work }
+          commentAfterLogin = nil
           errorText = nil
         }
       ) {
@@ -1071,6 +1086,9 @@ struct PetFeed: View {
     let saved = visibleMark("save", c, confirmed: c.saved == true)
     let hearts = max(0, c.hearts + (loved ? 1 : 0) - (c.loved ? 1 : 0))
     let saves = c.saves.map { max(0, $0 + (saved ? 1 : 0) - (c.saved == true ? 1 : 0)) }
+    let canComment = c.format != "live"
+    let comments = commentCounts[c.id] ?? c.comments ?? 0
+    let portraitY = h * (canComment ? 0.34 : 0.425)
     return ZStack(alignment: .topLeading) {
       ZStack(alignment: .top) {
         Button { openProfile(c) } label: {
@@ -1087,7 +1105,7 @@ struct PetFeed: View {
             .frame(minWidth: 44, minHeight: 25).contentShape(Rectangle())
         }.offset(y: -12)
           .accessibilityLabel(c.adoptionLabel(for: timeline?.me)).accessibilityIdentifier("pet.adoption." + c.id)
-      }.buttonStyle(.plain).position(x: x, y: h * 0.425)
+      }.buttonStyle(.plain).position(x: x, y: portraitY)
       Button {
         act(c.following ? "unfollow" : "follow", c)
       } label: {
@@ -1099,7 +1117,7 @@ struct PetFeed: View {
       }.accessibilityLabel(following ? "已关注" : "关注").disabled(
         awaitingMark(c.following ? "unfollow" : "follow", c)
       )
-      .position(x: x, y: h * 0.425 + 23)
+      .position(x: x, y: portraitY + 23)
       Button {
         act(c.loved ? "unheart" : "heart", c)
       } label: {
@@ -1107,7 +1125,15 @@ struct PetFeed: View {
       }.accessibilityLabel(loved ? "已点赞" : "点赞").disabled(
         awaitingMark(c.loved ? "unheart" : "heart", c)
       )
-      .position(x: x, y: h * 0.518)
+      .position(x: x, y: h * (canComment ? 0.433 : 0.518))
+      if canComment {
+        Button {
+          if signedIn { commentWork = c } else { commentAfterLogin = c; account() }
+        } label: {
+          railLabel("ellipsis.bubble.fill", comments > 0 ? String(comments) : "评论")
+        }.accessibilityLabel("评论").accessibilityValue("\(comments) 条")
+          .accessibilityIdentifier("work.comments").position(x: x, y: h * 0.518)
+      }
       Button {
         guard signedIn else {
           account()
@@ -1119,9 +1145,9 @@ struct PetFeed: View {
           adoptionPet = c
         }
       } label: {
-        railLabel("ellipsis.bubble.fill", "沟通")
+        railLabel("paperplane.fill", "沟通")
       }.accessibilityLabel("沟通")
-        .position(x: x, y: h * 0.603)
+        .position(x: x, y: h * (canComment ? 0.687 : 0.603))
       Button {
         act(c.saved == true ? "unsave" : "save", c)
       } label: {
@@ -1131,7 +1157,7 @@ struct PetFeed: View {
       }.accessibilityLabel(saved ? "已收藏" : "收藏").disabled(
         awaitingMark(c.saved == true ? "unsave" : "save", c)
       )
-      .position(x: x, y: h * 0.687)
+      .position(x: x, y: h * (canComment ? 0.603 : 0.687))
       Group {
         if signedIn {
           ShareLink(
@@ -1228,6 +1254,9 @@ struct PetFeed: View {
       return
     }
     timeline = data
+    if !commentCounts.isEmpty {
+      for work in response.groups where work.comments != nil { commentCounts.removeValue(forKey: work.id) }
+    }
     allCards = PetFeedCards(data.groups)
     memberPets = MemberPetFeeds(data)
     rebuildLiveCards(rerank: rerank || previous.ids.isEmpty)
@@ -1427,6 +1456,9 @@ struct PetFeed: View {
     rebuildLiveCards()
     selectedPetID = nil
     contextPet = nil
+    commentWork = nil
+    commentAfterLogin = nil
+    commentCounts = [:]
     keeperPet = nil
     author = FeedAuthorSlide()
     authorOpen = false
