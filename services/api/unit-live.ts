@@ -12,6 +12,10 @@ import {
   type Runtime,
 } from "./base";
 import type { SQL, Store } from "./db";
+import {
+  LiveEncoder, masterPlaylist, readyWindow, validTransportStream,
+  type Media, type Source,
+} from "./live-renditions";
 
 // Keep room audio in the ephemeral live window. Only the three daily archive
 // segments are remuxed. Copy timestamps so adjacent diary segments stay aligned.
@@ -97,28 +101,16 @@ export async function unitWater(sql: SQL, kit: string, now: number) {
 }
 const ingressKey = (env: Runtime, channel: string) =>
   sign(env.secret, "unit-ingest:" + channel);
-type Segment = {
+type Segment = Source & {
   jpeg?: Buffer;
-  etag?: string;
   mediaSequence: number;
   discontinuities: number;
   startsDiscontinuity: boolean;
   seq: number;
-  seconds: number;
-  body: Buffer;
   at: number;
 };
 
-function validTransportStream(body: unknown): body is Buffer {
-  if (!Buffer.isBuffer(body) || body.length < 188 || body.length % 188 !== 0)
-    return false;
-  // A lost packet boundary in the middle of a segment also breaks decoding.
-  for (let i = 0; i < body.length; i += 188)
-    if (body[i] !== 0x47) return false;
-  return true;
-}
-
-function sendSegment(req: Request, res: Response, segment: Segment) {
+function sendSegment(req: Request, res: Response, segment: Media) {
   const { body } = segment;
   // Hash an immutable TS at most once across viewers. Never cache authorization.
   const etag = segment.etag ??= '"' + createHash("sha256").update(body).digest("base64url") + '"';
@@ -148,6 +140,16 @@ function sendSegment(req: Request, res: Response, segment: Segment) {
 }
 
 const buffers = new WeakMap<Runtime, Map<string, Segment[]>>();
+const encoders = new WeakMap<Runtime, LiveEncoder>();
+function watch(env: Runtime, channel: string, items: Segment[]) {
+  let encoder = encoders.get(env);
+  if (!encoder) {
+    encoder = new LiveEncoder(() => env.now());
+    encoders.set(env, encoder);
+  }
+  encoder.update(channel, items, true);
+  return readyWindow(items);
+}
 const stale = 18000;
 function ring(env: Runtime) {
   let map = buffers.get(env);
@@ -288,14 +290,22 @@ export async function liveRoom(
 ) {
   const [r] = await sql(publishedUnitCamera, [pet]);
   if (!r) return { state: "closed" };
-  if ((ring(env).get(r.channel)?.length ?? 0) < 2) return { state: "offline" };
+  const items = ring(env).get(r.channel);
+  if (!items || items.length < 2) return { state: "offline" };
   const exp = env.now() + 15 * 60000;
+  const prefix = `live-stream/${pet}/${sid}/${exp}/${ticket(env, r.channel, pet, sid, exp)}/`;
+  const ready = watch(env, r.channel, items);
   return {
     state: "live",
     water: await unitWater(sql, r.kit_id, env.now()),
     channel: r.channel,
     expires: exp,
-    path: `live-stream/${pet}/${sid}/${exp}/${ticket(env, r.channel, pet, sid, exp)}/index.m3u8`,
+    path: prefix + "index.m3u8",
+    qualities: ready.length ? {
+      auto: prefix + "auto.m3u8",
+      standard: prefix + "standard.m3u8",
+      smooth: prefix + "smooth.m3u8",
+    } : undefined,
   };
 }
 export async function unitFrame(sql: SQL, env: Runtime, kit: string) {
@@ -460,10 +470,12 @@ export function mountUnitStream(app: Express, db: Store, env: Runtime) {
         body,
         at: env.now(),
       });
-      map.set(channel, items.slice(-14));
+      const retained = items.slice(-14);
+      map.set(channel, retained);
       // The uploader sends segments serially. Acknowledge as soon as the live
       // window is readable, without waiting for FFmpeg or the archive write.
       res.sendStatus(204);
+      encoders.get(env)?.update(channel, retained, false);
       if (!r.collect || items.at(-3)?.seq !== seq - 2 || collecting.has(r.kit_id))
         return;
       collecting.add(r.kit_id);
@@ -541,8 +553,19 @@ export function mountUnitStream(app: Express, db: Store, env: Runtime) {
       res.sendStatus(503);
       return;
     }
-    if (file === "index.m3u8") {
-      const window = items.slice(-7);
+    if (["index.m3u8", "auto.m3u8", "standard.m3u8", "smooth.m3u8"].includes(file)) {
+      const ready = watch(env, r.channel, items);
+      if (file === "auto.m3u8") {
+        res.type("application/vnd.apple.mpegurl").send(masterPlaylist(items, ready));
+        return;
+      }
+      const original = file === "index.m3u8";
+      const window = original ? items.slice(-7) : ready;
+      if (!window.length) {
+        res.set("Retry-After", "1").sendStatus(503);
+        return;
+      }
+      const prefix = original ? "" : file.split(".")[0] + "-";
       const first = window[0];
       res
         .type("application/vnd.apple.mpegurl")
@@ -556,18 +579,21 @@ export function mountUnitStream(app: Express, db: Store, env: Runtime) {
             ...window.flatMap((x) => [
               ...(x.startsDiscontinuity ? ["#EXT-X-DISCONTINUITY"] : []),
               "#EXTINF:" + x.seconds.toFixed(3) + ",",
-              x.seq + ".ts",
+              prefix + x.seq + ".ts",
             ]),
             "",
           ].join("\n"),
         );
       return;
     }
-    const seg = items.find((x) => x.seq + ".ts" === file);
-    if (!seg) {
+    const part = /^(?:(standard|smooth)-)?(\d{1,16})\.ts$/.exec(file);
+    const seg = part && items.find((x) => String(x.seq) === part[2]);
+    const media = part?.[1] === "standard" ? seg?.renditions?.standard
+      : part?.[1] === "smooth" ? seg?.renditions?.smooth : seg;
+    if (!media) {
       res.sendStatus(404);
       return;
     }
-    sendSegment(req, res, seg);
+    sendSegment(req, res, media);
   });
 }

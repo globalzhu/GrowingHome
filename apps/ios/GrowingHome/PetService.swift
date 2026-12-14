@@ -423,6 +423,8 @@ final class PetService: NSObject, URLSessionTaskDelegate {
     return try JSONDecoder().decode(Directory.self, from: await send("live-directory", token: token)).rooms
   }
   struct LiveRoom: Decodable {
+    struct Qualities: Decodable { let auto, standard, smooth: String }
+    let qualities: Qualities?
     struct Water: Decodable { let at, celsius: Double }
     let water: [Water]?
     let state: String; let channel, path: String?; let expires: Double? }

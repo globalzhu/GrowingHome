@@ -69,6 +69,18 @@ test("authorized HLS stays available during diary work, loss and reconnect", asy
   const segment = (seq: number) => new URL(seq + ".ts", index);
   const playlist = async () => (await fetch(index)).text();
 
+  await t.test("a cold ladder keeps HD available and omits unready variants", async () => {
+    assert.equal(live.qualities, undefined);
+    const master = await fetch(new URL("auto.m3u8", index));
+    assert.equal(master.status, 200);
+    assert.deepEqual((await master.text()).match(/^[a-z]+\.m3u8$/gm), ["index.m3u8"]);
+    const variant = await fetch(new URL("standard.m3u8", index));
+    assert.equal(variant.status, 503);
+    assert.equal(variant.headers.get("retry-after"), "1");
+    assert.equal((await fetch(new URL("smooth-1.ts", index))).status, 404);
+    assert.match(await playlist(), /#EXTINF:2\.000,\n2\.ts/);
+  });
+
   await t.test("single ranges resume exact bytes and stale validators restart cleanly", async () => {
     const head = await fetch(segment(1), { method: "HEAD" });
     const tag = head.headers.get("etag");
@@ -164,6 +176,10 @@ test("authorized HLS stays available during diary work, loss and reconnect", asy
     ];
     for (const options of requests) assert.equal((await fetch(url, options)).status, 403);
     assert.equal((await fetch(index)).status, 403);
+    for (const file of ["auto.m3u8", "smooth.m3u8", "standard-100.ts"]) {
+      const response = await fetch(new URL(file, index), { headers: { range: "bytes=0-1" } });
+      assert.equal(response.status, 403);
+    }
   });
 
   await t.test("a gap cannot enter a new diary and a failed remux is retried", async (t) => {

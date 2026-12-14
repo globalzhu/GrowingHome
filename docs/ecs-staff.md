@@ -22,9 +22,17 @@
 
 ## 运行与恢复
 
-[员工专用进程](../services/api/ecs-staff.ts)以受限用户运行。[systemd 服务](../infra/ecs/ghstaff.service)通过独占锁保护 `/var/lib/ghstaff/postgres`，只监听 ECS 回环 4100。代码目录为 `/opt/growinghome/staff-current`，当前版本为 `20261213-live28`。Nginx 在现有域名 HTTPS 站点引入[后台路由](../infra/ecs/staff.conf)，登录限流复用[网关配置](../GrowingHome-ECS/deploy/http-map.conf)。后台和移动端共用服务进程，各自使用独立的认证方式。更换服务密码后须撤销未过期的后台会话。
+[员工专用进程](../services/api/ecs-staff.ts)以受限用户运行。[systemd 服务](../infra/ecs/ghstaff.service)通过独占锁保护 `/var/lib/ghstaff/postgres`，只监听 ECS 回环 4100。代码目录为 `/opt/growinghome/staff-current`，当前版本为 `20261213-quality29`。Nginx 在现有域名 HTTPS 站点引入[后台路由](../infra/ecs/staff.conf)，登录限流复用[网关配置](../GrowingHome-ECS/deploy/http-map.conf)。后台和移动端共用服务进程，各自使用独立的认证方式。更换服务密码后须撤销未过期的后台会话。
 
 升级时先停唯一写入进程，备份当前主库、媒体与受限配置，核对可恢复性后再切版本。禁止在运行中用另一进程打开同一 PGlite 目录。冷启动后核对健康检查、角色权限、资产与审计。回退前保留最新业务写入并校验数据库兼容性。迁移时备份位于 ECS 的 `/var/backups/ghstaff/20261208a` 和原 Mac 的 `.local/cutover-backup/ecs-20261208a`。[历史导入脚本](../infra/ecs/import-history.mjs)仅用于首次离线迁移，不随服务启动，不可覆盖运营库。
+
+### 2026-12-14 直播清晰度
+
+已上线 [Build 29 多档清晰度](mobile-trial.md)。高清沿用缸边上传的 720p 视频。ECS 按观看需求准备 480p 和 360p，并为自动模式提供 HLS 多档清单。旧客户端仍可直接播放原始清单。服务进程须能执行带 libx264 的 FFmpeg。用同机隔离的无声合成片验证 2 秒 720p 视频同时生成两个档位，三次耗时 314–335 毫秒。
+
+采集上限从 800 kbps 提至 1800 kbps 后，连续两个统计周期出现 6.2 秒、4.5 秒的最长上传确认间隔，已回调到 1300 kbps。此后切换云端服务前的 25 个周期共确认 387 片，无跳片或重试。服务切换用时约 4 秒，期间有 2 次上传重试，随后继续推流。以上是采集端指标。实际流量随画面变化，观看端还受下行网络影响。
+
+本次更新不涉及数据库迁移。停写备份与部署记录位于受限目录 `/var/backups/ghstaff/20261213-quality29`。如需回退，停写后将服务链接切回 `20261213-live28`，沿用当前业务库。采集机可独立调整 `max_video_kbps` 并重启视频采集进程。
 
 ### 2026-12-13 直播升级
 

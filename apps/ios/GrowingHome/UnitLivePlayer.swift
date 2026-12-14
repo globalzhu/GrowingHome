@@ -29,8 +29,8 @@ struct UnitLivePlayer: View {
   @State private var imageSize = CGSize.zero
   @State private var clean = false
   @State private var playing = false
-  @State private var devices = false
-  @State private var effects = false
+  private enum Panel { case devices, effects, quality }
+  @State private var panel: Panel?
   private var preview: Bool { enterRoom != nil }
   private var player: AVPlayer? { stream.matches(pet, token) ? stream.player : nil }
   private var animation: Animation? { reduceMotion ? nil : .easeOut(duration: 0.18) }
@@ -82,7 +82,7 @@ struct UnitLivePlayer: View {
             if !preview { roomHeader }
             Spacer(minLength: 0)
             if preview { previewHeader }
-            if let demo, !devices, !effects {
+            if let demo, panel == nil {
               VStack(spacing: 3) {
                 Button(demo.kind == "feed" ? "演示喂食" : "演示灯光互动", action: demo.perform)
                   .disabled(demo.busy).frame(minHeight: 44).font(.subheadline.bold())
@@ -91,8 +91,9 @@ struct UnitLivePlayer: View {
                 .background(.black.opacity(0.65), in: .rect(cornerRadius: 18))
             }
             if player != nil {
-              if effects { lookPicker }
-              if devices, let channel = stream.channel {
+              if panel == .effects { lookPicker }
+              if panel == .quality { qualityPicker }
+              if panel == .devices, let channel = stream.channel {
                 UnitPowerPanel(token: token, pet: pet, channel: channel, playing: playing)
                   .id(channel).transition(.opacity.combined(with: .move(edge: .bottom)))
               }
@@ -114,7 +115,7 @@ struct UnitLivePlayer: View {
     }
     .onChange(of: stream.player == nil) {
       if stream.player == nil {
-        playing = false; devices = false; effects = false; clean = false; imageSize = .zero
+        playing = false; panel = nil; clean = false; imageSize = .zero
       }
     }
     .onChange(of: muted) { stream.setMuted(muted) }
@@ -123,9 +124,13 @@ struct UnitLivePlayer: View {
   private func tapVideo() {
     if let enterRoom { enterRoom(); return }
     withAnimation(animation) {
-      if devices || effects { devices = false; effects = false }
+      if panel != nil { panel = nil }
       else { clean.toggle() }
     }
+  }
+
+  private func toggle(_ selection: Panel) {
+    withAnimation(animation) { panel = panel == selection ? nil : selection }
   }
 
   @ViewBuilder private var badge: some View {
@@ -186,14 +191,21 @@ struct UnitLivePlayer: View {
       }.accessibilityLabel("静音播放").accessibilityValue(muted ? "已静音" : "已开声")
         .accessibilityIdentifier("live.mute")
       if !preview {
-        Button {
-          withAnimation(animation) { devices = false; effects.toggle() }
-        } label: {
+        Button { toggle(.effects) } label: {
           Label(look.rawValue, systemImage: "camera.filters")
-            .padding(.horizontal, 12).frame(height: 44)
+            .padding(.horizontal, 9).frame(height: 44)
             .background(.black.opacity(0.42), in: Capsule())
         }.accessibilityLabel("画面效果").accessibilityValue(look.rawValue)
           .accessibilityIdentifier("live.effects")
+        Button { toggle(.quality) } label: {
+          HStack(spacing: 4) {
+            Text((stream.switching ?? stream.quality).title)
+            if stream.switching != nil { ProgressView().controlSize(.mini) }
+            else { Image(systemName: panel == .quality ? "chevron.down" : "chevron.up").font(.caption2) }
+          }.padding(.horizontal, 10).frame(height: 44)
+            .background(.black.opacity(0.42), in: Capsule())
+        }.accessibilityLabel("直播清晰度").accessibilityValue(stream.quality.title)
+          .accessibilityIdentifier("live.quality")
       }
       Spacer(minLength: 0)
       if let enterRoom {
@@ -201,11 +213,9 @@ struct UnitLivePlayer: View {
           actionLabel("进入直播间", icon: "play.fill")
         }.accessibilityIdentifier("live.enter")
       } else {
-        Button {
-          withAnimation(animation) { effects = false; devices.toggle() }
-        } label: {
+        Button { toggle(.devices) } label: {
           actionLabel("设备", icon: "switch.2")
-        }.accessibilityLabel(devices ? "收起设备面板" : "展开设备面板")
+        }.accessibilityLabel(panel == .devices ? "收起设备面板" : "展开设备面板")
           .accessibilityIdentifier("live.power")
       }
     }.font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
@@ -215,6 +225,36 @@ struct UnitLivePlayer: View {
   private func actionLabel(_ title: String, icon: String) -> some View {
     Label(title, systemImage: icon).padding(.horizontal, 13).frame(height: 44)
       .foregroundStyle(PetPalette.mediaShade).background(PetPalette.sun, in: Capsule())
+  }
+
+  private var qualityPicker: some View {
+    VStack(spacing: 10) {
+      HStack {
+        Text("清晰度").font(.subheadline.bold())
+        Spacer()
+        Text(stream.qualityNotice ?? (stream.hasChoices ? "自动模式跟随网络调整" : "当前仅提供高清源"))
+          .font(.caption).foregroundStyle(.white.opacity(0.8))
+      }.padding(.horizontal, 6)
+      HStack(spacing: 4) {
+        ForEach(LiveQuality.allCases) { option in
+          let chosen = (stream.switching ?? stream.quality) == option
+          let available = stream.hasChoices || option == .high
+          Button {
+            stream.select(option)
+            withAnimation(animation) { panel = nil }
+          } label: {
+            VStack(spacing: 3) {
+              Text(option.title).font(.subheadline.bold())
+              Text(option.detail).font(.caption2)
+            }.frame(maxWidth: .infinity, minHeight: 52)
+              .foregroundStyle(chosen ? PetPalette.mediaShade : .white)
+              .background(chosen ? PetPalette.sun : Color.white.opacity(0.09), in: .rect(cornerRadius: 12))
+          }.accessibilityLabel(option.title).accessibilityIdentifier("live.quality." + option.rawValue)
+            .accessibilityAddTraits(chosen ? .isSelected : [])
+            .disabled(!available).opacity(available ? 1 : 0.45)
+        }
+      }
+    }.buttonStyle(.plain).padding(10).background(.black.opacity(0.74), in: .rect(cornerRadius: 20))
   }
 
   private var lookPicker: some View {

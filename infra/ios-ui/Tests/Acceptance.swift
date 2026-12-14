@@ -651,7 +651,7 @@ import Vision
         let fixtureID = try XCTUnwrap(env["GH_TRIAL_FIXTURE"])
         let fixtureBase = "http://127.0.0.1:" + port + "/trial-check/" + fixtureID + "/test/"
         let count = try XCTUnwrap(URL(string: fixtureBase + "playlist-count"))
-        let reused = expectation(description: "preview and room share the same authorized playlist")
+        let reused = expectation(description: "preview and room share one HLS authorization across variants")
         URLSession.shared.dataTask(with: count) { data, _, _ in
             if data == Data("1".utf8) { reused.fulfill() }
         }.resume()
@@ -682,7 +682,13 @@ import Vision
         XCTAssertTrue(playing.waitForExistence(timeout: 30))
         let resolution = app.staticTexts["live.resolution"]
         XCTAssertTrue(resolution.waitForExistence(timeout: 5))
-        XCTAssertEqual(resolution.label, portrait ? "720 × 1440" : "704 × 396")
+        let highSizes = [portrait ? "720 × 1440" : "1280 × 720"]
+        // FFmpeg encodes even pixel widths. AVPlayer can apply its pixel
+        // aspect ratio and present 16:9 video at 853⅓ × 480 points.
+        let standardSizes = portrait ? ["480 × 960"] : ["853 × 480", "854 × 480"]
+        let smoothSizes = [portrait ? "360 × 720" : "640 × 360"]
+        let sizes = highSizes + standardSizes + smoothSizes
+        XCTAssertTrue(sizes.contains(resolution.label), "Unexpected live size: \(resolution.label)")
         XCTAssertTrue(app.buttons[portrait ? "看全缸" : "铺满屏幕"].exists)
         XCTAssertTrue(app.buttons["live.power"].exists)
         capture("unit-camera-live-tab")
@@ -699,6 +705,37 @@ import Vision
             capture("unit-camera-look-" + look)
         }
         tapInViewport(effects)
+        let quality = app.buttons["live.quality"]
+        XCTAssertTrue(quality.waitForExistence(timeout: 6))
+        let smooth = app.buttons["live.quality.smooth"]
+        for (key, title, validSizes) in [
+            ("high", "高清", highSizes), ("standard", "标清", standardSizes),
+            ("smooth", "流畅", smoothSizes), ("auto", "自动", sizes)
+        ] {
+            tapInViewport(quality)
+            let choice = app.buttons["live.quality." + key]
+            if key == "high" {
+                // The first room request starts transcoding. Wait for both variants.
+                let ready = XCTNSPredicateExpectation(
+                    predicate: NSPredicate(format: "exists == true AND enabled == true"), object: smooth)
+                XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 30), .completed)
+            }
+            XCTAssertTrue(choice.waitForExistence(timeout: 6))
+            XCTAssertTrue(choice.isEnabled)
+            if key == "high" { capture("unit-camera-quality-menu") }
+            tapInViewport(choice)
+            XCTAssertTrue(choice.waitForNonExistence(timeout: 5))
+            // Match the new player item's actual presentation size. A selection
+            // label alone can change while the old stream is still on screen.
+            let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", title), object: quality)
+            let displayed = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "exists == true AND label IN %@", validSizes as NSArray), object: resolution)
+            XCTAssertEqual(XCTWaiter.wait(for: [selected, displayed], timeout: 22), .completed,
+                           "\(title) did not become active. Last size: \(resolution.exists ? resolution.label : "none")")
+            XCTAssertTrue(playing.waitForExistence(timeout: 6))
+            XCTAssertTrue(validSizes.contains(resolution.label))
+            capture("unit-camera-quality-" + key)
+        }
         XCUIDevice.shared.orientation = .landscapeLeft
         defer { XCUIDevice.shared.orientation = .portrait }
         XCTAssertGreaterThan(app.frame.width, app.frame.height)

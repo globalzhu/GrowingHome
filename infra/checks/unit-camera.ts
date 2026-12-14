@@ -141,13 +141,15 @@ await app.listen(0, "127.0.0.1");
 const backend = await app.getUrl();
 // The simulator can time out one room-status request while HLS keeps delivering.
 let pendingTimeout: (() => void) | undefined;
+const simulatorTickets = new Set<string>();
 const simulatorPlaylists = new Set<string>();
 const bridge = createServer((req, res) => {
   const path = (req.url ?? "/").replace("/trial-check/" + fixture, "");
-  if (req.url?.startsWith("/trial-check/" + fixture + "/app/v1/live-stream/") && path.endsWith("/index.m3u8"))
-    simulatorPlaylists.add(path);
+  const playlist = req.url?.startsWith("/trial-check/" + fixture + "/app/v1/live-stream/")
+    ? /^(.+)\/([^/]+\.m3u8)(?:\?.*)?$/.exec(path) : null;
   if (req.url === "/trial-check/" + fixture + "/test/playlist-count") {
-    res.writeHead(200).end(String(simulatorPlaylists.size));
+    // The original, adaptive master and variants share one signed directory.
+    res.writeHead(200).end(String(simulatorTickets.size));
     return;
   }
   if (req.url === "/trial-check/" + fixture + "/test/room-timeout" && req.method === "POST") {
@@ -165,6 +167,10 @@ const bridge = createServer((req, res) => {
     backend + path,
     { method: req.method, headers: { ...req.headers, host: "petgrowing.com" } },
     (r) => {
+      if (playlist && r.statusCode === 200) {
+        simulatorTickets.add(playlist[1]);
+        simulatorPlaylists.add(playlist[2]);
+      }
       res.writeHead(r.statusCode!, {
         ...r.headers,
         "x-trial-fixture": fixture,
@@ -348,7 +354,7 @@ try {
     config = join(tmp, "edge.json");
   await writeFile(
     config,
-    JSON.stringify({ key: creds.key, endpoint, ffmpeg, audio: true }),
+    JSON.stringify({ key: creds.key, endpoint, ffmpeg, audio: true, max_video_kbps: 1300 }),
     { mode: 0o600 },
   );
   const call = async (path: string, token?: string) =>
@@ -369,7 +375,8 @@ try {
   const audibleCamera = join(tmp, "camera.mp4");
   // Landscape like a tank camera. Opposite corner marks expose unintended cropping or flipping.
   const image = process.argv.includes("--portrait") ? ["-c:v", "copy"] : [
-    "-vf", "crop=704:396,drawbox=x=0:y=0:w=26:h=26:color=red:t=fill,drawbox=x=iw-26:y=ih-26:w=26:h=26:color=blue:t=fill",
+    "-vf", "crop=704:396,scale=1280:720:flags=lanczos,setsar=1,fps=20," +
+      "drawbox=x=0:y=0:w=48:h=48:color=red:t=fill,drawbox=x=iw-48:y=ih-48:w=48:h=48:color=blue:t=fill",
     "-c:v", "libx264", "-threads", "2", "-preset", "veryfast",
   ];
   await exec(ffmpeg, ["-v", "error", "-i", resolve("apps/ios/GrowingHome/Bloom.mp4"),
@@ -718,6 +725,9 @@ try {
     const finalStates = await stopPower();
     assert.equal(result, 0);
     assert.deepEqual(finalStates, [false, true, true]);
+    for (const name of ["index.m3u8", "standard.m3u8", "smooth.m3u8", "auto.m3u8"]) {
+      assert.ok(simulatorPlaylists.has(name), "Simulator did not load " + name);
+    }
   } else {
     assert.deepEqual(await stopPower(), [false, true, false]);
   }
