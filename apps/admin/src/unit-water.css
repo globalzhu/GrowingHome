@@ -1,0 +1,125 @@
+.kit-desk .unit-water {
+  padding: 8px 18px;
+  container-type: inline-size;
+}
+.kit-desk .unit-water[open] {
+  padding-bottom: 18px;
+}
+.unit-water h4 {
+  font-size: 16px;
+  margin: 0;
+}
+.unit-water h4 small {
+  display: inline;
+  font-weight: 400;
+}
+.unit-water .water-heading {
+  background: #eef6f1;
+  padding: 14px 16px;
+  border-radius: 12px;
+}
+.unit-water .water-pair {
+  align-items: end;
+}
+.unit-water .water-output {
+  font-size: 14px;
+  gap: 8px 20px;
+}
+.water-output [data-on="true"] {
+  color: #065b55;
+  font-weight: 700;
+}
+.water-output [data-on="true"]::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #008174;
+  margin-right: 6px;
+}
+.unit-water .water-sensors {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+.water-sensors > div {
+  border: 1px solid var(--equip-line);
+  padding: 10px 12px;
+  border-radius: 10px;
+}
+.water-sensors dt {
+  font-size: 13px;
+  color: var(--equip-muted);
+}
+.water-sensors dd {
+  font-size: 15px;
+  margin: 3px 0 0;
+  font-weight: 630;
+}
+.water-sensors [data-missing="true"] {
+  color: var(--equip-muted);
+  background: #f7f9f8;
+}
+.unit-water [data-alarm="true"] {
+  color: #8b311d;
+}
+.water-sensors [data-alarm="true"] {
+  background: #fff0ea;
+  border-color: #efbfad;
+}
+.unit-water .water-settings,
+.water-history {
+  border-top: 1px solid var(--equip-line);
+  padding-top: 16px;
+}
+.unit-water .water-settings fieldset {
+  padding: 0;
+  border: 0;
+}
+.water-fields {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+.water-fields input:disabled {
+  color: #66776e;
+  background: #f2f5f1;
+}
+.water-history ol {
+  list-style: none;
+  max-height: 216px;
+  overflow-y: auto;
+  margin: 6px 0 0;
+  padding: 0;
+}
+.water-history li {
+  display: grid;
+  grid-template-columns: 136px 50px 140px 90px minmax(0, 1fr);
+  gap: 10px;
+  padding-block: 9px;
+  font-size: 14px;
+}
+.water-history li + li {
+  border-top: 1px solid #ebf0eb;
+}
+@container (max-width: 785px) {
+  .unit-water .water-sensors {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .water-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container (max-width: 580px) {
+  .unit-water .water-sensors {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .water-history li {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px;
+  }
+  .water-history li span:last-child {
+    grid-column: 1 / -1;
+  }
+}

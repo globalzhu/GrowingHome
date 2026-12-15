@@ -1,6 +1,7 @@
 import { UnitAdvice } from "./UnitAdvice";
 import { KeeperPlan } from "./KeeperPlan";
 import { UnitPower } from "./UnitPower";
+import { UnitWater } from "./UnitWater";
 import { UnitLive } from "./UnitLive";
 import React, { useState } from "react";
 import type { Kit } from "../../../packages/contracts/kits";
@@ -284,6 +285,14 @@ export function KitDesk({
           <KeeperPlan key={"keeper-" + k.id} desk={desk} unit={k.id} />
           <UnitAdvice key={"advice-"+k.id} desk={desk} unit={k.id} />
           <UnitPower key={"power-"+k.id} desk={desk} unit={k.id} />
+          {["water", "aquatic", "fish"].includes(k.profile) && (
+            <UnitWater
+              key={"water-" + k.id}
+              desk={desk}
+              unit={k.id}
+              name={k.unit.name}
+            />
+          )}
           <UnitLive key={k.id} desk={desk} unit={k.id} />
           <div className="kit-banner">
             <div>

@@ -4,6 +4,7 @@ import { mountMobile } from "./mobile";
 import {mountTrialMedia} from "./trial-media";
 import {trialDesk} from "./mobile-trial";
 import {powerAdmin} from "./unit-power";
+import { mountWaterChange, waterAdmin } from "./water-change";
 import {startStaffAnalysis, finishStaffAnalysis, analyzeAssessment, type AnalysisJob} from "./keeper-analysis";
 import {adminPlan} from "./keeper-plan";
 import {adminGrowth} from "./keeper-growth";
@@ -116,10 +117,11 @@ export async function server(
       ))
         return reject(404, "NOT_FOUND");
       const water = options.mobile && req.method === "PUT" && /^\/app\/v1\/camera-ingest\/[0-9a-f-]{36}\/water$/.test(req.path);
+      const change = options.mobile && req.method === "PUT" && /^\/app\/v1\/water-change\/[0-9a-f-]{36}$/.test(req.path);
       const ingest = options.mobile && req.method === "PUT" && /^\/app\/v1\/camera-ingest\/[0-9a-f-]{36}\/\d{1,16}$/.test(req.path);
       if (
         req.method === "OPTIONS" ||
-        (((!read && !ingest && !water) || req.headers.origin !== undefined) &&
+        (((!read && !ingest && !water && !change) || req.headers.origin !== undefined) &&
           req.headers.origin !== origin.origin)
       )
         return reject(403, "FORBIDDEN");
@@ -159,6 +161,7 @@ export async function server(
       },
     }),
   );
+  if (!staffOnly || options?.mobile) mountWaterChange(app, db, env);
   if (options?.mobile) {
     mountUnitStream(app, db, env);
     mountTrialMedia(app,db,mediaDir);
@@ -273,6 +276,7 @@ export async function server(
                 (await unitAdvice(op,c)) ??
                 (await trialDesk(op, c, mediaDir)) ??
                 (await powerAdmin(op, c)) ??
+                (await waterAdmin(op, c, options?.staffOrigin)) ??
                 (await adminPlan(op, c)) ??
                 (await adminGrowth(op, c)) ??
                 (await unitKits(op, c)) ??

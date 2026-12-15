@@ -20,6 +20,7 @@ pillow==13.0.0
 pluggy==1.7.0
 pycparser==3.12
 Pygments==2.21.0
+pyserial==3.5
 pytest==9.2.0
 python-dotenv==1.2.4
 PyYAML==6.0.4

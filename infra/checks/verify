@@ -16,7 +16,16 @@ node_modules/.bin/tsx --test --test-concurrency="${GH_TEST_CONCURRENCY:-5}" test
 .tools/py312/bin/python infra/checks/highlight-media.py
 .tools/py312/bin/python -B infra/checks/field-video.py
 .tools/py312/bin/python -B infra/checks/ios-cloud-simulator.py
-.tools/py312/bin/pytest -q GrowingHome-ECS/hub/tests edge/gateway
+# The legacy gateway and the Tuya power bridge import different packages
+# called growinghome. Keep their module caches separate.
+.tools/py312/bin/pytest -q GrowingHome-ECS/hub/tests edge/gateway --ignore=edge/gateway/test_unit_power.py
+.tools/py312/bin/pytest -q edge/gateway/test_unit_power.py
+(
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  c++ -std=c++11 -Ifirmware/esp32-core/include firmware/esp32-core/test/water_change_test.cpp -o "$work/water-change"
+  "$work/water-change"
+)
 node_modules/.bin/tsx infra/checks/fleet-broker.ts
 node_modules/.bin/tsx infra/checks/fleet-mqtt.ts
 node_modules/.bin/vite build apps/admin --base=/staff/

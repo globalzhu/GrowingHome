@@ -1,0 +1,8 @@
+{
+  "serial_port": "/dev/cu.EXAMPLE",
+  "water_change": {
+    "endpoint": "https://example.invalid/app/v1/water-change/11111111-1111-4111-8111-111111111111",
+    "key": "EXAMPLE_REPLACE_WITH_THE_43_CHARACTER_TOKEN",
+    "enabled": false
+  }
+}
