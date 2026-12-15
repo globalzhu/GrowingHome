@@ -176,7 +176,7 @@ test("authorized HLS stays available during diary work, loss and reconnect", asy
     ];
     for (const options of requests) assert.equal((await fetch(url, options)).status, 403);
     assert.equal((await fetch(index)).status, 403);
-    for (const file of ["auto.m3u8", "smooth.m3u8", "standard-100.ts"]) {
+    for (const file of ["auto.m3u8", "balanced.m3u8", "smooth.m3u8", "standard-100.ts", "balanced-100.ts"]) {
       const response = await fetch(new URL(file, index), { headers: { range: "bytes=0-1" } });
       assert.equal(response.status, 403);
     }

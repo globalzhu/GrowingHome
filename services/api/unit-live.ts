@@ -13,7 +13,7 @@ import {
 } from "./base";
 import type { SQL, Store } from "./db";
 import {
-  LiveEncoder, masterPlaylist, readyWindow, validTransportStream,
+  LiveEncoder, balancedWindow, continueTransport, masterPlaylist, readyWindow, sourceSize, validTransportStream,
   type Media, type Source,
 } from "./live-renditions";
 
@@ -326,6 +326,8 @@ export async function liveRoom(
       auto: prefix + "auto.m3u8",
       standard: prefix + "standard.m3u8",
       smooth: prefix + "smooth.m3u8",
+      ...(balancedWindow(ready).length ? { balanced: prefix + "balanced.m3u8" } : {}),
+      ...sourceSize(ready),
     } : undefined,
   };
 }
@@ -533,7 +535,15 @@ export function mountUnitStream(app: Express, db: Store, env: Runtime) {
         const parts = items.slice(-3);
         const silent: Buffer[] = [];
         // One FFmpeg process per unit at a time, even if another window arrives.
-        for (const part of parts) silent.push(await silentDiarySegment(part.body));
+        // Keep the 3 MiB limit per segment. Joining the six-second 2K movie
+        // into a single buffer would exceed that limit and duplicate memory.
+        for (const part of parts) {
+          const media = await silentDiarySegment(part.body);
+          const previous = silent.at(-1);
+          if (previous && validTransportStream(previous) && validTransportStream(media))
+            continueTransport(previous, media);
+          silent.push(media);
+        }
         await db.tx(async (sql) => {
           const [clip] = await sql(
             `insert into gh_keeper_reels(id,kit_id,asset,day,at_ms,pets,durations)
@@ -603,14 +613,14 @@ export function mountUnitStream(app: Express, db: Store, env: Runtime) {
       res.sendStatus(503);
       return;
     }
-    if (["index.m3u8", "auto.m3u8", "standard.m3u8", "smooth.m3u8"].includes(file)) {
+    if (["index.m3u8", "auto.m3u8", "balanced.m3u8", "standard.m3u8", "smooth.m3u8"].includes(file)) {
       const ready = watch(env, r.channel, items);
       if (file === "auto.m3u8") {
         res.type("application/vnd.apple.mpegurl").send(masterPlaylist(items, ready));
         return;
       }
       const original = file === "index.m3u8";
-      const window = original ? items.slice(-7) : ready;
+      const window = original ? items.slice(-7) : file === "balanced.m3u8" ? balancedWindow(ready) : ready;
       if (!window.length) {
         res.set("Retry-After", "1").sendStatus(503);
         return;
@@ -636,9 +646,10 @@ export function mountUnitStream(app: Express, db: Store, env: Runtime) {
         );
       return;
     }
-    const part = /^(?:(standard|smooth)-)?(\d{1,16})\.ts$/.exec(file);
+    const part = /^(?:(balanced|standard|smooth)-)?(\d{1,16})\.ts$/.exec(file);
     const seg = part && items.find((x) => String(x.seq) === part[2]);
-    const media = part?.[1] === "standard" ? seg?.renditions?.standard
+    const media = part?.[1] === "balanced" ? seg?.renditions?.balanced
+      : part?.[1] === "standard" ? seg?.renditions?.standard
       : part?.[1] === "smooth" ? seg?.renditions?.smooth : seg;
     if (!media) {
       res.sendStatus(404);

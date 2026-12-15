@@ -97,22 +97,32 @@ def send_snapshot(ffmpeg, uploader, suffix, body):
 
 def encoding_args(config, overlay=""):
     bitrate = int(config.get("max_video_kbps", 1600))
-    if not 128 <= bitrate <= 3200:
-        raise ValueError("Expected video bitrate ceiling between 128 and 3200 kbps")
+    width = int(config.get("max_video_width", 1280))
+    if not 128 <= bitrate <= 5200:
+        raise ValueError("Expected video bitrate ceiling between 128 and 5200 kbps")
+    if not 320 <= width <= 2304 or width % 2:
+        raise ValueError("Expected an even video width between 320 and 2304")
     audio = (["-map", "0:a:0?", "-c:a", "aac", "-ac", "1", "-ar", "48000", "-b:a", "80k"]
              if config.get("audio") is True else ["-an"])
     # Avoid duplicating frames from e.g. 15 fps cameras. The fallback covers
     # sources without a usable nominal rate. Keep the existing 20 fps ceiling.
+    # Resolve the actual camera dimensions on connection, including substreams.
+    # Never enlarge an HD source just because a higher ceiling was requested.
     filters = ("fps='if(between(source_fps,5,20),source_fps,20)',"
-               "scale='trunc(min(1280,iw)/2)*2':-2:flags=lanczos" + overlay)
+               f"scale='min({width},iw)':'min(1296,ih)':force_original_aspect_ratio=decrease:"
+               "force_divisible_by=2:flags=lanczos" + overlay)
+    # Bound keyframe bursts for the two-second uploads. CRF allows the much
+    # cheaper static scenes to stay well below the ceiling without padding.
+    capped = config.get("adaptive_video") is True or width > 1280 or bitrate > 3200
+    buffer = bitrate * 3 // 5 if capped else bitrate * 2
     # Time-based IDRs keep the two-second boundaries independent of source fps.
     # Three consecutive segments also make up the six-second silent diary.
     return ["-map", "0:v:0", *audio, "-filter_threads", "2", "-vf", filters,
             "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "veryfast",
             "-tune", "zerolatency", "-threads", "2", "-g", "40", "-sc_threshold", "0",
             "-force_key_frames", "expr:gte(t,n_forced*2)", "-forced-idr", "1",
-            "-crf", "22" if bitrate <= 1600 else "20",
-            "-maxrate", f"{bitrate}k", "-bufsize", f"{bitrate * 2}k",
+            "-crf", "22" if bitrate <= 1600 or capped else "20",
+            "-maxrate", f"{bitrate}k", "-bufsize", f"{buffer}k",
             "-f", "hls", "-hls_time", "2", "-hls_list_size", "4",
             "-hls_flags", "delete_segments+temp_file+omit_endlist",
             "-hls_start_number_source", "epoch_us", "-hls_segment_filename",
@@ -126,7 +136,67 @@ def next_segment(playlist, last):
     return next(((duration, int(seq)) for duration, seq in parts[-2:] if int(seq) > last), None)
 
 
-def relay(config, fixture=None):
+class AdaptiveVideo:
+    """Two capture profiles. Only switch between closed, independently decodable segments."""
+    def __init__(self, config):
+        self.primary = self.current = config
+        self.fallback = dict(config, max_video_width=min(1280, int(config.get("max_video_width", 1280))),
+                             max_video_kbps=min(1300, int(config.get("max_video_kbps", 1600))))
+        if config.get("fallback_stream"):
+            camera = parse.urlsplit(config.get("rtsp", ""))
+            if config["fallback_stream"] != "stream2" or camera.path != "/stream1":
+                raise ValueError("Expected stream2 fallback from /stream1")
+            self.fallback["rtsp"] = camera._replace(path="/stream2").geturl()
+        self.cooldown = 300
+        self.reset()
+
+    def reset(self):
+        self.pressure = 0
+        self.failures = 0
+        self.lag = 0.0
+        self.stable = None
+
+    def lower(self, reason):
+        if self.current == self.fallback:
+            return False
+        self.current = self.fallback
+        self.reset()
+        print(f"video fallback: {reason}; recovery after {self.cooldown}s stable",
+              file=sys.stderr, flush=True)
+        return True
+
+    def error(self):
+        self.stable = None
+        self.failures += 1
+        return self.failures >= 3 and self.lower("repeated upload errors")
+
+    def ack(self, now, seconds, upload, gap, skipped):
+        # A slow encoder can fall behind even when every PUT is fast. Compare
+        # elapsed wall time to published media time, allowing small clock skew.
+        self.lag = max(0.0, self.lag + gap - seconds * (1 + skipped) * 1.03)
+        slow = upload > seconds * .85 or gap > seconds * 1.6 or self.lag > 3
+        cost = 2 if skipped else 1 if slow or self.failures else -1
+        self.pressure = max(0, self.pressure + cost)
+        self.failures = 0
+        if self.current is self.primary and self.pressure >= 4:
+            return self.lower("sustained capture or upload delay")
+        if cost > 0 or self.lag > 1:
+            self.stable = None
+        elif self.stable is None:
+            self.stable = now
+        elif self.current is self.primary:
+            if now - self.stable >= 600:
+                self.cooldown = 300
+        elif now - self.stable >= self.cooldown:
+            self.current = self.primary
+            self.cooldown = min(1800, self.cooldown * 2)
+            self.reset()
+            print("video stable; resuming primary", file=sys.stderr, flush=True)
+            return True
+        return False
+
+
+def relay(config, fixture=None, adaptive=None):
     endpoint = ingest_endpoint(config["endpoint"], fixture)
     direct = bool(fixture or config.get("direct_ingest"))
     video = SegmentUpload(endpoint, config["key"], direct)
@@ -145,7 +215,7 @@ def relay(config, fixture=None):
         if config.get("water_state"):
             previous = water_label(config)
             label.write_text(previous)
-            overlay = ",drawtext=textfile=water.txt:reload=5:expansion=none:fontcolor=white:fontsize=28:x=16:y=h-th-16:box=1:boxcolor=black@0.65:boxborderw=7"
+            overlay = ",drawtext=textfile=water.txt:reload=5:expansion=none:fontcolor=white:fontsize='max(16,h/26)':x=h/45:y=h-th-h/45:box=1:boxcolor=black@0.65:boxborderw=7"
             if config.get("water_font"):
                 font = Path(config["water_font"]).resolve(strict=True)
                 Path(root, "overlay-font").symlink_to(font)
@@ -157,8 +227,8 @@ def relay(config, fixture=None):
         worker = ThreadPoolExecutor(max_workers=1)
         snapshot = None
         last_report = time.monotonic()
-        sent = skipped = retries = 0
-        max_gap = 0.0
+        sent = skipped = retries = sent_bytes = 0
+        max_gap = max_upload = media_seconds = 0.0
         last_ack = None
         try:
             last = -1
@@ -193,6 +263,7 @@ def relay(config, fixture=None):
                     time.sleep(.1)
                     continue
                 duration, seq = segment
+                started = now
                 try:
                     body = Path(root, f"part-{seq}.ts").read_bytes()
                     suffix = f"/{seq}?duration={duration}"
@@ -201,23 +272,35 @@ def relay(config, fixture=None):
                     raise
                 except OSError:
                     retries += 1
+                    if adaptive and adaptive.error():
+                        return True
                     time.sleep(retry_delay)
-                    retry_delay = min(2, retry_delay * 2)
+                    retry_delay = min(8 if adaptive else 2, retry_delay * 2)
                     continue
                 retry_delay = .25
                 now = time.monotonic()
-                if last_ack is not None:
-                    max_gap = max(max_gap, now - last_ack)
-                    skipped += seq - last - 1
+                upload = now - started
+                gap = now - last_ack if last_ack is not None else 0
+                missing = seq - last - 1 if last_ack is not None else 0
+                if adaptive and adaptive.ack(now, float(duration), upload, gap, missing):
+                    return True
+                max_gap = max(max_gap, gap)
+                max_upload = max(max_upload, upload)
+                skipped += missing
+                sent_bytes += len(body)
+                media_seconds += float(duration)
                 last_ack = now
                 last = seq
                 sent += 1
                 if last % 3 == 0 and (snapshot is None or snapshot.done()):
                     snapshot = worker.submit(send_snapshot, args[0], snapshots, suffix, body)
                 if now - last_report >= 30:
-                    print(f"video segments={sent} skipped={skipped} retries={retries} max_ack_gap={max_gap:.1f}s", file=sys.stderr, flush=True)
-                    sent = skipped = retries = 0
-                    max_gap = 0.0
+                    kbps = 8 * sent_bytes / max(1, media_seconds) / 1000
+                    print(f"video segments={sent} skipped={skipped} retries={retries} max_ack_gap={max_gap:.1f}s"
+                          f" max_put={max_upload:.2f}s avg_ts_kbps={kbps:.0f} width_limit={config.get('max_video_width', 1280)}",
+                          file=sys.stderr, flush=True)
+                    sent = skipped = retries = sent_bytes = 0
+                    max_gap = max_upload = media_seconds = 0.0
                     last_report = now
         finally:
             worker.shutdown(wait=True, cancel_futures=True)
@@ -229,6 +312,27 @@ def relay(config, fixture=None):
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
+
+
+def serve(config, fixture=None):
+    adaptive = AdaptiveVideo(config) if config.get("adaptive_video") is True else None
+    backoff = 2
+    while True:
+        started = time.monotonic()
+        if adaptive:
+            adaptive.reset()
+        # On a profile change, close the previous RTSP connection before
+        # starting the next one; epoch-based HLS sequences mark a discontinuity.
+        if relay(adaptive.current if adaptive else config, fixture, adaptive):
+            backoff = 2
+            continue
+        if adaptive and adaptive.lower("source interrupted"):
+            continue
+        if time.monotonic() - started >= 45:
+            backoff = 2
+        time.sleep(backoff)
+        if adaptive:
+            backoff = min(30, backoff * 2)
 
 
 if __name__ == "__main__":
@@ -243,9 +347,7 @@ if __name__ == "__main__":
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, terminate)
     try:
-        while True:
-            relay(config, args.fixture_file)
-            time.sleep(2)
+        serve(config, args.fixture_file)
     except KeyboardInterrupt:
         pass
     except PermissionError:

@@ -969,10 +969,25 @@ import Vision
         }
         let effects = app.buttons["live.effects"]
         tapInViewport(effects)
-        for look in ["暖阳", "柔光", "原画", "清透"] {
+        for look in ["暖阳", "柔光", "去粉", "碧水", "夜观", "原画", "清透"] {
             press(look)
             XCTAssertEqual(effects.value as? String, look)
             XCTAssertTrue(playing.exists)
+            let compare = app.buttons["live.effects.compare"]
+            if look == "原画" {
+                XCTAssertTrue(compare.waitForNonExistence(timeout: 4))
+            } else if look == "去粉" {
+                let strength = app.sliders["live.effects.strength"]
+                XCTAssertTrue(strength.waitForExistence(timeout: 4))
+                checkLiveFrames([compare, strength, effects])
+                strength.adjust(toNormalizedSliderPosition: 0.46)
+                tapInViewport(compare)
+                XCTAssertEqual(compare.label, "恢复特效")
+                XCTAssertFalse(strength.isEnabled)
+                tapInViewport(compare)
+                XCTAssertTrue(strength.isEnabled)
+                XCTAssertEqual(effects.value as? String, look)
+            }
             capture("unit-camera-look-" + look)
         }
         tapInViewport(effects)
@@ -980,7 +995,7 @@ import Vision
         XCTAssertTrue(quality.waitForExistence(timeout: 6))
         let smooth = app.buttons["live.quality.smooth"]
         for (key, title, validSizes) in [
-            ("high", "高清", highSizes), ("standard", "标清", standardSizes),
+            ("high", "原画", highSizes), ("standard", "标清", standardSizes),
             ("smooth", "流畅", smoothSizes), ("auto", "自动", sizes)
         ] {
             tapInViewport(quality)

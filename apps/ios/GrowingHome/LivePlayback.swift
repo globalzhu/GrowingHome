@@ -3,12 +3,14 @@ import Combine
 import Foundation
 
 enum LiveQuality: String, CaseIterable, Identifiable {
-  case auto, high, standard, smooth
+  // Keep "high" mapped to the source for existing saved preferences.
+  case auto, high, balanced, standard, smooth
   var id: Self { self }
   var title: String {
     switch self {
     case .auto: "自动"
-    case .high: "高清"
+    case .high: "原画"
+    case .balanced: "高清"
     case .standard: "标清"
     case .smooth: "流畅"
     }
@@ -17,9 +19,49 @@ enum LiveQuality: String, CaseIterable, Identifiable {
   var detail: String {
     switch self {
     case .auto: "自适应"
-    case .high: "原始画质"
+    case .high: "使用采集端最高画质"
+    case .balanced: "最高 720p"
     case .standard: "最高 480p"
     case .smooth: "最高 360p"
+    }
+  }
+
+  static func sizeLabel(width: Int, height: Int) -> String? {
+    let short = min(width, height)
+    guard short > 0 else { return nil }
+    if short >= 1296 && max(width, height) >= 2304 && short <= 1440 { return "2K" }
+    return "\(short)p"
+  }
+}
+
+// Validate every optional playlist against this specific viewing grant. The
+// printed source size and the AVPlayer's current presentation size can differ.
+struct LiveLadder: Equatable {
+  let available: Bool
+  let balanced: Bool
+  let source: String?
+
+  init(_ paths: PetService.LiveRoom.Qualities? = nil, prefix: String = "") {
+    available = paths?.auto == prefix + LiveQuality.auto.file &&
+      paths?.standard == prefix + LiveQuality.standard.file &&
+      paths?.smooth == prefix + LiveQuality.smooth.file
+    balanced = available && paths?.balanced == prefix + LiveQuality.balanced.file
+    if available, let w = paths?.sourceWidth, let h = paths?.sourceHeight {
+      source = LiveQuality.sizeLabel(width: w, height: h)
+    } else { source = nil }
+  }
+
+  func supports(_ mode: LiveQuality) -> Bool {
+    mode == .high || (mode == .balanced ? balanced : available)
+  }
+
+  func recovery(from current: LiveQuality) -> LiveQuality {
+    guard available else { return .high }
+    switch current {
+    case .high: return balanced ? .balanced : .standard
+    case .auto, .balanced: return .standard
+    case .standard: return .smooth
+    case .smooth: return .auto
     }
   }
 }
@@ -34,7 +76,7 @@ final class LivePlayback: ObservableObject {
   @Published private(set) var message = "正在连接直播间…"
   @Published private(set) var quality: LiveQuality = .high
   @Published private(set) var switching: LiveQuality?
-  @Published private(set) var hasChoices = false
+  @Published private(set) var ladder = LiveLadder()
   @Published private(set) var qualityNotice: String?
   private var preferred = LiveQuality(rawValue: UserDefaults.standard.string(forKey: "live.quality") ?? "") ?? .auto
   private var currentDirectory: URL?
@@ -77,7 +119,7 @@ final class LivePlayback: ObservableObject {
     nextPoll = nil
     currentDirectory = nil
     if qualityNotice != nil { qualityNotice = nil }
-    if hasChoices { hasChoices = false }
+    if ladder != LiveLadder() { ladder = LiveLadder() }
     retryAfter = .distantPast
     if let player {
       player.pause()
@@ -139,24 +181,25 @@ final class LivePlayback: ObservableObject {
         // A legacy server exposes just the original. All variants must share
         // its authorized directory; never play an arbitrary URL from a room.
         let prefix = String(path.dropLast("index.m3u8".count))
-        let available = room.qualities.map {
-          $0.auto == prefix + LiveQuality.auto.file && $0.standard == prefix + LiveQuality.standard.file
-            && $0.smooth == prefix + LiveQuality.smooth.file
-        } ?? false
-        if hasChoices != available { hasChoices = available }
+        let options = LiveLadder(room.qualities, prefix: prefix)
+        if ladder != options { ladder = options }
         let failed = player?.currentItem?.status == .failed
         let stalled = needsRecovery()
         let renew = deadline.timeIntervalSinceNow < 20
-        if (failed || stalled) && quality != .high {
-          retryAfter = Date().addingTimeInterval(30)
-          qualityNotice = "当前档位不稳定，暂用高清源"
-        }
-        // A slow switch must not kick a viewer off a working low-bandwidth
-        // stream. Only recover to the original if the current feed is broken.
+        // A gap in the transcoder's rolling window is not a reason to
+        // replace a working low-bandwidth player with the largest feed.
         let wanted: LiveQuality
-        if !available || failed || stalled { wanted = .high }
-        else if Date() < retryAfter { wanted = quality }
-        else { wanted = preferred }
+        if failed || stalled {
+          wanted = options.recovery(from: quality)
+          retryAfter = Date().addingTimeInterval(45)
+          if quality != wanted { qualityNotice = "连接不稳，暂用" + wanted.title }
+        } else if player != nil, !renew, !options.available || Date() < retryAfter {
+          wanted = quality
+        } else if options.supports(preferred) {
+          wanted = preferred
+        } else {
+          wanted = options.available ? .auto : .high
+        }
         if player == nil || failed || (warmup == nil && (stalled || renew || quality != wanted)) {
           let fresh = player == nil || failed || stalled || renew
           prepare(wanted, directory: fresh ? directory : currentDirectory ?? directory, channel: target,
@@ -188,7 +231,7 @@ final class LivePlayback: ObservableObject {
 
   func select(_ requested: LiveQuality) {
     guard let currentDirectory, let channel, player != nil, deadline > Date(),
-          requested == .high || hasChoices else { return }
+          ladder.supports(requested) else { return }
     preferred = requested
     UserDefaults.standard.set(requested.rawValue, forKey: "live.quality")
     retryAfter = .distantPast

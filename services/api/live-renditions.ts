@@ -6,10 +6,14 @@ export type Media = { body: Buffer; etag?: string };
 type Renditions = {
   standard: Media;
   smooth: Media;
+  balanced?: Media;
+  // Input, 480p, 360p, then the optional 720p. Values are read from the
+  // actual FFmpeg streams, not inferred from a product name or requested size.
   resolutions?: string[];
 };
 export type Source = Media & {
   seconds: number;
+  startsDiscontinuity?: boolean;
   // Cache only on the original, expiring segment. null means skipped or failed.
   renditions?: Renditions | null;
 };
@@ -20,6 +24,27 @@ export function validTransportStream(body: unknown): body is Buffer {
   for (let i = 0; i < body.length; i += 188)
     if (body[i] !== 0x47) return false;
   return true;
+}
+
+// Separate FFmpeg processes start TS continuity counters at zero. Preserve the
+// timeline across adjacent generated fragments or strict players can drop the
+// last frame of each fragment as corrupt. Never modify a published fragment.
+export function continueTransport(previous: Buffer, next: Buffer) {
+  const counters = new Map<number, number>();
+  for (let i = 0; i < previous.length; i += 188) {
+    const pid = previous.readUInt16BE(i + 1) & 0x1fff;
+    counters.set(pid, previous[i + 3] & 15);
+  }
+  for (let i = 0; i < next.length; i += 188) {
+    const pid = next.readUInt16BE(i + 1) & 0x1fff;
+    const last = counters.get(pid);
+    if (last === undefined || pid === 0x1fff) continue;
+    const header = next[i + 3];
+    // Adaptation-only packets do not increment the per-PID counter.
+    const count = (last + ((header & 0x10) ? 1 : 0)) & 15;
+    next[i + 3] = (header & 0xf0) | count;
+    counters.set(pid, count);
+  }
 }
 
 function output(edge: number, kbps: number, pipe: number) {
@@ -38,18 +63,30 @@ function output(edge: number, kbps: number, pipe: number) {
   ];
 }
 
-// Decode once and write both independent variants directly to bounded pipes.
-// The input and both outputs keep the same 90 kHz transport-stream timeline.
-export async function transcode(body: Buffer): Promise<Renditions> {
+function dimensions(size?: string) {
+  if (!size || !/^\d{2,5}x\d{2,5}$/.test(size)) return;
+  const [sourceWidth, sourceHeight] = size.split("x").map(Number);
+  if (sourceWidth && sourceHeight) return { sourceWidth, sourceHeight };
+}
+
+export function sourceSize(ready: Source[]) {
+  return dimensions(ready.at(-1)?.renditions?.resolutions?.[0]);
+}
+
+// Decode once and write the independent variants directly to bounded pipes.
+// All variants retain the same 90 kHz transport-stream timeline.
+export async function transcode(body: Buffer, withBalanced = true, previous?: Renditions): Promise<Renditions> {
   const executable = process.env.FFMPEG ||
     (existsSync("infra/ecs/bin/ffmpeg") ? "infra/ecs/bin/ffmpeg" : "ffmpeg");
   return new Promise((resolve, reject) => {
     const proc = spawn(executable, [
       "-nostdin", "-hide_banner", "-nostats", "-xerror", "-protocol_whitelist", "pipe",
-      "-max_alloc", "33554432", "-max_pixels", "2304000", "-filter_threads", "1",
+      // The 2304 x 1296 stream needs 2,985,984 pixels plus decoder alignment.
+      "-max_alloc", "33554432", "-max_pixels", "3200000", "-filter_threads", "1",
       "-codec_whitelist", "h264,aac", "-threads", "1", "-f", "mpegts",
       "-copyts", "-i", "pipe:0", ...output(480, 800, 1), ...output(360, 400, 3),
-    ], { stdio: ["pipe", "pipe", "pipe", "pipe"] });
+      ...(withBalanced ? output(720, 1700, 4) : []),
+    ], { stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"] });
     let aborted = false;
     const stop = () => { aborted = true; proc.kill("SIGKILL"); };
     const timer = setTimeout(stop, 3500);
@@ -66,6 +103,7 @@ export async function transcode(body: Buffer): Promise<Renditions> {
     };
     const standard = collect(proc.stdout, 512 * 1024);
     const smooth = collect(proc.stdio[3] as Readable, 320 * 1024);
+    const balanced = collect(proc.stdio[4] as Readable, 832 * 1024);
     const info = collect(proc.stderr, 32768);
     proc.once("error", reject);
     proc.once("close", (code) => {
@@ -79,12 +117,28 @@ export async function transcode(body: Buffer): Promise<Renditions> {
       // use each output's own stream index rather than its log order.
       const sizes = [...info().toString().matchAll(/^\s*Stream #(\d+):\d+[^\n]*?Video: h264[^\n]*?\b(\d{2,5}x\d{2,5})\b/gm)];
       const input = sizes.shift()?.[2];
-      const high = sizes.find((m) => m[1] === "0")?.[2];
+      const medium = sizes.find((m) => m[1] === "0")?.[2];
       const low = sizes.find((m) => m[1] === "1")?.[2];
-      resolve({
+      const high = sizes.find((m) => m[1] === "2")?.[2];
+      const variants: Renditions = {
         standard: { body: full }, smooth: { body: small },
-        resolutions: input && high && low ? [input, high, low] : undefined,
-      });
+        resolutions: input && medium && low ? [input, medium, low] : undefined,
+      };
+      // The cold start has no size hint. Only publish a distinct downscale.
+      if (withBalanced && high && variants.resolutions && input !== high) {
+        const video = balanced();
+        if (validTransportStream(video)) {
+          variants.balanced = { body: video };
+          variants.resolutions.push(high);
+        }
+      }
+      if (previous) {
+        continueTransport(previous.standard.body, full);
+        continueTransport(previous.smooth.body, small);
+        if (previous.balanced && variants.balanced)
+          continueTransport(previous.balanced.body, variants.balanced.body);
+      }
+      resolve(variants);
     });
     proc.stdin.on("error", () => {}); // A failed decode closes its input early.
     proc.stdin.end(body);
@@ -102,7 +156,10 @@ export class LiveEncoder {
   update(channel: string, items: Source[], watching: boolean) {
     const now = this.now();
     for (const [key, expires] of this.demand)
-      if (expires <= now) this.demand.delete(key);
+      if (expires <= now) {
+        this.demand.delete(key);
+        this.pending.delete(key);
+      }
     if (watching && (this.demand.has(channel) || this.demand.size < 4)) {
       // Start near the live edge. Never prepend an older segment once a
       // variant has been advertised, or its HLS media sequence could regress.
@@ -110,7 +167,7 @@ export class LiveEncoder {
         for (const old of items.slice(0, -3)) old.renditions ??= null;
       this.demand.set(channel, now + 15000);
     }
-    if (!this.demand.has(channel)) return;
+    if (!this.demand.has(channel) || items.at(-1)?.renditions !== undefined) return;
     this.pending.set(channel, items);
     if (!this.busy) {
       this.busy = true;
@@ -124,13 +181,20 @@ export class LiveEncoder {
         const [channel, items] = this.pending.entries().next().value!;
         this.pending.delete(channel);
         if ((this.demand.get(channel) ?? 0) <= this.now()) continue;
-        const segment = items.slice(-7).find((x) =>
+        // Catch up near the edge instead of spending CPU on a stale backlog.
+        const segment = items.slice(-3).find((x) =>
           x.renditions === undefined && x.body.length >= 3 * 188);
         if (!segment) continue;
         // Rotate channels after each item. A newer ingest can replace the queue.
         this.pending.set(channel, items);
         try {
-          segment.renditions = await this.encode(segment.body);
+          // Avoid encoding a duplicate 720p lane on older cameras. Derive
+          // this hint only from a neighbouring segment, not a viewer request.
+          const previous = !segment.startsDiscontinuity
+            ? items[items.indexOf(segment) - 1]?.renditions : undefined;
+          const size = dimensions(previous?.resolutions?.[0]);
+          segment.renditions = await this.encode(segment.body,
+            !size || Math.min(size.sourceWidth, size.sourceHeight) > 720, previous ?? undefined);
         } catch {
           segment.renditions = null;
         }
@@ -141,27 +205,42 @@ export class LiveEncoder {
   }
 }
 
-// Never list unavailable fragments. The newest one can still be encoding.
+// Never list unavailable fragments. Allow two in-flight segments when
+// multiple channels share the encoder, but never advertise a stale backlog.
 export function readyWindow<T extends Source>(items: T[]): T[] {
-  const end = items.at(-1)?.renditions ? items.length : items.length - 1;
+  let end = items.length;
+  while (end > 0 && items.length - end < 2 && !items[end - 1].renditions) end--;
   let start = end;
   while (start > 0 && end - start < 7 && items[start - 1].renditions) start--;
   return end - start >= 2 ? items.slice(start, end) : [];
 }
 
+// A camera may reconnect with a different resolution. Only advertise a
+// contiguous 720p lane when it actually exists at the current live edge.
+export function balancedWindow<T extends Source>(ready: T[]): T[] {
+  let start = ready.length;
+  while (start > 0 && ready[start - 1].renditions?.balanced) start--;
+  return ready.length - start >= 2 ? ready.slice(start) : [];
+}
+
 export function masterPlaylist(items: Source[], ready: Source[]) {
   const sizes = ready.at(-1)?.renditions?.resolutions;
-  const variant = (name: string, index: number, floor: number) => {
-    const peak = Math.max(floor, ...items.slice(-7).map((x) => {
-      const bytes = name === "index" ? x.body.length
-        : name === "standard" ? x.renditions?.standard.body.length : x.renditions?.smooth.body.length;
+  const balanced = balancedWindow(ready);
+  const variant = (name: "index" | "standard" | "smooth" | "balanced", index: number, floor: number) => {
+    const window = name === "index" ? items.slice(-7) : name === "balanced" ? balanced : ready;
+    const peak = Math.max(floor, ...window.map((x) => {
+      const bytes = name === "index" ? x.body.length : x.renditions?.[name]?.body.length;
       return Math.ceil((bytes ?? 0) * 8 / x.seconds);
     }));
     const size = sizes?.[index];
     return ["#EXT-X-STREAM-INF:BANDWIDTH=" + peak + (size ? ",RESOLUTION=" + size : ""), name + ".m3u8"];
   };
   return [
-    "#EXTM3U", "#EXT-X-VERSION:3", ...variant("index", 0, 2300000),
+    "#EXTM3U", "#EXT-X-VERSION:3",
+    // A moderate first variant avoids a full-resolution startup burst on
+    // adaptive clients. Fixed original URLs remain byte-for-byte untouched.
+    ...(balanced.length ? variant("balanced", 3, 1900000) : []),
+    ...variant("index", 0, 2300000),
     ...(ready.length ? [...variant("standard", 1, 1000000), ...variant("smooth", 2, 560000)] : []),
     "",
   ].join("\n");

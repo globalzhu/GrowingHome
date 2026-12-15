@@ -11,7 +11,11 @@ enum TrialMediaAudio { static func configurePlayback() {} }
   enum Issue: Error { case api(String) }
   struct LiveRoom {
     struct Water { let at, celsius: Double }
-    struct Qualities { let auto, standard, smooth: String }
+    struct Qualities {
+      let auto, standard, smooth: String
+      var balanced: String?
+      var sourceWidth, sourceHeight: Int?
+    }
     let state: String
     let water: [Water]?
     let channel, path: String?
@@ -19,6 +23,7 @@ enum TrialMediaAudio { static func configurePlayback() {} }
     let qualities: Qualities?
   }
   var online = true
+  var variants = true
   var requests = 0
   func liveRoom(pet: String, token: String) async throws -> LiveRoom {
     precondition(pet == "camera" && token == "fixture")
@@ -26,7 +31,8 @@ enum TrialMediaAudio { static func configurePlayback() {} }
     let base = "live-stream/camera/"
     return LiveRoom(state: online ? "live" : "offline", water: [.init(at: 1, celsius: 25)],
       channel: "channel", path: base + "index.m3u8", expires: Date().addingTimeInterval(300).timeIntervalSince1970 * 1000,
-      qualities: .init(auto: base + "auto.m3u8", standard: base + "standard.m3u8", smooth: base + "smooth.m3u8"))
+      qualities: variants ? .init(auto: base + "auto.m3u8", standard: base + "standard.m3u8", smooth: base + "smooth.m3u8",
+                                balanced: base + "balanced.m3u8", sourceWidth: 2304, sourceHeight: 1296) : nil)
   }
 }
 
@@ -51,6 +57,7 @@ enum TrialMediaAudio { static func configurePlayback() {} }
                             bounds: CGRect(x: 0, y: 0, width: 852, height: 393), fill: true)
     precondition(tall.crop == CGRect(x: 0, y: 553, width: 720, height: 334))
     checkTankFraming()
+    checkLadder()
 
     let defaults = UserDefaults.standard
     let saved = defaults.object(forKey: "live.quality")
@@ -81,6 +88,17 @@ enum TrialMediaAudio { static func configurePlayback() {} }
     let before = changes, count = service.requests
     try await wait { service.requests > count }
     precondition(changes == before, "Unchanged room data invalidated the UI")
+    precondition(stream.ladder.source == "2K" && stream.ladder.balanced)
+    stream.select(.balanced)
+    try await wait { stream.quality == .balanced }
+    precondition(stream.player?.currentItem?.presentationSize == wide)
+    let fixed = stream.player
+    service.variants = false
+    try await wait { !stream.ladder.available }
+    precondition(stream.player === fixed && stream.switching == nil)
+    service.variants = true
+    try await wait { stream.ladder.available }
+    precondition(stream.player === fixed)
     stream.select(.smooth)
     let pending = changes
     stream.select(.smooth)
@@ -100,12 +118,34 @@ enum TrialMediaAudio { static func configurePlayback() {} }
     print("Live preview reuse, idle polls, HLS switching, cancellation, timeout and viewport checks passed")
   }
 
+  static func checkLadder() {
+    let base = "live-stream/clip/"
+    var paths = PetService.LiveRoom.Qualities(auto: base + "auto.m3u8",
+      standard: base + "standard.m3u8", smooth: base + "smooth.m3u8")
+    let legacy = LiveLadder(paths, prefix: base)
+    precondition(legacy.available && !legacy.balanced && legacy.source == nil)
+    precondition(legacy.recovery(from: .high) == .standard)
+    paths.balanced = "live-stream/other/balanced.m3u8"
+    precondition(!LiveLadder(paths, prefix: base).supports(.balanced))
+    paths.balanced = base + "balanced.m3u8"
+    let ladder = LiveLadder(paths, prefix: base)
+    precondition(ladder.recovery(from: .high) == .balanced)
+    precondition(ladder.recovery(from: .balanced) == .standard)
+    precondition(ladder.recovery(from: .standard) == .smooth)
+    precondition(ladder.recovery(from: .auto) == .standard)
+    precondition(LiveLadder().recovery(from: .auto) == .high)
+    precondition(!LiveLadder(paths, prefix: "other/").available)
+    precondition(LiveQuality.sizeLabel(width: 2304, height: 1296) == "2K")
+    precondition(LiveQuality.sizeLabel(width: 1080, height: 1920) == "1080p")
+    precondition(LiveQuality.sizeLabel(width: 1280, height: 720) == "720p")
+  }
+
   private static func checkTankFraming() {
     let landscape = CGRect(x: 8, y: 6, width: 926, height: 428)
     let portrait = CGRect(x: 8, y: 6, width: 428, height: 926)
     precondition(LiveViewport(source: .zero, bounds: portrait, fill: false).videoFrame == .zero)
     let epsilon: CGFloat = 0.00001
-    for source in [CGSize(width: 1280, height: 720), CGSize(width: 854, height: 480),
+    for source in [CGSize(width: 2304, height: 1296), CGSize(width: 1280, height: 720), CGSize(width: 854, height: 480),
                    CGSize(width: 640, height: 360)] {
       let baseline = LiveViewport(source: source, bounds: portrait, fill: false)
       let full = LiveViewport(source: source, bounds: portrait, fill: true)

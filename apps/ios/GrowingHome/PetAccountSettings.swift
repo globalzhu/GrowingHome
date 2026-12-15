@@ -157,6 +157,7 @@ private struct LiveSettings: View {
   @AppStorage(PetPreference.hearts) private var hearts = true
   @AppStorage("live.quality") private var quality: LiveQuality = .auto
   @AppStorage("live.look") private var look: LiveLook = .clear
+  @AppStorage(LiveLook.strengthKey) private var strength = LiveLook.defaultStrength
 
   var body: some View {
     Form {
@@ -168,12 +169,19 @@ private struct LiveSettings: View {
       } header: { Text("直播间互动") } footer: { Text("关闭特效后，仍可在互动区查看聊天和礼物消息。") }
       Section {
         Picker("默认清晰度", selection: $quality) {
-          ForEach(LiveQuality.allCases) { Text($0.title).tag($0) }
+          ForEach(LiveQuality.allCases) { option in
+            Text(option == .balanced ? "高清 · 720p" : option.title).tag(option)
+          }
         }
         Picker("画面风格", selection: $look) {
           ForEach(LiveLook.allCases) { Text($0.rawValue).tag($0) }
         }
-      } header: { Text("直播画面") } footer: { Text("下次进入直播时生效。选择自动可根据网络状况调整清晰度。") }
+        if look != .original {
+          LabeledContent("特效强度", value: strength, format: .percent.precision(.fractionLength(0)))
+          Slider(value: $strength, in: 0...1, step: 0.01) { Text("特效强度") }
+            .accessibilityIdentifier("settings.live.strength")
+        }
+      } header: { Text("直播画面") } footer: { Text("下次进入直播时生效。自动会随网络调整，原画使用直播源的最高画质。缺少指定档位时自动选择可用画质。") }
     }.settingsPage("直播设置")
   }
 }

@@ -31,6 +31,7 @@ struct UnitLivePlayer: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @AppStorage(TrialMediaAudio.muteKey) private var muted = false
   @AppStorage("live.look") private var look: LiveLook = .clear
+  @State private var lookPreview = LiveLookPreview()
   @AppStorage(PetPreference.rank) private var showRank = true
   @AppStorage(PetPreference.activity) private var showActivity = true
   @AppStorage(PetPreference.giftBanners) private var showGifts = true
@@ -65,8 +66,7 @@ struct UnitLivePlayer: View {
     return "\(Int(imageSize.width)) × \(Int(imageSize.height))"
   }
   private var shortResolution: String? {
-    let pixels = Int(min(imageSize.width, imageSize.height))
-    return pixels > 0 ? "\(pixels)p" : nil
+    LiveQuality.sizeLabel(width: Int(imageSize.width), height: Int(imageSize.height))
   }
 
   var body: some View {
@@ -91,7 +91,7 @@ struct UnitLivePlayer: View {
                          startPoint: .topLeading, endPoint: .bottomTrailing)
         }
         if let player, let item = player.currentItem {
-          LivePicture(player: player, mode: mode, motion: motion, look: look)
+          LivePicture(player: player, mode: mode, motion: motion, look: look, preview: lookPreview)
             .allowsHitTesting(false)
             .onReceive(player.publisher(for: \.timeControlStatus)) { state in
               guard player === stream.player else { return }
@@ -477,7 +477,7 @@ struct UnitLivePlayer: View {
 
   @ViewBuilder private func roomPanel(wide: Bool, height: CGFloat) -> some View {
     switch panel {
-    case .effects: lookPicker
+    case .effects: LiveLookPicker(look: $look, preview: lookPreview, height: height)
     case .quality: qualityPicker
     case .devices:
       VStack(spacing: 4) {
@@ -532,14 +532,14 @@ struct UnitLivePlayer: View {
       HStack(spacing: 8) {
         Text("清晰度").font(.subheadline.bold()).fixedSize()
         Spacer(minLength: 0)
-        Text(stream.qualityNotice ?? (stream.hasChoices ? resolution.map { "当前 \($0)" } ?? "正在读取分辨率" : "当前仅提供高清源"))
+        Text(stream.qualityNotice ?? resolution.map { "当前 \($0)" } ?? "正在读取分辨率")
           .font(.caption).foregroundStyle(.white.opacity(0.84)).multilineTextAlignment(.trailing)
           .accessibilityIdentifier("live.quality.info")
       }.padding(.horizontal, 3)
-      HStack(spacing: 6) {
-        ForEach(LiveQuality.allCases) { option in
+      HStack(spacing: 5) {
+        ForEach(LiveQuality.allCases.filter { $0 != .balanced || stream.ladder.balanced }) { option in
           let chosen = (stream.switching ?? stream.quality) == option
-          let available = stream.hasChoices || option == .high
+          let available = stream.ladder.supports(option)
           Button {
             stream.select(option)
             withAnimation(animation) { panel = nil }
@@ -562,21 +562,11 @@ struct UnitLivePlayer: View {
   private func shortDetail(_ quality: LiveQuality) -> String {
     switch quality {
     case .auto: "自适应"
-    case .high: "原画"
+    case .high: stream.ladder.source ?? (stream.quality == .high ? shortResolution : nil) ?? "最高"
+    case .balanced: "720p"
     case .standard: "480p"
     case .smooth: "360p"
     }
   }
 
-  private var lookPicker: some View {
-    HStack(spacing: 4) {
-      ForEach(LiveLook.allCases) { option in
-        Button { look = option } label: {
-          Text(option.rawValue).font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44)
-            .foregroundStyle(look == option ? PetPalette.mediaShade : .white)
-            .background(look == option ? PetPalette.sun : Color.clear, in: Capsule())
-        }.accessibilityAddTraits(look == option ? .isSelected : [])
-      }
-    }.buttonStyle(.plain).padding(5).background(.black.opacity(0.68), in: Capsule())
-  }
 }

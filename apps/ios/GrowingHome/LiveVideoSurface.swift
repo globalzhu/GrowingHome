@@ -1,9 +1,51 @@
 import AVFoundation
+import CoreImage
 import SwiftUI
 
 enum LiveLook: String, CaseIterable, Identifiable {
-  case original = "原画", clear = "清透", warm = "暖阳", soft = "柔光"
+  case original = "原画", clear = "清透", neutral = "去粉", aqua = "碧水"
+  case warm = "暖阳", soft = "柔光", night = "夜观"
   var id: String { rawValue }
+  static let strengthKey = "live.look.strength"
+  static let defaultStrength = 0.7
+
+  /// Scale the filter parameters themselves, avoiding a second full-frame
+  /// render for the unmodified image. Core Image works in linear light.
+  func apply(to source: CIImage, strength: Double) -> CIImage {
+    let amount = min(1, max(0, strength))
+    guard amount > 0 else { return source }
+    func balance(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> CIImage {
+      source.applyingFilter("CIColorMatrix", parameters: [
+        "inputRVector": CIVector(x: 1 + (r - 1) * amount, y: 0, z: 0, w: 0),
+        "inputGVector": CIVector(x: 0, y: 1 + (g - 1) * amount, z: 0, w: 0),
+        "inputBVector": CIVector(x: 0, y: 0, z: 1 + (b - 1) * amount, w: 0)])
+    }
+    switch self {
+    case .original: return source
+    case .clear:
+      return source.clampedToExtent()
+        .applyingFilter("CISharpenLuminance", parameters: [kCIInputSharpnessKey: 0.5 * amount])
+        .cropped(to: source.extent)
+        .applyingFilter("CIColorControls", parameters: [
+          kCIInputContrastKey: 1 + 0.06 * amount, kCIInputSaturationKey: 1 + 0.14 * amount,
+          kCIInputBrightnessKey: 0.03 * amount])
+    case .neutral:
+      // Magenta casts are common under aquarium lights. Keep black neutral.
+      return balance(0.82, 1.26, 0.89)
+    case .aqua:
+      return balance(0.70, 1.12, 1.27)
+        .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1 + 0.24 * amount])
+    case .warm: return balance(1.19, 1.04, 0.81)
+    case .soft:
+      return source.applyingFilter("CIColorControls", parameters: [
+        kCIInputContrastKey: 1 - 0.085 * amount, kCIInputSaturationKey: 1 - 0.14 * amount,
+        kCIInputBrightnessKey: 0.017 * amount])
+    case .night:
+      // Lift shadows without raising true black or adding artificial detail.
+      return source.applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1 - amount])
+        .applyingFilter("CIGammaAdjust", parameters: ["inputPower": 1 - 0.38 * amount])
+    }
+  }
 }
 
 /// Both the native player and the cropped Metal texture use this transform.
@@ -14,6 +56,13 @@ struct LiveViewport: Equatable {
   let videoFrame: CGRect
   let crop: CGRect
   let frame: CGRect
+
+  /// The original player draws at the native screen scale. Rendering a
+  /// filtered 2K frame into a phone-sized preview needs no extra pixels.
+  func drawableSize(scale: CGFloat) -> CGSize {
+    CGSize(width: min(crop.width, ceil(frame.width * scale)),
+           height: min(crop.height, ceil(frame.height * scale)))
+  }
 
   init(source: CGSize, bounds: CGRect, fill: Bool, horizontalFocus: CGFloat = 0.5,
        fitZoom: CGFloat = 1, verticalFocus: CGFloat = 0.5) {
@@ -53,14 +102,20 @@ struct LiveViewport: Equatable {
 }
 
 #if os(iOS)
-import CoreImage
 import Metal
 import UIKit
+
+extension ProcessInfo {
+  var liveEffectsSuspended: Bool {
+    isLowPowerModeEnabled || thermalState == .serious || thermalState == .critical
+  }
+}
 
 struct LiveVideoSurface: UIViewRepresentable {
   let player: AVPlayer
   let fill: Bool
   let look: LiveLook
+  var strength = LiveLook.defaultStrength
   var horizontalFocus: CGFloat = 0.5
   var fitZoom: CGFloat = 1
   var verticalFocus: CGFloat = 0.5
@@ -68,7 +123,8 @@ struct LiveVideoSurface: UIViewRepresentable {
   func makeUIView(context: Context) -> LiveSurfaceView { LiveSurfaceView(frame: .zero) }
 
   func updateUIView(_ view: LiveSurfaceView, context: Context) {
-    view.configure(player: player, fill: fill, look: look, horizontalFocus: horizontalFocus, fitZoom: fitZoom,
+    view.configure(player: player, fill: fill, look: strength > 0 ? look : .original,
+                   strength: strength, horizontalFocus: horizontalFocus, fitZoom: fitZoom,
                    verticalFocus: verticalFocus)
   }
 
@@ -83,6 +139,7 @@ final class LiveSurfaceView: UIView {
   private let ambient = CALayer()
   private let native = AVPlayerLayer()
   private var look = LiveLook.original
+  private var strength = LiveLook.defaultStrength
   private var horizontalFocus: CGFloat = 0.5
   private var fitZoom: CGFloat = 1
   private var verticalFocus: CGFloat = 0.5
@@ -122,11 +179,12 @@ final class LiveSurfaceView: UIView {
     DispatchQueue.main.async { [weak self] in self?.synchronize() }
   }
 
-  func configure(player: AVPlayer?, fill: Bool, look: LiveLook, horizontalFocus: CGFloat = 0.5,
-                 fitZoom: CGFloat = 1, verticalFocus: CGFloat = 0.5) {
+  func configure(player: AVPlayer?, fill: Bool, look: LiveLook, strength: Double = LiveLook.defaultStrength,
+                 horizontalFocus: CGFloat = 0.5, fitZoom: CGFloat = 1, verticalFocus: CGFloat = 0.5) {
     // Typing and chat updates must not reconfigure the player or its layers.
     let gravity: AVLayerVideoGravity = fill ? .resizeAspectFill : .resizeAspect
     let moved = self.horizontalFocus != horizontalFocus || self.verticalFocus != verticalFocus || self.fitZoom != fitZoom
+    self.strength = strength
     guard moved || native.player !== player || self.look != look || native.videoGravity != gravity else { return }
     if native.player !== player {
       detach()
@@ -212,9 +270,7 @@ final class LiveSurfaceView: UIView {
   }
 
   private func synchronize() {
-    let process = ProcessInfo.processInfo
-    guard window != nil, look != .original || extendsBackdrop, !process.isLowPowerModeEnabled,
-          process.thermalState != .serious, process.thermalState != .critical,
+    guard window != nil, look != .original || extendsBackdrop, !ProcessInfo.processInfo.liveEffectsSuspended,
           let current = native.player?.currentItem else {
       detach()
       return
@@ -302,16 +358,18 @@ final class LiveSurfaceView: UIView {
           let buffer = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil) else { return }
     let size = CGSize(width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer))
     guard size.width > 0, size.height > 0 else { return }
-    if tint {
-      lastAmbient = link.timestamp
-      // Reuse an already decoded frame. The wash is independent of the
-      // foreground filter, so selecting 原画 never processes the video itself.
-      gpu.backdrop(buffer) { [weak self, weak output] wash in
-        guard let self, let output, self.output === output, self.extendsBackdrop, let wash else { return }
-        CATransaction.begin()
-        CATransaction.setAnimationDuration(0.45)
-        self.ambient.contents = wash
-        CATransaction.commit()
+    // Queue the optional backdrop behind the visible video frame. In
+    // original mode the same path works without a foreground texture.
+    defer {
+      if tint {
+        lastAmbient = link.timestamp
+        gpu.backdrop(buffer) { [weak self, weak output] wash in
+          guard let self, let output, self.output === output, self.extendsBackdrop, let wash else { return }
+          CATransaction.begin()
+          CATransaction.setAnimationDuration(0.45)
+          self.ambient.contents = wash
+          CATransaction.commit()
+        }
       }
     }
     guard look != .original else { return }
@@ -320,13 +378,15 @@ final class LiveSurfaceView: UIView {
       setNeedsLayout()
     }
     guard let viewport else { return }
-    if overlay?.drawableSize != viewport.crop.size {
+    let sizeInPixels = viewport.drawableSize(scale: traitCollection.displayScale)
+    guard sizeInPixels.width > 0, sizeInPixels.height > 0 else { return }
+    if overlay?.drawableSize != sizeInPixels {
       overlay?.removeFromSuperlayer()
       accessibilityIdentifier = nil
       let metal = CAMetalLayer()
       metal.device = gpu.queue.device
       metal.framebufferOnly = false
-      metal.drawableSize = viewport.crop.size
+      metal.drawableSize = sizeInPixels
       metal.frame = viewport.frame
       metal.isHidden = true
       metal.colorspace = gpu.colors
@@ -336,7 +396,7 @@ final class LiveSurfaceView: UIView {
     guard let overlay else { return }
     let requested = look, timestamp = link.timestamp
     rendering = true
-    gpu.render(buffer, crop: viewport.crop, look: requested, to: overlay) { [weak self, weak overlay] success in
+    gpu.render(buffer, crop: viewport.crop, look: requested, strength: strength, to: overlay) { [weak self, weak overlay] success in
       guard let self, let overlay, self.overlay === overlay else { return }
       self.rendering = false
       let fresh = success && self.look == requested && self.viewport == viewport && self.item === self.native.player?.currentItem
@@ -370,21 +430,25 @@ private final class LiveGPU: Sendable {
     context = CIContext(mtlCommandQueue: queue, options: [.cacheIntermediates: false])
   }
 
-  func render(_ buffer: CVPixelBuffer, crop: CGRect, look: LiveLook, to layer: CAMetalLayer,
+  func render(_ buffer: CVPixelBuffer, crop: CGRect, look: LiveLook, strength: Double, to layer: CAMetalLayer,
               finished: @escaping @MainActor @Sendable (Bool) -> Void) {
     worker.async { [self, frame = Frame(pixels: buffer, layer: layer)] in
       guard let drawable = frame.layer?.nextDrawable(), let command = queue.makeCommandBuffer() else {
         DispatchQueue.main.async { finished(false) }
         return
       }
+      let size = CGSize(width: drawable.texture.width, height: drawable.texture.height)
       let source = CIImage(cvPixelBuffer: frame.pixels)
+        .transformed(by: .init(translationX: -crop.minX, y: -crop.minY))
+        .transformed(by: .init(scaleX: size.width / crop.width, y: size.height / crop.height))
       let destination = CIRenderDestination(mtlTexture: drawable.texture, commandBuffer: command)
       destination.colorSpace = colors
       destination.isFlipped = true
       do {
         // Limit the requested output region after filtering, preserving the
         // neighbors needed by the sharpen kernel at the visible edges.
-        try context.startTask(toRender: look.apply(to: source), from: crop, to: destination, at: .zero)
+        try context.startTask(toRender: look.apply(to: source, strength: strength),
+                              from: CGRect(origin: .zero, size: size), to: destination, at: .zero)
       } catch {
         DispatchQueue.main.async { finished(false) }
         return
@@ -417,27 +481,6 @@ private final class LiveGPU: Sendable {
   }
 }
 
-private extension LiveLook {
-  func apply(to source: CIImage) -> CIImage {
-    switch self {
-    case .original: return source
-    case .clear:
-      return source.clampedToExtent()
-        .applyingFilter("CISharpenLuminance", parameters: [kCIInputSharpnessKey: 0.34])
-        .cropped(to: source.extent)
-        .applyingFilter("CIColorControls", parameters: [
-          kCIInputContrastKey: 1.045, kCIInputSaturationKey: 1.12, kCIInputBrightnessKey: 0.02])
-    case .warm:
-      return source.applyingFilter("CIColorMatrix", parameters: [
-        "inputRVector": CIVector(x: 1.13, y: 0, z: 0, w: 0),
-        "inputGVector": CIVector(x: 0, y: 1.03, z: 0, w: 0),
-        "inputBVector": CIVector(x: 0, y: 0, z: 0.87, w: 0)])
-    case .soft:
-      return source.applyingFilter("CIColorControls", parameters: [
-        kCIInputContrastKey: 0.94, kCIInputSaturationKey: 0.9, kCIInputBrightnessKey: 0.012])
-    }
-  }
-}
 #else
 import AVKit
 
@@ -445,6 +488,7 @@ struct LiveVideoSurface: View {
   let player: AVPlayer
   let fill: Bool
   let look: LiveLook
+  var strength = LiveLook.defaultStrength
   var horizontalFocus: CGFloat = 0.5
   var fitZoom: CGFloat = 1
   var verticalFocus: CGFloat = 0.5
