@@ -10,7 +10,7 @@ import { mountMobile } from "../services/api/mobile";
 import { recordObservation } from "../services/api/pet-keeper";
 import { standard, slots, unitFacts } from "../services/api/keeper-routine";
 
-async function fixture(t: test.TestContext) {
+async function fixture(t: test.TestContext, legacy = false) {
   const f = await garden(t);
   await f.staff("admin");
   const kit = uuid(),
@@ -75,7 +75,11 @@ async function fixture(t: test.TestContext) {
         JSON.stringify({
           state: "installed",
           location,
-          inventory: { in_stock: true, condition: "normal" },
+          inventory: legacy
+            ? i === 0
+              ? { in_stock: true, condition: "unchecked" }
+              : undefined
+            : { in_stock: true, condition: "normal" },
         }),
       ]);
     }
@@ -223,11 +227,19 @@ test("unit schedule is reviewed, scoped, once per local day, and receipts never 
 test("offline windows, manual overrides, changed kit and revoked access cannot run old schedules", async (t) => {
   const { f, kit, owner, other, poll, view, at } = await fixture(t);
   await poll([false, true, false]);
-  await f.api("admin", "keeperPlanEdit", kit, {
+  const requestConsent = await f.api("admin", "keeperPlanEdit", kit, {
     action: "enable",
     approvalToken: (await view())!.approvalToken,
     revision: 0,
   });
+  assert.equal(requestConsent.plan.enabled, false);
+  assert.equal(requestConsent.plan.pending.automatic, true);
+  const confirmed = await view("a", {
+    action: "approve",
+    revision: 0,
+    id: requestConsent.plan.pending.id,
+  });
+  assert.equal(confirmed?.enabled, true);
   at("07:59");
   await poll([false, true, true]);
   assert.equal((await view())?.history[0].result, "已错过");
@@ -335,6 +347,7 @@ test("mobile AI proposals use selected model outside the transaction and never d
     lightOn: "08:00",
     lightOff: "20:00",
     mealAt: "10:00",
+    oxygenAt: "06:00",
     note: "",
   };
   const send = (body: object, path = "plan/draft") =>
@@ -366,6 +379,7 @@ test("mobile AI proposals use selected model outside the transaction and never d
     lightOn: "09:00",
     lightOff: "20:00",
     mealAt: "10:00",
+    oxygenAt: "06:00",
     note: "",
     explanation: "按照你的安排推迟一小时。",
   };
@@ -479,5 +493,197 @@ test("a dry enclosure overrides species guesses and a subadult is not classified
   assert.deepEqual(
     slots(dry, standard(dry)).map((t) => t.outlet),
     [3, 3],
+  );
+});
+
+test("an installed legacy strip reports each signal, allows consent and never trusts a post-repair device", async (t) => {
+  const { f, poll, view, at } = await fixture(t, true);
+  await poll([true, true, true]);
+  const before = (await view())!;
+  assert.equal(before.online, true);
+  assert.equal(before.ready, true);
+  assert.deepEqual(
+    before.outlets.map((o) => o.on),
+    [true, true, true],
+  );
+  const change = (await view("a", {
+    action: "save",
+    revision: 0,
+    approvalToken: before.approvalToken,
+    lightOn: "08:00",
+    lightOff: "20:00",
+    mealAt: "11:00",
+    oxygenAt: "07:15",
+    note: "观察水面",
+  }))!;
+  assert.equal(
+    change.tasks.find((x) => x.title.includes("打氧泵"))?.time,
+    "07:15",
+  );
+  await view("a", {
+    action: "enable",
+    revision: 1,
+    approvalToken: change.approvalToken,
+  });
+  at("06:00");
+  assert.equal((await poll([true, false, false])).command, null);
+  at("07:15");
+  const pump = (await poll([true, false, false])).command!;
+  assert.equal(pump.outlet, 2);
+  assert.equal(pump.on, true);
+  await poll([true, true, false], { id: pump.id, status: "confirmed" });
+  await f.rows(
+    `update equipment_assets set data=jsonb_set(data,'{state}','"maintenance"') where id='air'`,
+  );
+  await f.rows(
+    `update equipment_assets set data=jsonb_set(data,'{state}','"installed"') where id='air'`,
+  );
+  await poll([true, true, false]);
+  const repaired = (await view())!;
+  assert.equal(repaired.online, true);
+  assert.equal(repaired.ready, false);
+  assert.equal(repaired.enabled, false);
+  assert.match(repaired.reason, /复检/);
+  f.advance(16000);
+  assert.equal((await view())?.online, false);
+});
+
+test("a proposed update never replaces a running plan until adopter approval, and unadopted saves start automatically", async (t) => {
+  const { f, kit, pet, view, poll, at } = await fixture(t);
+  await poll([true, true, true]);
+  const initial = (await view())!;
+  await view("a", {
+    action: "enable",
+    revision: 0,
+    approvalToken: initial.approvalToken,
+  });
+  const change = {
+    action: "save",
+    revision: 1,
+    approvalToken: initial.approvalToken,
+    lightOn: "09:00",
+    lightOff: "20:00",
+    mealAt: "11:00",
+    oxygenAt: "07:00",
+    note: "观察",
+  };
+  const submit = async () =>
+    (await f.api("admin", "keeperPlanEdit", kit, change)).plan;
+  const pending = await submit();
+  assert.equal(pending.enabled, true);
+  assert.equal(pending.lightOn, "08:00");
+  assert.equal(pending.pending.lightOn, "09:00");
+  assert.equal(pending.pending.canApprove, false);
+  const vote = { action: "approve", revision: 1, id: pending.pending.id };
+  await f.api("admin", "keeperPlanEdit", kit, vote, 403);
+  await assert.rejects(view("b", vote), /FORBIDDEN/);
+  assert.equal((await view("a", { ...vote, action: "reject" }))?.enabled, true);
+  await assert.rejects(view("a", vote), /CONFLICT/);
+  const newProposal = await submit();
+  const accepted = (await view("a", { ...vote, id: newProposal.pending.id }))!;
+  assert.equal(accepted.revision, 2);
+  assert.equal(accepted.enabled, false);
+  assert.equal(accepted.lightOn, "09:00");
+  await f.rows("update gh_trial_pets set adopter=null where id=$1", [pet]);
+  const privateOnly = (await view("b"))!;
+  assert.equal(privateOnly.requiresConsent, true);
+  assert.equal(privateOnly.canReview, true);
+  assert.equal(privateOnly.canEnable, false);
+  const waiting = (
+    await f.api("admin", "keeperPlanEdit", kit, {
+      ...change,
+      revision: 2,
+      approvalToken: privateOnly.approvalToken,
+    })
+  ).plan;
+  assert.ok(waiting.pending);
+  await f.rows("delete from gh_trial_adoptions where pet_id=$1", [pet]);
+  const unowned = (await view())!;
+  assert.equal(unowned.requiresConsent, false);
+  assert.equal(unowned.pending, null);
+  assert.equal(unowned.enabled, false);
+  await f.api(
+    "admin",
+    "keeperPlanEdit",
+    kit,
+    { ...change, revision: 2, approvalToken: privateOnly.approvalToken },
+    409,
+  );
+  const automatic = (
+    await f.api("admin", "keeperPlanEdit", kit, {
+      ...change,
+      revision: 2,
+      approvalToken: unowned.approvalToken,
+    })
+  ).plan;
+  assert.equal(automatic.enabled, true);
+  assert.equal(automatic.pending, null);
+  at("07:00");
+  assert.equal((await poll([false, false, true])).command?.outlet, 2);
+  await f.rows("insert into gh_trial_adoptions values('b',$1,$2)", [
+    pet,
+    f.now,
+  ]);
+  assert.equal((await view())?.enabled, false);
+});
+
+test("both authenticated assessment routes store bounded summaries, reject stale adoption and do not execute", async (t) => {
+  const { f, kit, pet, token, view } = await fixture(t);
+  const previous = { ...process.env };
+  t.after(() => {
+    process.env = previous;
+  });
+  process.env.GH_CARE_PROVIDER = "bailian";
+  delete process.env.DASHSCOPE_API_KEY;
+  const first = await f.api("admin", "keeperPlanAssess", kit, { revision: 0 });
+  assert.match(first.plan.assessment.origin, /北美/);
+  assert.equal(first.plan.assessment.health, "信息不足");
+  assert.equal(first.plan.assessmentCurrent, true);
+  assert.equal(first.plan.enabled, false);
+  const host = express();
+  host.use(express.json());
+  mountMobile(host, f.db, f.env);
+  const local = host.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve) => local.once("listening", resolve));
+  t.after(() => {
+    local.close();
+  });
+  const addr = local.address();
+  assert.ok(addr && typeof addr === "object");
+  const run = (auth: string) =>
+    fetch("http://127.0.0.1:" + addr.port + "/app/v1/keeper/plan/assess", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        authorization: "Bearer " + auth,
+      },
+      body: JSON.stringify({ pet, kit, revision: 0 }),
+    });
+  assert.equal((await run(nonce())).status, 401);
+  assert.equal((await run(token)).status, 429);
+  f.advance(61000);
+  const live = await run(token);
+  assert.equal(live.status, 200);
+  const ai = (await live.json()).plan.assessment;
+  assert.equal(ai.hasImage, false);
+  const save = {
+    action: "save",
+    revision: 0,
+    assessmentAt: ai.at,
+    ...ai.recommendation,
+  };
+  await assert.rejects(view("a", { ...save, mealAt: "15:00" }), /CONFLICT/);
+  const latest = await view("a", save);
+  assert.equal(latest?.assessmentCurrent, false);
+  assert.equal(latest?.enabled, false);
+  const history = await f.api("admin", "keeperGrowth", kit, { pet });
+  assert.ok(
+    history.entries.some(
+      (x: any) => x.kind === "assessment" && x.detail.includes("信息不足"),
+    ),
+  );
+  assert.equal(
+    (await f.rows("select 1 from gh_unit_switch_requests")).length,
+    0,
   );
 });

@@ -387,7 +387,8 @@ struct KeeperHome: Decodable {
       case "individual": return "个体观察"
       case "review": return "饲养员已复核"
       case "reel": return "已制成同缸影像"
-      case "plan": return "饲养计划"
+      case "plan": return "关爱计划"
+      case "assessment": return "健康与心情观察"
       case "execution": return "计划执行"
       default: return "同缸传感器实测"
       }
@@ -434,10 +435,16 @@ struct KeeperPlan: Decodable {
     let id, note: String
     let at: Double
   }
-  struct Draft: Equatable {
-    var lightOn, lightOff, mealAt, note: String
+  struct Outlet: Decodable, Identifiable {
+    var id: Int { outlet }
+    let outlet: Int
+    let label: String
+    let on: Bool?
+  }
+  struct Draft: Decodable, Equatable {
+    var lightOn, lightOff, mealAt, oxygenAt, note: String
 
-    // Wall-clock minutes in the unit's time zone, independent of the phone's time zone.
+    // Times refer to the unit's wall clock, even when the phone travels.
     static func minutes(_ time: String) -> Int? {
       guard time.wholeMatch(of: #/[0-2][0-9]:[0-5][0-9]/#) != nil,
             let hour = Int(time.prefix(2)), let minute = Int(time.suffix(2)), hour < 24 else { return nil }
@@ -445,33 +452,66 @@ struct KeeperPlan: Decodable {
     }
     var validTimes: Bool {
       guard let start = Self.minutes(lightOn), let end = Self.minutes(lightOff),
-            let meal = Self.minutes(mealAt) else { return false }
-      let hours = (6 * 60)...(22 * 60)
-      return hours.contains(start) && hours.contains(end) && hours.contains(meal)
-        && ((8 * 60)...(12 * 60)).contains(end - start)
+            let meal = Self.minutes(mealAt), let pump = Self.minutes(oxygenAt) else { return false }
+      return [start, end, meal, pump].allSatisfy { (360...1320).contains($0) }
+        && (480...720).contains(end - start)
     }
-    var summary: String { "开灯 \(lightOn) · 关灯 \(lightOff) · 人工喂食 \(mealAt)" }
-    var suggestion: String { note.isEmpty ? summary : summary + "\n" + note }
+    func summary(pump: Bool) -> String {
+      let oxygen = pump ? " · 打氧泵 \(oxygenAt)" : ""
+      return "开灯 \(lightOn) · 关灯 \(lightOff)" + oxygen + " · 喂养观察 \(mealAt)"
+    }
+    func suggestion(pump: Bool) -> String {
+      summary(pump: pump) + (note.isEmpty ? "" : "\n" + note)
+    }
   }
   struct Preview: Decodable {
-    let lightOn, lightOff, mealAt, note, explanation, model: String
-    var draft: Draft { Draft(lightOn: lightOn, lightOff: lightOff, mealAt: mealAt, note: note) }
+    let lightOn, lightOff, mealAt, oxygenAt, note, explanation, model: String
+    var draft: Draft { Draft(lightOn: lightOn, lightOff: lightOff, mealAt: mealAt, oxygenAt: oxygenAt, note: note) }
+  }
+  struct Pending: Decodable, Identifiable {
+    let id, lightOn, lightOff, mealAt, oxygenAt, note, reason: String
+    let at: Double
+    let approved, required: Int
+    let canApprove, canWithdraw, automatic: Bool
+    var draft: Draft { Draft(lightOn: lightOn, lightOff: lightOff, mealAt: mealAt, oxygenAt: oxygenAt, note: note) }
+  }
+  struct Assessment: Decodable {
+    let at: Double
+    let model, health, mood, confidence, advice, origin, habits, reason: String
+    let evidence: [String]
+    let hasImage: Bool
+    let recommendation: Draft
   }
   enum Edit {
-    case save(Draft), enable, pause, reset, suggest(String), resolve(String)
+    case assess, save(Draft), adopt(Assessment), enable, pause, reset, suggest(String), resolve(String)
+    case approve(Pending), reject(Pending), withdraw(Pending)
   }
   let kit, unit, species, age: String
   let revision: Int
-  let enabled, canEdit, canEnable, canSuggest, online: Bool
+  let enabled, canEdit, canEnable, canSuggest, online, ready, hasPump: Bool
+  let requiresConsent, canReview, canAssess, assessmentCurrent: Bool
+  let pending: Pending?
+  let assessment: Assessment?
+  let observedAt: Double?
+  let outlets: [Outlet]
   let approvalToken: String?
-  var mayStart: Bool { canEnable && online && !enabled && approvalToken?.isEmpty == false }
+  var mayStart: Bool { canEnable && ready && online && !enabled && pending == nil && approvalToken?.isEmpty == false }
   let reason: String
   let basis: [String]
-  let lightOn, lightOff, mealAt, note: String
+  let lightOn, lightOff, mealAt, oxygenAt, note: String
   let tasks: [Item]
   let history: [Event]
   let suggestions: [Suggestion]
-  var draft: Draft { Draft(lightOn: lightOn, lightOff: lightOff, mealAt: mealAt, note: note) }
+  var draft: Draft { Draft(lightOn: lightOn, lightOff: lightOff, mealAt: mealAt, oxygenAt: oxygenAt, note: note) }
+  var saveImpact: String {
+    if !canEdit { return "提交给照护者审核，现有计划保持不变。" }
+    if !requiresConsent {
+      guard canEnable else { return "保存后更新本单元的关爱计划，不启用设备。" }
+      return "暂无认养人。通过设备核验后，新计划将自动执行。请先核对插孔 1 加温器、2 打氧泵、3 照明灯。"
+    }
+    let role = canReview ? "确认即表示你同意变更。" : ""
+    return role + "全部认养人同意后更新计划，并暂停自动执行。"
+  }
 }
 
 final class PetService: NSObject, URLSessionTaskDelegate {
@@ -514,8 +554,8 @@ final class PetService: NSObject, URLSessionTaskDelegate {
     configuration.timeoutIntervalForResource = 9
     transport = URLSession(configuration: configuration)
     let modelConfiguration = configuration.copy() as! URLSessionConfiguration
-    modelConfiguration.timeoutIntervalForRequest = 55
-    modelConfiguration.timeoutIntervalForResource = 65
+    modelConfiguration.timeoutIntervalForRequest = 70
+    modelConfiguration.timeoutIntervalForResource = 85
     modelTransport = URLSession(configuration: modelConfiguration)
     super.init()
   }
@@ -549,7 +589,7 @@ final class PetService: NSObject, URLSessionTaskDelegate {
       request.setValue("application/json", forHTTPHeaderField: "Content-Type")
       request.httpBody = payload
     }
-    let usesModel = path == "keeper/ask" || path == "keeper/plan/draft"
+    let usesModel = ["keeper/ask", "keeper/plan/draft", "keeper/plan/assess"].contains(path)
     let (data, response) = try await (usesModel ? modelTransport : transport).data(for: request, delegate: self)
     if !Self.fixturePrefix.isEmpty, let expected = Self.fixturePrefix.split(separator: "/").last,
       (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-Trial-Fixture")
@@ -636,23 +676,44 @@ final class PetService: NSObject, URLSessionTaskDelegate {
     let data = try await send("keeper/plan?pet=" + pet, token: token)
     return try JSONDecoder().decode(PlanResponse.self, from: data).plan
   }
+  func assessPlan(pet: String, token: String, plan: KeeperPlan) async throws -> KeeperPlan? {
+    struct Body: Encodable { let pet, kit: String; let revision: Int }
+    let body = Body(pet: pet, kit: plan.kit, revision: plan.revision)
+    let data = try await send("keeper/plan/assess", token: token, encoded: JSONEncoder().encode(body))
+    return try JSONDecoder().decode(PlanResponse.self, from: data).plan
+  }
   func changePlan(pet: String, token: String, plan: KeeperPlan, edit: KeeperPlan.Edit) async throws -> KeeperPlan? {
     struct Body: Encodable {
       let pet, kit: String
       let revision: Int
       var action: String
-      var lightOn, lightOff, mealAt, note, id, approvalToken: String?
+      var lightOn, lightOff, mealAt, oxygenAt, note, id, approvalToken: String?
+      var assessmentAt: Double?
+      mutating func save(_ draft: KeeperPlan.Draft, token: String?) throws {
+        guard draft.validTimes, draft.note.utf16.count <= 180 else { throw Issue.api("INPUT") }
+        action = "save"; approvalToken = token
+        lightOn = draft.lightOn; lightOff = draft.lightOff
+        mealAt = draft.mealAt; oxygenAt = draft.oxygenAt; note = draft.note
+      }
     }
     var body = Body(pet: pet, kit: plan.kit, revision: plan.revision, action: "")
     switch edit {
+    case .assess: throw Issue.api("INPUT")
     case .save(let draft):
-      body.action = "save"; body.lightOn = draft.lightOn; body.lightOff = draft.lightOff
-      body.mealAt = draft.mealAt; body.note = draft.note
+      try body.save(draft, token: plan.approvalToken)
+    case .adopt(let analysis):
+      guard plan.assessmentCurrent, plan.assessment?.at == analysis.at,
+            plan.assessment?.recommendation == analysis.recommendation else { throw Issue.api("CONFLICT") }
+      try body.save(analysis.recommendation, token: plan.approvalToken)
+      body.assessmentAt = analysis.at
     case .enable:
       guard plan.mayStart else { throw Issue.api("CONFLICT") }
       body.action = "enable"; body.approvalToken = plan.approvalToken
     case .pause: body.action = "pause"
-    case .reset: body.action = "reset"
+    case .reset: body.action = "reset"; body.approvalToken = plan.approvalToken
+    case .approve(let pending): body.action = "approve"; body.id = pending.id
+    case .reject(let pending): body.action = "reject"; body.id = pending.id
+    case .withdraw(let pending): body.action = "withdraw"; body.id = pending.id
     case .suggest(let note): body.action = "suggest"; body.note = note
     case .resolve(let id): body.action = "resolve"; body.id = id
     }
@@ -664,10 +725,10 @@ final class PetService: NSObject, URLSessionTaskDelegate {
     struct Body: Encodable {
       let pet, kit: String
       let revision: Int
-      let text, lightOn, lightOff, mealAt, note: String
+      let text, lightOn, lightOff, mealAt, oxygenAt, note: String
     }
     let body = Body(pet: pet, kit: plan.kit, revision: plan.revision, text: text, lightOn: draft.lightOn,
-                    lightOff: draft.lightOff, mealAt: draft.mealAt, note: draft.note)
+                    lightOff: draft.lightOff, mealAt: draft.mealAt, oxygenAt: draft.oxygenAt, note: draft.note)
     let data = try await send("keeper/plan/draft", token: token, encoded: JSONEncoder().encode(body))
     let preview = try JSONDecoder().decode(KeeperPlan.Preview.self, from: data)
     guard preview.draft.validTimes, preview.note.utf16.count <= 180 else { throw Issue.api("INVALID_DRAFT") }

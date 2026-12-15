@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   keeperPlanEdit,
+  keeperAssessment,
   keeperSchedule,
   type KeeperSchedule,
   type KeeperPlanEdit,
@@ -11,13 +12,14 @@ import type { Row, SQL } from "./db";
 import { keeperArchive, type KeeperArchive } from "./keeper-archive";
 import {
   context,
+  binding,
   planEvent,
   slots,
   standard,
   unitFacts,
   validateTiming,
 } from "./keeper-routine";
-import { installed } from "./unit-power";
+import { installed, labels } from "./unit-power";
 import { activeProfiles } from "./trial-people";
 
 export const petID = z.string().regex(/^[a-zA-Z0-9_-]{1,60}$/);
@@ -51,6 +53,7 @@ export async function mobileAccess(sql: SQL, user: string, pet: string) {
   return { viewer, kit: String(p.kit_id) };
 }
 
+type Access = Awaited<ReturnType<typeof access>>;
 export async function access(
   sql: SQL,
   kit: string,
@@ -63,49 +66,194 @@ export async function access(
     r.strip &&
     (viewer.admin || (viewer.profile && viewer.profile === r.operator)),
   );
-  const canEdit = viewer.admin || canEnable || (viewer.owner && !ctx.enabled);
+  const reviewers: string[] = r.reviewers;
+  const canReview =
+    viewer.profile !== null && reviewers.includes(viewer.profile);
+  const canEdit =
+    viewer.admin || canEnable || ((viewer.owner || canReview) && !ctx.enabled);
   const checked = Boolean(r.strip && (await installed(sql, r, true)));
   const online = Boolean(
-    checked &&
+    r.strip &&
     Number(r.observed_ms) > now - 15000 &&
+    Number(r.observed_ms) <= now + 2000 &&
     r.states?.length === 3 &&
     r.states.every((x: unknown) => typeof x === "boolean"),
   );
-  return { ...ctx, canEnable, canEdit, online, checked };
+  const ready = online && checked && r.kit_data.unit.purpose !== "bench";
+  const [pending] = await sql(
+    `select * from gh_keeper_proposals
+    where kit_id=$1 and revision=$2 and binding=$3 and created_ms>$4`,
+    [kit, ctx.revision, ctx.fingerprint, now - DAY * 7],
+  );
+  const [ai] = await sql(
+    `select * from gh_keeper_assessments where kit_id=$1 and scope=$2`,
+    [kit, ctx.scope],
+  );
+  const assessment = ai ? keeperAssessment.parse(ai.data) : null;
+  const assessmentCurrent = Boolean(
+    ai &&
+    ai.binding === ctx.fingerprint &&
+    ai.revision === ctx.revision &&
+    Number(ai.at_ms) > now - 3600000 &&
+    Number(ai.at_ms) <= now,
+  );
+  return {
+    ...ctx,
+    canEnable,
+    canEdit,
+    online,
+    ready,
+    checked,
+    canReview,
+    reviewers,
+    pending,
+    canAssess: viewer.admin || viewer.owner || canEnable || canReview,
+    assessment,
+    assessmentCurrent,
+  };
+}
+
+function cause(ctx: Access) {
+  const {
+    row: r,
+    checked,
+    online,
+    enabled,
+    canEnable,
+    reviewers,
+    canReview,
+    pending,
+  } = ctx;
+  if (!r.strip) return "尚未绑定插排，当前仅安排人工照护。";
+  if (r.kit_data.phase === "paused") return "单元已暂停，请管理员核对后恢复。";
+  if (r.kit_data.unit.purpose === "bench") return "测试单元不能自动执行。";
+  if (!checked)
+    return "安装信息不匹配、设备故障或维修后待复检。请管理员核对设备台账。";
+  if (!online)
+    return enabled
+      ? "暂未收到新读数，恢复后不补发过期指令。"
+      : "等候插排回报三路最新读数。";
+  if (enabled) return "按北京时间执行，人工操作优先。";
+  if (pending) return "新安排等待认养人同意，当前计划保持不变。";
+  if (!canEnable) return "启用设备需管理员或获设备授权的成员确认。";
+  if (!reviewers.length)
+    return "暂无认养人，确认保存后自动执行。请先核对插孔。";
+  if (
+    r.consent_binding !== ctx.fingerprint &&
+    (!canReview || reviewers.length > 1)
+  )
+    return "首次启用需先取得认养人同意。";
+  return "设备已连接。核对插孔并授权后，从下一个计划时间开始执行。";
+}
+
+function scheduleText(s: KeeperSchedule, wet: boolean) {
+  return (
+    "照明 " +
+    s.lightOn +
+    "–" +
+    s.lightOff +
+    (wet ? "，打氧泵 " + s.oxygenAt : "") +
+    "，喂养观察 " +
+    s.mealAt +
+    "。"
+  );
+}
+const identity = (v: Viewer) => (v.admin ? "admin" : v.profile!);
+const withdrawable = (v: Viewer, p: Row) => v.admin || p.author === identity(v);
+
+async function applyPlan(
+  sql: SQL,
+  ctx: Access,
+  v: Viewer,
+  now: number,
+  title: string,
+  data: KeeperSchedule | null,
+  rationale: string,
+  automaticBy: string | null,
+  consent: boolean,
+) {
+  const r = ctx.row,
+    kit = r.id;
+  const schedule = data ?? standard(r.kit_data);
+  const fingerprint = binding(r, schedule);
+  if (automaticBy && automaticBy !== "admin" && automaticBy !== r.operator)
+    deny(409, "CONFLICT");
+  if (automaticBy && (!ctx.checked || r.kit_data.unit.purpose === "bench"))
+    deny(409, "POWER_STALE");
+  const updated = await sql(
+    `insert into gh_keeper_plans
+    (kit_id,revision,data,enabled_by,enabled_at,binding,updated_ms,rationale,consent_binding)
+    values($1,1,$2,$3,$4,$5,$6,$8,$9)
+    on conflict(kit_id) do update set revision=gh_keeper_plans.revision+1,
+      data=excluded.data,enabled_by=excluded.enabled_by,enabled_at=excluded.enabled_at,
+      binding=excluded.binding,updated_ms=excluded.updated_ms,rationale=excluded.rationale,
+      consent_binding=excluded.consent_binding
+      where gh_keeper_plans.revision=$7 returning revision`,
+    [
+      kit,
+      data ? JSON.stringify(data) : null,
+      automaticBy,
+      automaticBy ? now : null,
+      automaticBy ? fingerprint : null,
+      now,
+      ctx.revision,
+      rationale,
+      consent ? fingerprint : null,
+    ],
+  );
+  if (!updated.length) deny(409, "CONFLICT");
+  await sql("delete from gh_keeper_proposals where kit_id=$1", [kit]);
+  const detail =
+    scheduleText(schedule, unitFacts(r.kit_data).wet) +
+    (automaticBy ? "从下一项开始执行。" : "自动执行已暂停。");
+  await planEvent(sql, kit, now, title, detail);
+  await log(
+    sql,
+    v.admin ? "admin" : v.user,
+    "keeper_plan_change",
+    kit,
+    { revision: ctx.revision + 1, title },
+    now,
+  );
 }
 
 async function editPlan(
   sql: SQL,
   kit: string,
-  viewer: Viewer,
+  v: Viewer,
   now: number,
   edit: KeeperPlanEdit,
 ) {
+  const ctx = await access(sql, kit, v, now);
   const {
     row: r,
     revision,
     fingerprint,
     canEdit,
     canEnable,
-    online,
+    ready,
     enabled,
-  } = await access(sql, kit, viewer, now);
+    canReview,
+    pending: p,
+    reviewers,
+  } = ctx;
+  const actor = identity(v);
   if (edit.revision !== revision) deny(409, "CONFLICT");
   if (edit.action === "suggest") {
-    if (canEdit || !viewer.pet) deny(403, "FORBIDDEN");
+    if (canEdit || !v.pet) deny(403, "FORBIDDEN");
     const [n] = await sql(
       "select count(*)::int n from gh_keeper_suggestions where user_id=$1 and at_ms>$2",
-      [viewer.user, now - 3600000],
+      [v.user, now - 3600000],
     );
     if (n.n >= 8) deny(429, "SLOW_DOWN");
     await sql(
       "insert into gh_keeper_suggestions(id,kit_id,pet_id,user_id,at_ms,note) values($1,$2,$3,$4,$5,$6)",
-      [uuid(), kit, viewer.pet, viewer.user, now, edit.note],
+      [uuid(), kit, v.pet, v.user, now, edit.note],
     );
     return;
   }
-  if (!canEdit) deny(403, "FORBIDDEN");
   if (edit.action === "resolve") {
+    if (!canEdit) deny(403, "FORBIDDEN");
     const rows = await sql(
       "update gh_keeper_suggestions set resolved_ms=$3 where id=$1 and kit_id=$2 and resolved_ms is null returning id",
       [edit.id, kit, now],
@@ -113,62 +261,151 @@ async function editPlan(
     if (!rows.length) deny(409, "CONFLICT");
     return;
   }
-  const start = edit.action === "enable";
-  if (start || edit.action === "pause") {
+  if (edit.action === "pause") {
     if (!canEnable) deny(403, "FORBIDDEN");
-    if (start && (enabled || edit.approvalToken !== fingerprint))
-      deny(409, "CONFLICT");
-    if (start && (!online || r.kit_data.unit.purpose === "bench"))
-      deny(409, "POWER_STALE");
-  }
-  let data: KeeperSchedule | null = r.schedule ?? null;
-  if (edit.action === "save") {
-    const { action, revision, ...fields } = edit;
-    data = validateTiming(keeperSchedule.parse(fields));
-  }
-  if (edit.action === "reset") data = null;
-  const updated = await sql(
-    `insert into gh_keeper_plans(kit_id,revision,data,enabled_by,enabled_at,binding,updated_ms)
-     values($1,1,$2,$3,$4,$5,$6) on conflict(kit_id) do update set revision=gh_keeper_plans.revision+1,
-     data=excluded.data,enabled_by=excluded.enabled_by,enabled_at=excluded.enabled_at,binding=excluded.binding,
-     updated_ms=excluded.updated_ms where gh_keeper_plans.revision=$7 returning revision`,
-    [
-      kit,
-      data ? JSON.stringify(data) : null,
-      start ? (viewer.admin ? "admin" : viewer.profile) : null,
-      start ? now : null,
-      start ? fingerprint : null,
+    return applyPlan(
+      sql,
+      ctx,
+      v,
       now,
-      revision,
-    ],
-  );
-  if (!updated.length) deny(409, "CONFLICT");
-  const revised = data ?? standard(r.kit_data);
-  const title = {
-    enable: "启用自动执行",
-    pause: "暂停自动执行",
-    reset: "恢复小比兜推荐",
-    save: "调整饲养计划",
-  }[edit.action];
-  const detail = start
-    ? "从下一个计划时间开始执行。"
-    : edit.action === "pause"
-      ? "保持各路当前状态。"
-      : "照明 " +
-        revised.lightOn +
-        "–" +
-        revised.lightOff +
-        "，喂养观察 " +
-        revised.mealAt +
-        "。自动执行已暂停。";
-  await planEvent(sql, kit, now, title, detail);
-  await log(
+      "暂停自动执行",
+      r.schedule ? ctx.schedule : null,
+      r.rationale ?? "",
+      null,
+      r.consent_binding === fingerprint,
+    );
+  }
+  if ("id" in edit) {
+    if (!p || p.id !== edit.id) deny(409, "CONFLICT");
+    if (edit.action === "withdraw" ? !withdrawable(v, p) : !canReview)
+      deny(403, "FORBIDDEN");
+    await log(
+      sql,
+      v.user,
+      "keeper_plan_" + edit.action,
+      kit,
+      { proposal: p.id },
+      now,
+    );
+    if (edit.action !== "approve") {
+      await sql("delete from gh_keeper_proposals where id=$1", [p.id]);
+      return planEvent(
+        sql,
+        kit,
+        now,
+        edit.action === "withdraw" ? "已撤回调整" : "认养人未同意",
+        "保留原关爱计划。",
+      );
+    }
+    if (p.approvals.includes(actor)) deny(409, "CONFLICT");
+    const votes = [...p.approvals, actor];
+    if (!reviewers.every((id) => votes.includes(id))) {
+      await sql("update gh_keeper_proposals set approvals=$2 where id=$1", [
+        p.id,
+        JSON.stringify(votes),
+      ]);
+      return planEvent(sql, kit, now, "认养人已同意", "等待其余认养人确认。");
+    }
+    if (p.automatic_by && !ready) deny(409, "POWER_STALE");
+    const proposed = validateTiming(keeperSchedule.parse(p.data));
+    return applyPlan(
+      sql,
+      ctx,
+      v,
+      now,
+      "认养人已同意关爱计划",
+      proposed,
+      p.rationale,
+      p.automatic_by,
+      true,
+    );
+  }
+  if (!canEdit || (edit.action === "enable" && !canEnable))
+    deny(403, "FORBIDDEN");
+  if (edit.approvalToken !== undefined && edit.approvalToken !== fingerprint)
+    deny(409, "CONFLICT");
+  if (p) deny(409, "CONFLICT");
+  const enable = edit.action === "enable";
+  if (enable && enabled) deny(409, "CONFLICT");
+  if (enable && !ready) deny(409, "POWER_STALE");
+  let data: KeeperSchedule | null = enable && r.schedule ? ctx.schedule : null;
+  let rationale = enable ? (r.rationale ?? "") : "";
+  if (edit.action === "save") {
+    const { action, approvalToken, assessmentAt, revision, ...fields } = edit;
+    data = validateTiming(keeperSchedule.parse(fields));
+    if (assessmentAt !== undefined) {
+      const ai = ctx.assessment;
+      if (
+        !ctx.assessmentCurrent ||
+        !ai ||
+        ai.at !== assessmentAt ||
+        binding(r, ai.recommendation) !== binding(r, data)
+      )
+        deny(409, "CONFLICT");
+      rationale = ai.reason;
+    }
+  }
+  // Pre-v36 clients had no automatic-save warning. Never grant a switch
+  // action based solely on an older client's unbound edit.
+  const automaticBy =
+    enable ||
+    (!reviewers.length &&
+      canEnable &&
+      edit.approvalToken &&
+      ctx.checked &&
+      r.kit_data.unit.purpose !== "bench")
+      ? actor
+      : null;
+  const votes = canReview ? [actor] : [];
+  if (
+    reviewers.length &&
+    !(enable && r.consent_binding === fingerprint) &&
+    !reviewers.every((id) => votes.includes(id))
+  ) {
+    const proposed = data ?? standard(r.kit_data),
+      id = uuid();
+    await sql(
+      `insert into gh_keeper_proposals(kit_id,id,revision,binding,author,created_ms,data,rationale,automatic_by,approvals)
+       values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+       on conflict(kit_id) do update set id=excluded.id,revision=excluded.revision,binding=excluded.binding,
+       author=excluded.author,created_ms=excluded.created_ms,data=excluded.data,rationale=excluded.rationale,
+       automatic_by=excluded.automatic_by,approvals=excluded.approvals`,
+      [
+        kit,
+        id,
+        revision,
+        fingerprint,
+        actor,
+        now,
+        JSON.stringify(proposed),
+        rationale,
+        automaticBy,
+        JSON.stringify(votes),
+      ],
+    );
+    await log(sql, v.user, "keeper_plan_propose", kit, { proposal: id }, now);
+    return planEvent(
+      sql,
+      kit,
+      now,
+      "等待认养人同意",
+      scheduleText(proposed, unitFacts(r.kit_data).wet) + "原计划保持不变。",
+    );
+  }
+  return applyPlan(
     sql,
-    viewer.admin ? "admin" : viewer.user,
-    "keeper_plan_" + edit.action,
-    kit,
-    { revision: revision + 1 },
+    ctx,
+    v,
     now,
+    enable
+      ? "启用自动执行"
+      : edit.action === "reset"
+        ? "恢复关爱建议"
+        : "调整关爱计划",
+    data,
+    rationale,
+    automaticBy,
+    reviewers.length > 0,
   );
 }
 
@@ -185,8 +422,12 @@ function agenda(
   const basis = [
     species + " · " + age + " · 同单元共享一份计划",
     r.schedule
-      ? "采用已保存的人工修正"
-      : "按登记物种和生长阶段生成，执行前请核对实际灯具及环境。",
+      ? r.rationale || "按确认的日程执行，时间可由照护者调整。"
+      : turtle
+        ? "水龟有白天活动、晒背的习性，初始日程分出白天照明和夜间休息时段。"
+        : fish
+          ? "鱼类按昼夜安排照明与休息，须依实际鱼种复核。"
+          : "依据登记的物种和生长阶段拟定基础日程，执行前请核对实际环境。",
   ];
   const people = archive?.people ?? [];
   const ate = people.filter(
@@ -226,6 +467,11 @@ function agenda(
         "近一小时水温记录 " + archive.waterC.toFixed(1) + " °C，仅供观察。",
       );
   }
+  basis.push(food);
+  if (wet)
+    basis.push(
+      "未接入溶氧监测，打氧泵到点只检查并按需开启，不在夜间自动停氧。",
+    );
   const tasks = slots(r.kit_data, s).map((t) => ({
     time: t.time,
     title: t.title,
@@ -296,21 +542,24 @@ async function view(
      and ($2::boolean or user_id=$3) order by at_ms desc limit 30`,
     [kit, canEdit, v.user],
   );
-  const reason = enabled
-    ? online
-      ? "已启用，按北京时间执行，人工操作优先。"
-      : "采集暂时中断，可暂停，过期任务不补发。"
-    : !r.strip
-      ? "未绑定插排，可先安排人工照护。"
-      : !canEnable
-        ? "只有获设备授权的成员或管理员能启用自动执行。"
-        : r.kit_data.unit.purpose === "bench"
-          ? "测试环境不能启用。"
-          : !ctx.checked
-            ? "请管理员核对单元及插排、三路设备的安装和在库状态。"
-            : !online
-              ? "等待三路开关的最新读数。"
-              : "请确认排插对应设备。启用后从下一项开始执行。";
+  const p = ctx.pending;
+  const pending = p
+    ? {
+        ...keeperSchedule.parse(p.data),
+        id: String(p.id),
+        at: Number(p.created_ms),
+        approved: p.approvals.length,
+        required: ctx.reviewers.length,
+        canApprove: ctx.canReview && !p.approvals.includes(identity(v)),
+        canWithdraw: withdrawable(v, p),
+        automatic: !!p.automatic_by,
+        reason:
+          p.rationale ||
+          (p.automatic_by
+            ? "按当前日程开启设备自动执行。"
+            : "照护者提交的关爱安排。"),
+      }
+    : null;
   return {
     plan: {
       kit,
@@ -322,7 +571,23 @@ async function view(
       canEdit,
       canEnable: canEnable && (r.kit_data.unit.purpose !== "bench" || enabled),
       canSuggest: !canEdit,
-      reason,
+      reason: cause(ctx),
+      ready: ctx.ready,
+      hasPump: unitFacts(r.kit_data).wet,
+      observedAt: Number(r.observed_ms) || null,
+      outlets: r.strip
+        ? labels.map((label, i) => ({
+            outlet: i + 1,
+            label: i === 1 ? "打氧泵" : label,
+            on: online ? r.states[i] : null,
+          }))
+        : [],
+      requiresConsent: ctx.reviewers.length > 0,
+      canReview: ctx.canReview,
+      canAssess: ctx.canAssess,
+      assessment: ctx.assessment,
+      assessmentCurrent: ctx.assessmentCurrent,
+      pending,
       ...schedule,
       ...agenda(r, schedule, archive, now, enabled),
       history,

@@ -32,42 +32,46 @@ struct KeeperPlanEditor: View {
 
   private var message: String { prompt.trimmingCharacters(in: .whitespacesAndNewlines) }
   private var locked: Bool { generating || sending || speech.active }
-  private var noteLimit: Int { plan.canEdit ? 180 : 180 - draft.summary.utf16.count - 1 }
+  private var noteLimit: Int { plan.canEdit ? 180 : 180 - draft.summary(pump: plan.hasPump).utf16.count - 1 }
   private var valid: Bool { draft.validTimes && draft.note.utf16.count <= noteLimit }
-  private var saveTitle: String { plan.canEdit ? "保存计划" : "提交调整建议" }
+  private var saveTitle: String { plan.canEdit ? (plan.requiresConsent ? "确认变更" : "保存计划") : "提交调整建议" }
   private var saveMessage: String {
-    let impact = plan.canEdit ? "整缸共享此计划。保存会暂停自动执行，需另行授权。" : "提交给照护者审核，不会直接改变计划或操作设备。"
-    return "\(plan.unit) · 北京时间\n\(draft.suggestion)\n\(impact)"
+    "\(plan.unit) · 北京时间\n\(draft.suggestion(pump: plan.hasPump))\n\(plan.saveImpact)"
   }
 
   var body: some View {
     NavigationStack {
       ScrollViewReader { reader in
-        Form {
-          timing
-          assistant
-          if let latest = rounds.last {
-            Section("小比兜的草案 · 第 \(rounds.count) 轮") {
-              reply(latest).id("latest")
-              if rounds.count > 1 {
-                DisclosureGroup("前面的调整") {
-                  ForEach(rounds.dropLast().reversed()) { round in reply(round) }
+        ScrollView {
+          VStack(alignment: .leading, spacing: 14) {
+            timing
+            assistant
+            if let latest = rounds.last {
+              VStack(alignment: .leading, spacing: 12) {
+                CareHeading("小比兜的草案 · 第 \(rounds.count) 轮", "sparkles")
+                reply(latest)
+                if rounds.count > 1 {
+                  DisclosureGroup("前面的调整") {
+                    ForEach(rounds.dropLast().reversed()) { round in reply(round) }
+                  }
                 }
-              }
-            }.listRowBackground(PetPalette.leafWash)
-          }
-        }.onChange(of: rounds.count) { withAnimation { reader.scrollTo("latest", anchor: .center) } }
-          .scrollDismissesKeyboard(.interactively)
-          .scrollContentBackground(.hidden).background(PetPalette.canvas)
+              }.petPanel().id("latest")
+            }
+            footer
+          }.padding(.horizontal, 16).padding(.vertical, 12)
+        }
+        .onChange(of: rounds.count) {
+          if rounds.last != nil { withAnimation { reader.scrollTo("latest", anchor: .top) } }
+        }
+        .scrollDismissesKeyboard(.interactively).background(PetPalette.canvas)
       }
-      .navigationTitle(plan.canEdit ? "调整饲养计划" : "提出调整建议")
+      .navigationTitle(plan.canEdit ? "调整关爱计划" : "提出调整建议")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(sending) }
         ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("收起") { typing = false } }
       }
-      .safeAreaInset(edge: .bottom) { if !typing || speech.active { footer } }
-      .confirmationDialog("确认" + saveTitle + "？", isPresented: $confirming, titleVisibility: .visible) {
+      .confirmationDialog(saveTitle, isPresented: $confirming, titleVisibility: .visible) {
         Button(saveTitle) { commit() }
         Button("再看看", role: .cancel) {}
       } message: {
@@ -85,41 +89,62 @@ struct KeeperPlanEditor: View {
   }
 
   private var timing: some View {
-    Section {
-      time("开灯", $draft.lightOn, id: "on")
-      time("关灯", $draft.lightOff, id: "off")
-      time("人工喂养观察", $draft.mealAt, id: "meal")
-      TextField("备注，例如核对上一次进食情况", text: $draft.note, axis: .vertical)
-        .lineLimit(1...5).focused($typing).accessibilityIdentifier("keeper.plan.note")
-      Text("备注 \(draft.note.utf16.count) / \(noteLimit)").font(.caption)
-        .foregroundStyle(draft.note.utf16.count > noteLimit ? PetPalette.danger : PetPalette.secondary)
-    } header: {
-      Text(plan.unit + " · 每日安排（北京时间）")
-    } footer: {
-      Text("时间范围 06:00–22:00，连续照明 8–12 小时。喂食需人工确认。")
-        .foregroundStyle(draft.validTimes ? PetPalette.secondary : PetPalette.danger)
-    }.listRowBackground(PetPalette.surface).disabled(locked)
+    VStack(alignment: .leading, spacing: 12) {
+      HStack {
+        Text(plan.unit).font(.headline)
+        Spacer()
+        Text("每日 · 北京时间").font(.footnote).foregroundStyle(PetPalette.secondary)
+      }
+      VStack(alignment: .leading, spacing: 8) {
+        CareDaylight(draft: draft).padding(.bottom, 8)
+        time("开灯", $draft.lightOn, icon: "sun.max.fill", id: "on")
+        Divider()
+        time("关灯", $draft.lightOff, icon: "moon.fill", id: "off")
+        if plan.hasPump {
+          Divider()
+          time("开启打氧泵", $draft.oxygenAt, icon: "bubbles.and.sparkles.fill", id: "oxygen")
+          Text("到点检查并按需开启，夜间不停氧。").font(.footnote).foregroundStyle(PetPalette.secondary)
+        }
+        Divider()
+        time("喂养观察", $draft.mealAt, icon: "fork.knife", id: "meal")
+        Text("可选 06:00–22:00，光照 8–12 小时。喂养需人工完成。")
+          .font(.footnote).foregroundStyle(draft.validTimes ? PetPalette.secondary : PetPalette.danger)
+        Divider().padding(.vertical, 2)
+        TextField("共享备注（选填）", text: $draft.note, axis: .vertical)
+          .lineLimit(1...5).focused($typing).accessibilityIdentifier("keeper.plan.note")
+        Text("\(draft.note.utf16.count) / \(noteLimit)").font(.caption)
+          .foregroundStyle(draft.note.utf16.count > noteLimit ? PetPalette.danger : PetPalette.secondary)
+          .frame(maxWidth: .infinity, alignment: .trailing)
+      }.petPanel().disabled(locked)
+    }
   }
 
-  private func time(_ title: String, _ text: Binding<String>, id: String) -> some View {
+  private func time(_ title: String, _ text: Binding<String>, icon: String, id: String) -> some View {
     // Fixed day in Beijing. Neither travel nor DST on the phone shifts a unit's day.
     let day = Date(timeIntervalSinceReferenceDate: -8 * 3600)
-    let minutes = KeeperPlan.Draft.minutes(text.wrappedValue) ?? 480
-    let selection = Binding<Date>(get: { day.addingTimeInterval(Double(minutes * 60)) }, set: { date in
+    let selection = Binding<Date>(get: {
+      day.addingTimeInterval(Double((KeeperPlan.Draft.minutes(text.wrappedValue) ?? 480) * 60))
+    }, set: { date in
       let minute = Int((date.timeIntervalSince(day) / 60).rounded())
       text.wrappedValue = String(format: "%02d:%02d", minute / 60, minute % 60)
     })
-    return DatePicker(title, selection: selection, in: day.addingTimeInterval(6 * 3600)...day.addingTimeInterval(22 * 3600),
-                      displayedComponents: .hourAndMinute)
-      .environment(\.timeZone, KeeperClock.zone).environment(\.locale, Locale(identifier: "zh_CN"))
-      .datePickerStyle(.compact).accessibilityIdentifier("keeper.plan.time." + id)
+    return DatePicker(selection: selection, in: day.addingTimeInterval(6 * 3600)...day.addingTimeInterval(22 * 3600),
+                      displayedComponents: .hourAndMinute) {
+      HStack(spacing: 8) {
+        Image(systemName: icon).foregroundStyle(PetPalette.accent).frame(width: 24).accessibilityHidden(true)
+        Text(title).font(.subheadline.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+      }
+    }
+    .environment(\.timeZone, KeeperClock.zone).environment(\.locale, Locale(identifier: "zh_CN"))
+    .datePickerStyle(.compact).frame(minHeight: 44).accessibilityIdentifier("keeper.plan.time." + id)
   }
 
   private var assistant: some View {
-    Section {
+    VStack(alignment: .leading, spacing: 12) {
+      CareHeading("和小比兜一起调整", "sparkles")
       TextField(rounds.isEmpty ? "例如，晚一小时开灯，保持光照时长" : "接着调整这一版，例如，喂养观察也推迟半小时",
                 text: $prompt, axis: .vertical)
-        .lineLimit(2...6).focused($typing).disabled(locked).accessibilityIdentifier("keeper.plan.prompt")
+        .lineLimit(2...6).padding(12).background(PetPalette.canvas, in: .rect(cornerRadius: 12)).focused($typing).disabled(locked).accessibilityIdentifier("keeper.plan.prompt")
       HStack(spacing: 8) {
         Button {
           typing = false
@@ -147,18 +172,15 @@ struct KeeperPlanEditor: View {
       }.buttonStyle(.bordered).disabled(locked || message.isEmpty || message.utf16.count > 400 ||
                                       !draft.validTimes || draft.note.utf16.count > 180)
         .accessibilityIdentifier("keeper.plan.preview")
-    } header: {
-      Text("和小比兜一起调整")
-    } footer: {
-      Text("中文语音每次最多 30 秒，优先在设备上识别，必要时由 Apple 转写。懒阳窝不接收录音。点按生成草案后，文字和当前草稿才会交给后台模型。")
-        .foregroundStyle(PetPalette.secondary)
-    }.listRowBackground(PetPalette.surface)
+      Text("中文语音最长 30 秒，优先在本机识别，必要时由 Apple 转写。仅在生成草案时向后台发送文字和草稿。")
+        .font(.caption).foregroundStyle(PetPalette.secondary)
+    }.petPanel()
   }
 
   private func reply(_ round: Round) -> some View {
     VStack(alignment: .leading, spacing: 8) {
       Text("我说  " + round.text).font(.footnote).foregroundStyle(PetPalette.secondary)
-      Text(round.preview.draft.summary).font(.headline).monospacedDigit()
+      Text(round.preview.draft.summary(pump: plan.hasPump)).font(.headline).monospacedDigit()
       if !round.preview.note.isEmpty { Text(round.preview.note).font(.subheadline) }
       Text(round.preview.explanation).font(.subheadline)
       Text("模型 · " + round.preview.model).font(.caption).foregroundStyle(PetPalette.secondary)
@@ -177,13 +199,15 @@ struct KeeperPlanEditor: View {
         Text("请将备注缩短到 \(noteLimit) 字以内。").font(.footnote).foregroundStyle(PetPalette.danger)
       } else if !message.isEmpty {
         Text("请先生成草案，或清空未提交的要求。").font(.footnote).foregroundStyle(PetPalette.secondary)
+      } else if draft != plan.draft {
+        Text(plan.saveImpact).font(.footnote).foregroundStyle(PetPalette.secondary).frame(maxWidth: .infinity, alignment: .leading)
       }
       Button { confirming = true } label: {
         Text(sending ? "正在提交…" : saveTitle).frame(maxWidth: .infinity)
       }.buttonStyle(PetActionStyle())
         .disabled(!valid || locked || !message.isEmpty || draft == plan.draft)
         .accessibilityIdentifier("keeper.plan.save")
-    }.padding(.horizontal, 16).padding(.vertical, 8).background(.regularMaterial)
+    }.padding(.bottom, 12)
   }
 
   private func generate() {
@@ -216,7 +240,7 @@ struct KeeperPlanEditor: View {
   private func commit() {
     guard !locked, valid, message.isEmpty, draft != plan.draft, plan.canEdit || plan.canSuggest else { return }
     sending = true
-    let edit: KeeperPlan.Edit = plan.canEdit ? .save(draft) : .suggest(draft.suggestion)
+    let edit: KeeperPlan.Edit = plan.canEdit ? .save(draft) : .suggest(draft.suggestion(pump: plan.hasPump))
     Task { await submit(edit); sending = false }
   }
 }

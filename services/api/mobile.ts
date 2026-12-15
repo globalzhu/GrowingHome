@@ -6,6 +6,7 @@ import {
   mountKeeperFilms,
 } from "./pet-keeper";
 import { edgePoll, memberPower } from "./unit-power";
+import {startAnalysis, finishAnalysis, analyzeAssessment} from "./keeper-analysis";
 import { mobilePlan } from "./keeper-plan";
 import { mobileGrowth } from "./keeper-growth";
 import { prepareDraft, draftAnswer, recheckDraft } from "./keeper-draft";
@@ -186,6 +187,7 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
           "GET /keeper/growth",
           "POST /keeper/plan",
           "POST /keeper/plan/draft",
+          "POST /keeper/plan/assess",
           "POST /keeper/ask",
           "POST /keeper/observe",
           "GET /live",
@@ -223,6 +225,12 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
         if (!u) deny(401, "SIGN_IN");
         return u;
       };
+      if (route === "POST /keeper/plan/assess") {
+        const job = await db.tx(async sql => startAnalysis(sql,(await identify(sql)).user_id,req.body,env));
+        const answer = await analyzeAssessment(job);
+        res.json(await db.tx(async sql => finishAnalysis(sql,(await identify(sql)).user_id,job,answer,env.now())));
+        return;
+      }
       if (route === "POST /keeper/plan/draft") {
         const draft = await db.tx(async sql =>
           prepareDraft(sql, (await identify(sql)).user_id, req.body, env.now()));

@@ -276,6 +276,7 @@ export const operations = {
   unitPowerAdopt: {"method":"POST","path":"/admin/v1/unit-power/{id}/adopter"},
   keeperPetGrowth: {"method":"POST","path":"/admin/v1/mobile-trial/{id}/keeper-growth"},
   keeperGrowth: {"method":"POST","path":"/admin/v1/units/{id}/keeper-growth"},
+  keeperPlanAssess: {"method":"POST","path":"/admin/v1/units/{id}/keeper-plan/assess"},
   keeperPlanRead: {"method":"GET","path":"/admin/v1/units/{id}/keeper-plan"},
   keeperPlanEdit: {"method":"POST","path":"/admin/v1/units/{id}/keeper-plan"},
   unitAdviceRead: {"method":"GET","path":"/admin/v1/unit-advice/{id}"},

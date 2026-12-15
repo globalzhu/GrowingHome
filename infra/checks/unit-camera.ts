@@ -433,7 +433,7 @@ try {
   delete process.env.DASHSCOPE_API_KEY;
   await page.getByText("智能养殖", { exact: true }).click();
   const selector = page.getByLabel("所有饲养单元的分析模型");
-  const plan = page.getByLabel("当前饲养计划及最近一次投喂");
+  const plan = page.getByLabel("当前关爱计划及最近一次投喂");
   const runAnalysis = page.getByRole("button", { name: "分析本单元" });
   const verify = page.getByRole("button", { name: "验证并使用" });
   await page.getByText("阿里云百炼 · qwen3-vl-plus · 待配置 API Key").waitFor();
@@ -563,7 +563,7 @@ try {
   );
   await page.getByText("阿里云百炼 · qwen3.7-flash · 已配置").waitFor();
   await page
-    .getByLabel("当前饲养计划及最近一次投喂")
+    .getByLabel("当前关爱计划及最近一次投喂")
     .fill("已按计划投喂，检查剩余饵料。");
   await pause(6500);
   await page.getByRole("button", { name: "分析本单元" }).click();
@@ -575,8 +575,8 @@ try {
     true,
     "model received scoped temperature and JPEG",
   );
-  await page.getByRole("button", { name: "纳入本单元照护计划" }).click();
-  await page.getByText(/· 已纳入计划/).waitFor();
+  await page.getByRole("button", { name: "采纳为照护意见" }).click();
+  await page.getByText(/· 已采纳为照护意见/).waitFor();
   assert.deepEqual(analyses, ["qwen3.7-flash"]);
   await runAnalysis.click();
   await page.getByText(/分析已提交，请稍后刷新/).waitFor();
@@ -966,10 +966,10 @@ try {
   await runAnalysis.click();
   await page.getByText(/模型服务未返回有效分析/).waitFor();
   await page.getByText(/· 分析失败/).waitFor();
-  await page.getByText(/· 已纳入计划/).waitFor();
+  await page.getByText(/· 已采纳为照护意见/).waitFor();
   assert.deepEqual(analyses, ["qwen3.7-flash", "qwen3.7-flash"]);
   assert.equal(
-    await page.getByRole("button", { name: "纳入本单元照护计划" }).count(),
+    await page.getByRole("button", { name: "采纳为照护意见" }).count(),
     0,
   );
   console.log(

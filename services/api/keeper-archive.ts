@@ -179,6 +179,7 @@ const topics: Record<string, RegExp> = {
   telemetry: /水温|气温|温度|读数|湿度|环境|水质|传感器|探头|tds/i,
   review: /复核|评估|巡查|健康|饲养员/,
   reel: /录像|视频|影像|回放|片段/,
+  assessment: /心情|情绪|状态|生病|健康|观察结果/,
   plan: /计划|修正|调整|修订|安排/,
   execution: /执行|回执|操作|投喂|喂食|晒背|开灯|关灯/,
 };
@@ -294,7 +295,8 @@ const labels: Record<string, string> = {
   telemetry: "同缸传感器读数",
   review: "饲养员复核意见",
   reel: "同缸影像",
-  plan: "饲养计划",
+  assessment: "状态与心情（AI 观察）",
+  plan: "关爱计划",
   execution: "单元执行回执",
 };
 const fields: Record<string, string> = {
@@ -328,6 +330,8 @@ function describe(row: Pick<Evidence, "detail" | "topic">) {
           : "") +
         "，片段信息不能证明个体行为"
       );
+    case "assessment":
+      return [d.health, d.mood, d.confidence].filter(Boolean).join(" · ");
     case "review":
       return [d.feeding, d.health, d.basking].filter(Boolean).join("、");
     case "plan":
@@ -512,7 +516,7 @@ export async function growthTrack(
       (not $7 and (topic='meal' or (not $5 and topic='trait')))))
       or (kind='telemetry' and exists(select 1 from jsonb_each(detail) f
         where f.key=any($6::text[]) and jsonb_typeof(f.value)='number'))
-      or (not $5 and kind in ('review','execution','plan'))
+      or (not $5 and kind in ('review','execution','plan','assessment'))
       or (kind='reel' and exists(
         select 1 from gh_keeper_reels r join (${publishedUnitCamera}) l
           on l.kit_id=r.kit_id and l.asset_id=r.asset

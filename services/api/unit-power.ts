@@ -6,7 +6,7 @@ import { activeProfiles } from "./trial-people";
 import { publishedUnitCamera } from "./unit-live";
 import { runDue, settleRuns, suspend } from "./keeper-routine";
 
-const labels = ["加热器", "氧气泵", "照明灯"];
+export const labels = ["加热器", "氧气泵", "照明灯"];
 const plans = ["GH-039", "GH-027", "GH-044", "GH-045"];
 const freshMs = 15_000;
 const units = `select p.*, k.data->'unit'->>'name' as name, k.data as kit_data
@@ -20,6 +20,12 @@ export async function installed(sql: SQL, p: Row, automation = false) {
     "select id,plan_id,data from equipment_assets where id=any($1::text[])",
     [ids],
   );
+  // Full binding, location, installed state and fresh authenticated reports are
+  // still mandatory. A missing historic inventory entry is not a device fault.
+  if (automation && (await sql(
+    "select 1 from gh_keeper_rechecks where asset_id=any($1::text[]) limit 1",
+    [ids],
+  )).length) return false;
   return ids.every((id, i) => {
     const a = assets.find((row) => row.id === id);
     const location = i
@@ -28,7 +34,7 @@ export async function installed(sql: SQL, p: Row, automation = false) {
     return (
       a?.plan_id === plans[i] &&
       a.data.state === "installed" &&
-      (!automation || (a.data.inventory?.in_stock === true && a.data.inventory?.condition === "normal")) &&
+      (!automation || ["normal", "unchecked"].includes(a.data.inventory?.condition ?? "unchecked")) &&
       a.data.inventory?.in_stock !== false &&
       a.data.inventory?.condition !== "fault" &&
       a.data.location === p.name + location &&

@@ -83,7 +83,10 @@ export function UnitPower({ desk, unit }: { desk: Desk; unit: string }) {
           {data ? (
             <>
               <fieldset>
-                <legend>饲养单元认养人</legend>
+                <legend>设备操作授权</legend>
+                <small>
+                  设备操作人可控制本单元的插排。已有认养人时，变更关爱计划仍需认养人同意。
+                </small>
                 <label>
                   查找成员{" "}
                   <input
@@ -93,7 +96,7 @@ export function UnitPower({ desk, unit }: { desk: Desk; unit: string }) {
                   />
                 </label>
                 <select
-                  aria-label="认养人"
+                  aria-label="设备操作人"
                   value={selection ?? data.adopter ?? ""}
                   onChange={(e) => select(e.target.value)}
                 >
@@ -126,20 +129,20 @@ export function UnitPower({ desk, unit }: { desk: Desk; unit: string }) {
                         (await desk.api("unitPowerRead", undefined, unit)).unit,
                       );
                       select(undefined);
-                      setMessage("认养权限已保存");
+                      setMessage("设备授权已保存");
                     } catch {
-                      setMessage("保存失败，请核对当前认养人。");
+                      setMessage("保存失败，请核对当前设备操作人。");
                     } finally {
                       setBusy(false);
                     }
                   }}
                 >
-                  保存认养权限
+                  保存设备授权
                 </button>
               </fieldset>
               {data.outlets.map((o) => (
                 <p key={o.outlet}>
-                  插孔 {o.outlet} · {o.label}　
+                  插孔 {o.outlet} · {o.outlet === 2 ? "打氧泵" : o.label}　
                   {o.on === null ? "暂无读数" : o.on ? "开" : "关"}　
                   <button
                     disabled={busy || o.on === null || (!o.on && !o.canStart)}

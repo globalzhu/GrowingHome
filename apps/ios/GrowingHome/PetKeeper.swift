@@ -22,7 +22,7 @@ struct PetKeeper: View {
     "air_temp":"气温（°C）","temperature_c":"探头温度（°C）","bask_temp":"晒台温度（°C）",
     "air_humidity":"相对湿度（%）","humidity_percent":"相对湿度（%）","uv_index":"紫外线指数",
     "cm":"实测体长（厘米）","trait":"个体特征","action":"操作","result":"结果",
-    "grams":"实测体重（克）","meal":"进食观察","tds":"溶解性总固体","feeding":"投喂","health":"健康观察","basking":"晒背灯","seconds":"片长（秒）"
+    "grams":"实测体重（克）","meal":"进食观察","tds":"溶解性总固体","feeding":"投喂","health":"健康观察","mood":"心情推测","confidence":"可信度","basking":"晒背灯","seconds":"片长（秒）"
   ]
   private func date(_ ms: Double) -> String {
     KeeperClock.date(ms)
@@ -57,13 +57,13 @@ struct PetKeeper: View {
               }.padding(.vertical, 4)
             }.accessibilityIdentifier("keeper.archive")
             NavigationLink {
-              KeeperPlanView(pet: pet, token: token)
+              KeeperPlanView(channel: channel, token: token)
             } label: {
               HStack(spacing: 12) {
                 PetSymbol(name: "calendar.badge.clock")
                 VStack(alignment: .leading, spacing: 4) {
-                  Text("小比兜饲养计划").font(.headline)
-                  Text("同缸日程 · 调整计划 · 执行记录").font(.footnote).foregroundStyle(PetPalette.secondary)
+                  Text("关爱计划").font(.headline)
+                  Text("设备日程 · 健康与心情 · 执行记录").font(.footnote).foregroundStyle(PetPalette.secondary)
                 }
               }
             }.accessibilityIdentifier("keeper.plan")

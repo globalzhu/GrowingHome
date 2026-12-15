@@ -10,6 +10,16 @@ enum KeeperClock {
     formatter.dateFormat = "yyyy年M月d日 HH:mm"
     return formatter
   }()
+  private static let clock: DateFormatter = {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "zh_CN")
+    formatter.timeZone = zone
+    formatter.dateFormat = "HH:mm:ss"
+    return formatter
+  }()
+  static func readingTime(_ ms: Double) -> String {
+    clock.string(from: Date(timeIntervalSince1970: ms / 1000))
+  }
   static func date(_ ms: Double) -> String {
     formatter.string(from: Date(timeIntervalSince1970: ms / 1000))
   }
@@ -107,6 +117,17 @@ struct KeeperArchiveView: View {
                 }
               }
             }.accessibilityIdentifier("archive.growth")
+            NavigationLink {
+              KeeperPlanView(channel: channel, token: token, focusHealth: true)
+            } label: {
+              HStack(spacing: 12) {
+                PetSymbol(name: "heart.text.square")
+                VStack(alignment: .leading, spacing: 4) {
+                  Text("健康与心情").font(.headline)
+                  Text("查看小比兜的观察和关爱计划").font(.footnote).foregroundStyle(PetPalette.secondary)
+                }
+              }
+            }.accessibilityIdentifier("archive.health")
             if !home.owner {
               Text("认养人可查看共享成长记录。录入、更正和私人问答需另行授权。")
                 .font(.footnote).foregroundStyle(PetPalette.secondary)
@@ -165,7 +186,7 @@ struct KeeperArchiveView: View {
               }
             }
             Text("已保存 \(archive.count) 条记录，含 \(archive.telemetry) 次环境实测。")
-            if home.owner { Text("人工复核 \(archive.reviews) 次 · 饲养计划 \(archive.plans) 条 · 执行记录 \(archive.executions) 条") }
+            if home.owner { Text("人工复核 \(archive.reviews) 次 · 关爱计划 \(archive.plans) 条 · 执行记录 \(archive.executions) 条") }
             if home.owner { Text("视频作品 \(archive.videos) 条 · 历史影像 \(archive.reels) 段") }
             Text("以下展示当前可播放的同缸影像，时间均为北京时间。")
               .font(.caption).foregroundStyle(PetPalette.secondary)

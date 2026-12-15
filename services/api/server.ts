@@ -4,6 +4,7 @@ import { mountMobile } from "./mobile";
 import {mountTrialMedia} from "./trial-media";
 import {trialDesk} from "./mobile-trial";
 import {powerAdmin} from "./unit-power";
+import {startStaffAnalysis, finishStaffAnalysis, analyzeAssessment, type AnalysisJob} from "./keeper-analysis";
 import {adminPlan} from "./keeper-plan";
 import {adminGrowth} from "./keeper-growth";
 import {unitKits} from "./unit-kits";
@@ -197,7 +198,8 @@ export async function server(
             ip: req.socket.remoteAddress ?? "",
           } as Context;
           let adviceJob:object|undefined;
-          const result = await db.tx(async (sql) => {
+          let observation:AnalysisJob|undefined;
+          let result = await db.tx(async (sql) => {
             c.sql = sql;
             c.now = env.now(); // Use transaction time after waiting for other device actions.
             try {
@@ -262,6 +264,10 @@ export async function server(
                 );
                 if (mute)
                   deny(403, "COMMUNITY_MUTED", { until_ms: mute.until_ms });
+              }
+              if (op === "keeperPlanAssess") {
+                observation = await startStaffAnalysis(c);
+                return {plan:null,archive:null};
               }
               const data =
                 (await unitAdvice(op,c)) ??
@@ -601,6 +607,11 @@ export async function server(
           });
           if (result instanceof Failure) throw result;
           if (op === "unitAdviceModel") await verifyCareModel(db, c.body.model, c.body.revision);
+          if (observation) {
+            const job:AnalysisJob = observation;
+            const answer = await analyzeAssessment(job);
+            result = spec.response.parse(await db.tx(sql=>finishStaffAnalysis(sql,c,job,answer)));
+          }
           if (adviceJob) await finishAdvice(db,(result as {id:string}).id,adviceJob);
           if (c.cookie) res.setHeader("Set-Cookie", c.cookie);
           res.set(

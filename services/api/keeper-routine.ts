@@ -33,6 +33,7 @@ export function standard(data: Row): KeeperSchedule {
   return {
     lightOn: "08:00",
     lightOff: turtle ? "20:00" : fish ? "17:00" : "18:00",
+    oxygenAt: "06:00",
     mealAt: young ? "10:00" : "11:00",
     note: "",
   };
@@ -43,8 +44,8 @@ export function slots(data: Row, s: KeeperSchedule) {
       ? [
           {
             slot: "oxygen",
-            time: "06:00",
-            title: "开启供氧",
+            time: s.oxygenAt,
+            title: "检查并开启打氧泵",
             outlet: 2,
             on: true,
           },
@@ -61,25 +62,13 @@ export function slots(data: Row, s: KeeperSchedule) {
   ];
 }
 
-export async function context(sql: SQL, kit: string) {
-  const [r] = await sql(
-    `select k.id,k.revision kit_rev,k.data kit_data,
-    p.strip,p.device,p.assets,p.adopter,p.states,p.observed_ms,k.data#>>'{unit,name}' name,
-    a.id operator,h.revision,h.data schedule,h.enabled_by,h.enabled_at,h.binding,
-    (select jsonb_agg(jsonb_build_array(t.id,t.adopter,t.published,t.content->'members') order by t.id)
-       from gh_trial_pet_units l join gh_trial_pets t on t.id=l.pet_id where l.kit_id=k.id) occupants
-    from gh_unit_kits k left join gh_unit_power p on p.kit_id=k.id
-    left join (${activeProfiles}) a on a.id=p.adopter
-    left join gh_keeper_plans h on h.kit_id=k.id where k.id=$1`,
-    [kit],
-  );
-  if (!r) deny(404, "UNIT");
-  const schedule: KeeperSchedule = r.schedule ?? standard(r.kit_data);
-  // Include the schedule so a new version of a default cannot silently change
-  // device times. A changed kit or grant always needs fresh approval.
-  const fingerprint = sha(
+// The consent set covers the whole unit. A designated adopter represents that
+// pet. Without one, its current private adopters must agree. Never use a power
+// grant (or a staff account) as a substitute for an adoption.
+export function binding(r: Row, schedule: KeeperSchedule) {
+  return sha(
     JSON.stringify([
-      kit,
+      r.id,
       r.kit_rev,
       r.occupants,
       r.adopter,
@@ -90,8 +79,41 @@ export async function context(sql: SQL, kit: string) {
       schedule.lightOff,
       schedule.mealAt,
       schedule.note,
+      schedule.oxygenAt,
+      r.reviewers,
+      r.hardware,
     ]),
   );
+}
+
+export async function context(sql: SQL, kit: string) {
+  const [r] = await sql(
+    `select k.id,k.revision kit_rev,k.data kit_data,
+    p.strip,p.device,p.assets,p.adopter,p.states,p.observed_ms,k.data#>>'{unit,name}' name,
+    a.id operator,h.revision,h.data schedule,h.enabled_by,h.enabled_at,h.binding,h.rationale,h.consent_binding,
+    (select coalesce(jsonb_agg(distinct coalesce(t.adopter,pr.public_id,'unavailable:'||x.user_id)
+         order by coalesce(t.adopter,pr.public_id,'unavailable:'||x.user_id)) filter(where t.adopter is not null or x.user_id is not null),'[]'::jsonb)
+     from gh_trial_pet_units l join gh_trial_pets t on t.id=l.pet_id
+     left join gh_trial_adoptions x on t.adopter is null and x.pet_id=t.id
+     left join gh_trial_profiles pr on pr.user_id=x.user_id where l.kit_id=k.id) reviewers,
+    (select jsonb_agg(jsonb_build_array(e.id,e.data->'state',e.data->'location',
+        e.data#>'{inventory,condition}',e.data#>'{inventory,in_stock}',
+        (select max(hx.revision) from equipment_history hx where hx.plan_id=e.plan_id
+           and hx.asset_ids ? e.id and hx.kind in ('maintain','install','disable','retire','return','calibrate')))
+      order by e.id) from equipment_assets e where e.id=p.strip or p.assets ? e.id) hardware,
+    (select jsonb_agg(jsonb_build_array(t.id,t.adopter,t.published,t.content->'members') order by t.id)
+       from gh_trial_pet_units l join gh_trial_pets t on t.id=l.pet_id where l.kit_id=k.id) occupants
+    from gh_unit_kits k left join gh_unit_power p on p.kit_id=k.id
+    left join (${activeProfiles}) a on a.id=p.adopter
+    left join gh_keeper_plans h on h.kit_id=k.id where k.id=$1`,
+    [kit],
+  );
+  if (!r) deny(404, "UNIT");
+  const schedule: KeeperSchedule = r.schedule
+    ? { oxygenAt: "06:00", ...r.schedule }
+    : standard(r.kit_data);
+  const scope = sha(JSON.stringify([kit, r.occupants, r.kit_data.unit]));
+  const fingerprint = binding(r, schedule);
   const enabled = Boolean(
     r.enabled_by &&
     r.binding === fingerprint &&
@@ -101,6 +123,7 @@ export async function context(sql: SQL, kit: string) {
   return {
     row: r,
     revision: Number(r.revision ?? 0),
+    scope,
     schedule,
     fingerprint,
     enabled,

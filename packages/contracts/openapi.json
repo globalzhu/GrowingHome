@@ -27609,9 +27609,9 @@
         }
       }
     },
-    "/admin/v1/units/{id}/keeper-plan": {
-      "get": {
-        "operationId": "keeperPlanRead",
+    "/admin/v1/units/{id}/keeper-plan/assess": {
+      "post": {
+        "operationId": "keeperPlanAssess",
         "parameters": [
           {
             "name": "id",
@@ -27627,6 +27627,28 @@
             "staffCookie": []
           }
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "revision"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "OK",
@@ -27676,6 +27698,228 @@
                             "online": {
                               "type": "boolean"
                             },
+                            "ready": {
+                              "type": "boolean"
+                            },
+                            "hasPump": {
+                              "type": "boolean"
+                            },
+                            "observedAt": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "outlets": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "outlet": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "label": {
+                                    "type": "string"
+                                  },
+                                  "on": {
+                                    "type": [
+                                      "boolean",
+                                      "null"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "outlet",
+                                  "label",
+                                  "on"
+                                ]
+                              }
+                            },
+                            "requiresConsent": {
+                              "type": "boolean"
+                            },
+                            "canReview": {
+                              "type": "boolean"
+                            },
+                            "canAssess": {
+                              "type": "boolean"
+                            },
+                            "assessment": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "at": {
+                                      "type": "number"
+                                    },
+                                    "model": {
+                                      "type": "string"
+                                    },
+                                    "health": {
+                                      "type": "string"
+                                    },
+                                    "mood": {
+                                      "type": "string"
+                                    },
+                                    "confidence": {
+                                      "type": "string"
+                                    },
+                                    "evidence": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "advice": {
+                                      "type": "string"
+                                    },
+                                    "origin": {
+                                      "type": "string"
+                                    },
+                                    "habits": {
+                                      "type": "string"
+                                    },
+                                    "reason": {
+                                      "type": "string"
+                                    },
+                                    "hasImage": {
+                                      "type": "boolean"
+                                    },
+                                    "recommendation": {
+                                      "type": "object",
+                                      "properties": {
+                                        "lightOn": {
+                                          "type": "string",
+                                          "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                        },
+                                        "lightOff": {
+                                          "type": "string",
+                                          "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                        },
+                                        "mealAt": {
+                                          "type": "string",
+                                          "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                        },
+                                        "oxygenAt": {
+                                          "default": "06:00",
+                                          "type": "string",
+                                          "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                        },
+                                        "note": {
+                                          "type": "string",
+                                          "maxLength": 180
+                                        }
+                                      },
+                                      "required": [
+                                        "lightOn",
+                                        "lightOff",
+                                        "mealAt",
+                                        "note"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  },
+                                  "required": [
+                                    "at",
+                                    "model",
+                                    "health",
+                                    "mood",
+                                    "confidence",
+                                    "evidence",
+                                    "advice",
+                                    "origin",
+                                    "habits",
+                                    "reason",
+                                    "hasImage",
+                                    "recommendation"
+                                  ]
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "assessmentCurrent": {
+                              "type": "boolean"
+                            },
+                            "pending": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "lightOn": {
+                                      "type": "string",
+                                      "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                    },
+                                    "lightOff": {
+                                      "type": "string",
+                                      "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                    },
+                                    "mealAt": {
+                                      "type": "string",
+                                      "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                    },
+                                    "oxygenAt": {
+                                      "default": "06:00",
+                                      "type": "string",
+                                      "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                    },
+                                    "note": {
+                                      "type": "string",
+                                      "maxLength": 180
+                                    },
+                                    "id": {
+                                      "type": "string"
+                                    },
+                                    "at": {
+                                      "type": "number"
+                                    },
+                                    "approved": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "required": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "canApprove": {
+                                      "type": "boolean"
+                                    },
+                                    "canWithdraw": {
+                                      "type": "boolean"
+                                    },
+                                    "automatic": {
+                                      "type": "boolean"
+                                    },
+                                    "reason": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "lightOn",
+                                    "lightOff",
+                                    "mealAt",
+                                    "note",
+                                    "id",
+                                    "at",
+                                    "approved",
+                                    "required",
+                                    "canApprove",
+                                    "canWithdraw",
+                                    "automatic",
+                                    "reason"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
                             "reason": {
                               "type": "string"
                             },
@@ -27694,6 +27938,11 @@
                               "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
                             },
                             "mealAt": {
+                              "type": "string",
+                              "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                            },
+                            "oxygenAt": {
+                              "default": "06:00",
                               "type": "string",
                               "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
                             },
@@ -27792,6 +28041,688 @@
                             "canEnable",
                             "canSuggest",
                             "online",
+                            "ready",
+                            "hasPump",
+                            "observedAt",
+                            "outlets",
+                            "requiresConsent",
+                            "canReview",
+                            "canAssess",
+                            "assessment",
+                            "assessmentCurrent",
+                            "pending",
+                            "reason",
+                            "basis",
+                            "lightOn",
+                            "lightOff",
+                            "mealAt",
+                            "note",
+                            "tasks",
+                            "history",
+                            "suggestions"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "archive": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "name": {
+                              "type": "string"
+                            },
+                            "species": {
+                              "type": "string"
+                            },
+                            "age": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "people": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "name": {
+                                    "type": "string"
+                                  },
+                                  "member": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "grams": {
+                                    "type": [
+                                      "number",
+                                      "null"
+                                    ]
+                                  },
+                                  "massAt": {
+                                    "type": [
+                                      "number",
+                                      "null"
+                                    ]
+                                  },
+                                  "firstGrams": {
+                                    "type": [
+                                      "number",
+                                      "null"
+                                    ]
+                                  },
+                                  "cm": {
+                                    "type": [
+                                      "number",
+                                      "null"
+                                    ]
+                                  },
+                                  "lengthAt": {
+                                    "type": [
+                                      "number",
+                                      "null"
+                                    ]
+                                  },
+                                  "firstCm": {
+                                    "type": [
+                                      "number",
+                                      "null"
+                                    ]
+                                  },
+                                  "trait": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "traitAt": {
+                                    "type": [
+                                      "number",
+                                      "null"
+                                    ]
+                                  },
+                                  "meal": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "mealAt": {
+                                    "type": [
+                                      "number",
+                                      "null"
+                                    ]
+                                  },
+                                  "meals": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "eaten": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "refused": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "masses": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "lengths": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
+                                  }
+                                },
+                                "required": [
+                                  "name",
+                                  "member",
+                                  "grams",
+                                  "massAt",
+                                  "firstGrams",
+                                  "cm",
+                                  "lengthAt",
+                                  "firstCm",
+                                  "trait",
+                                  "traitAt",
+                                  "meal",
+                                  "mealAt",
+                                  "meals",
+                                  "eaten",
+                                  "refused",
+                                  "masses",
+                                  "lengths"
+                                ]
+                              }
+                            },
+                            "count": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "since": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "telemetry": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "reels": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "videos": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "reviews": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "plans": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "executions": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "waterC": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "waterAt": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "name",
+                            "species",
+                            "age",
+                            "people",
+                            "count",
+                            "since",
+                            "telemetry",
+                            "reels",
+                            "videos",
+                            "reviews",
+                            "plans",
+                            "executions",
+                            "waterC",
+                            "waterAt"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "plan",
+                    "archive"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Structured API error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/units/{id}/keeper-plan": {
+      "get": {
+        "operationId": "keeperPlanRead",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "staffCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "plan": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kit": {
+                              "type": "string"
+                            },
+                            "approvalToken": {
+                              "type": "string"
+                            },
+                            "unit": {
+                              "type": "string"
+                            },
+                            "species": {
+                              "type": "string"
+                            },
+                            "age": {
+                              "type": "string"
+                            },
+                            "revision": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "enabled": {
+                              "type": "boolean"
+                            },
+                            "canEdit": {
+                              "type": "boolean"
+                            },
+                            "canEnable": {
+                              "type": "boolean"
+                            },
+                            "canSuggest": {
+                              "type": "boolean"
+                            },
+                            "online": {
+                              "type": "boolean"
+                            },
+                            "ready": {
+                              "type": "boolean"
+                            },
+                            "hasPump": {
+                              "type": "boolean"
+                            },
+                            "observedAt": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "outlets": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "outlet": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "label": {
+                                    "type": "string"
+                                  },
+                                  "on": {
+                                    "type": [
+                                      "boolean",
+                                      "null"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "outlet",
+                                  "label",
+                                  "on"
+                                ]
+                              }
+                            },
+                            "requiresConsent": {
+                              "type": "boolean"
+                            },
+                            "canReview": {
+                              "type": "boolean"
+                            },
+                            "canAssess": {
+                              "type": "boolean"
+                            },
+                            "assessment": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "at": {
+                                      "type": "number"
+                                    },
+                                    "model": {
+                                      "type": "string"
+                                    },
+                                    "health": {
+                                      "type": "string"
+                                    },
+                                    "mood": {
+                                      "type": "string"
+                                    },
+                                    "confidence": {
+                                      "type": "string"
+                                    },
+                                    "evidence": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "advice": {
+                                      "type": "string"
+                                    },
+                                    "origin": {
+                                      "type": "string"
+                                    },
+                                    "habits": {
+                                      "type": "string"
+                                    },
+                                    "reason": {
+                                      "type": "string"
+                                    },
+                                    "hasImage": {
+                                      "type": "boolean"
+                                    },
+                                    "recommendation": {
+                                      "type": "object",
+                                      "properties": {
+                                        "lightOn": {
+                                          "type": "string",
+                                          "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                        },
+                                        "lightOff": {
+                                          "type": "string",
+                                          "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                        },
+                                        "mealAt": {
+                                          "type": "string",
+                                          "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                        },
+                                        "oxygenAt": {
+                                          "default": "06:00",
+                                          "type": "string",
+                                          "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                        },
+                                        "note": {
+                                          "type": "string",
+                                          "maxLength": 180
+                                        }
+                                      },
+                                      "required": [
+                                        "lightOn",
+                                        "lightOff",
+                                        "mealAt",
+                                        "note"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  },
+                                  "required": [
+                                    "at",
+                                    "model",
+                                    "health",
+                                    "mood",
+                                    "confidence",
+                                    "evidence",
+                                    "advice",
+                                    "origin",
+                                    "habits",
+                                    "reason",
+                                    "hasImage",
+                                    "recommendation"
+                                  ]
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "assessmentCurrent": {
+                              "type": "boolean"
+                            },
+                            "pending": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "lightOn": {
+                                      "type": "string",
+                                      "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                    },
+                                    "lightOff": {
+                                      "type": "string",
+                                      "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                    },
+                                    "mealAt": {
+                                      "type": "string",
+                                      "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                    },
+                                    "oxygenAt": {
+                                      "default": "06:00",
+                                      "type": "string",
+                                      "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                    },
+                                    "note": {
+                                      "type": "string",
+                                      "maxLength": 180
+                                    },
+                                    "id": {
+                                      "type": "string"
+                                    },
+                                    "at": {
+                                      "type": "number"
+                                    },
+                                    "approved": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "required": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "canApprove": {
+                                      "type": "boolean"
+                                    },
+                                    "canWithdraw": {
+                                      "type": "boolean"
+                                    },
+                                    "automatic": {
+                                      "type": "boolean"
+                                    },
+                                    "reason": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "lightOn",
+                                    "lightOff",
+                                    "mealAt",
+                                    "note",
+                                    "id",
+                                    "at",
+                                    "approved",
+                                    "required",
+                                    "canApprove",
+                                    "canWithdraw",
+                                    "automatic",
+                                    "reason"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "reason": {
+                              "type": "string"
+                            },
+                            "basis": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "lightOn": {
+                              "type": "string",
+                              "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                            },
+                            "lightOff": {
+                              "type": "string",
+                              "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                            },
+                            "mealAt": {
+                              "type": "string",
+                              "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                            },
+                            "oxygenAt": {
+                              "default": "06:00",
+                              "type": "string",
+                              "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                            },
+                            "note": {
+                              "type": "string",
+                              "maxLength": 180
+                            },
+                            "tasks": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "time": {
+                                    "type": "string"
+                                  },
+                                  "title": {
+                                    "type": "string"
+                                  },
+                                  "detail": {
+                                    "type": "string"
+                                  },
+                                  "mode": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "time",
+                                  "title",
+                                  "detail",
+                                  "mode"
+                                ]
+                              }
+                            },
+                            "history": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "at": {
+                                    "type": "number"
+                                  },
+                                  "title": {
+                                    "type": "string"
+                                  },
+                                  "result": {
+                                    "type": "string"
+                                  },
+                                  "detail": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "at",
+                                  "title",
+                                  "result",
+                                  "detail"
+                                ]
+                              }
+                            },
+                            "suggestions": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "at": {
+                                    "type": "number"
+                                  },
+                                  "note": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "at",
+                                  "note"
+                                ]
+                              }
+                            }
+                          },
+                          "required": [
+                            "kit",
+                            "approvalToken",
+                            "unit",
+                            "species",
+                            "age",
+                            "revision",
+                            "enabled",
+                            "canEdit",
+                            "canEnable",
+                            "canSuggest",
+                            "online",
+                            "ready",
+                            "hasPump",
+                            "observedAt",
+                            "outlets",
+                            "requiresConsent",
+                            "canReview",
+                            "canAssess",
+                            "assessment",
+                            "assessmentCurrent",
+                            "pending",
                             "reason",
                             "basis",
                             "lightOn",
@@ -28079,6 +29010,16 @@
                         "minimum": 0,
                         "maximum": 9007199254740991
                       },
+                      "approvalToken": {
+                        "type": "string",
+                        "minLength": 64,
+                        "maxLength": 64
+                      },
+                      "assessmentAt": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
                       "lightOn": {
                         "type": "string",
                         "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
@@ -28088,6 +29029,11 @@
                         "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
                       },
                       "mealAt": {
+                        "type": "string",
+                        "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                      },
+                      "oxygenAt": {
+                        "default": "06:00",
                         "type": "string",
                         "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
                       },
@@ -28136,10 +29082,7 @@
                     "properties": {
                       "action": {
                         "type": "string",
-                        "enum": [
-                          "pause",
-                          "reset"
-                        ]
+                        "const": "pause"
                       },
                       "revision": {
                         "type": "integer",
@@ -28150,6 +29093,59 @@
                     "required": [
                       "action",
                       "revision"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "const": "reset"
+                      },
+                      "revision": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "approvalToken": {
+                        "type": "string",
+                        "minLength": 64,
+                        "maxLength": 64
+                      }
+                    },
+                    "required": [
+                      "action",
+                      "revision"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "enum": [
+                          "approve",
+                          "reject",
+                          "withdraw"
+                        ]
+                      },
+                      "revision": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      }
+                    },
+                    "required": [
+                      "action",
+                      "revision",
+                      "id"
                     ],
                     "additionalProperties": false
                   },
@@ -28257,6 +29253,228 @@
                             "online": {
                               "type": "boolean"
                             },
+                            "ready": {
+                              "type": "boolean"
+                            },
+                            "hasPump": {
+                              "type": "boolean"
+                            },
+                            "observedAt": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "outlets": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "outlet": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "label": {
+                                    "type": "string"
+                                  },
+                                  "on": {
+                                    "type": [
+                                      "boolean",
+                                      "null"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "outlet",
+                                  "label",
+                                  "on"
+                                ]
+                              }
+                            },
+                            "requiresConsent": {
+                              "type": "boolean"
+                            },
+                            "canReview": {
+                              "type": "boolean"
+                            },
+                            "canAssess": {
+                              "type": "boolean"
+                            },
+                            "assessment": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "at": {
+                                      "type": "number"
+                                    },
+                                    "model": {
+                                      "type": "string"
+                                    },
+                                    "health": {
+                                      "type": "string"
+                                    },
+                                    "mood": {
+                                      "type": "string"
+                                    },
+                                    "confidence": {
+                                      "type": "string"
+                                    },
+                                    "evidence": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "advice": {
+                                      "type": "string"
+                                    },
+                                    "origin": {
+                                      "type": "string"
+                                    },
+                                    "habits": {
+                                      "type": "string"
+                                    },
+                                    "reason": {
+                                      "type": "string"
+                                    },
+                                    "hasImage": {
+                                      "type": "boolean"
+                                    },
+                                    "recommendation": {
+                                      "type": "object",
+                                      "properties": {
+                                        "lightOn": {
+                                          "type": "string",
+                                          "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                        },
+                                        "lightOff": {
+                                          "type": "string",
+                                          "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                        },
+                                        "mealAt": {
+                                          "type": "string",
+                                          "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                        },
+                                        "oxygenAt": {
+                                          "default": "06:00",
+                                          "type": "string",
+                                          "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                        },
+                                        "note": {
+                                          "type": "string",
+                                          "maxLength": 180
+                                        }
+                                      },
+                                      "required": [
+                                        "lightOn",
+                                        "lightOff",
+                                        "mealAt",
+                                        "note"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  },
+                                  "required": [
+                                    "at",
+                                    "model",
+                                    "health",
+                                    "mood",
+                                    "confidence",
+                                    "evidence",
+                                    "advice",
+                                    "origin",
+                                    "habits",
+                                    "reason",
+                                    "hasImage",
+                                    "recommendation"
+                                  ]
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "assessmentCurrent": {
+                              "type": "boolean"
+                            },
+                            "pending": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "lightOn": {
+                                      "type": "string",
+                                      "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                    },
+                                    "lightOff": {
+                                      "type": "string",
+                                      "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                    },
+                                    "mealAt": {
+                                      "type": "string",
+                                      "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                    },
+                                    "oxygenAt": {
+                                      "default": "06:00",
+                                      "type": "string",
+                                      "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                    },
+                                    "note": {
+                                      "type": "string",
+                                      "maxLength": 180
+                                    },
+                                    "id": {
+                                      "type": "string"
+                                    },
+                                    "at": {
+                                      "type": "number"
+                                    },
+                                    "approved": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "required": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "canApprove": {
+                                      "type": "boolean"
+                                    },
+                                    "canWithdraw": {
+                                      "type": "boolean"
+                                    },
+                                    "automatic": {
+                                      "type": "boolean"
+                                    },
+                                    "reason": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "lightOn",
+                                    "lightOff",
+                                    "mealAt",
+                                    "note",
+                                    "id",
+                                    "at",
+                                    "approved",
+                                    "required",
+                                    "canApprove",
+                                    "canWithdraw",
+                                    "automatic",
+                                    "reason"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
                             "reason": {
                               "type": "string"
                             },
@@ -28275,6 +29493,11 @@
                               "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
                             },
                             "mealAt": {
+                              "type": "string",
+                              "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                            },
+                            "oxygenAt": {
+                              "default": "06:00",
                               "type": "string",
                               "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
                             },
@@ -28373,6 +29596,16 @@
                             "canEnable",
                             "canSuggest",
                             "online",
+                            "ready",
+                            "hasPump",
+                            "observedAt",
+                            "outlets",
+                            "requiresConsent",
+                            "canReview",
+                            "canAssess",
+                            "assessment",
+                            "assessmentCurrent",
+                            "pending",
                             "reason",
                             "basis",
                             "lightOn",

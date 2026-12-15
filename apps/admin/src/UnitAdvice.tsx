@@ -28,7 +28,7 @@ type Data = {
 };
 const states: Record<string, string> = {
   ready: "待复核",
-  accepted: "已纳入计划",
+  accepted: "已采纳为照护意见",
   dismissed: "已忽略",
   pending: "分析中",
   failed: "分析失败",
@@ -157,7 +157,7 @@ export function UnitAdvice({ desk, unit }: { desk: Desk; unit: string }) {
             )}
           </div>
           <label>
-            当前饲养计划及最近一次投喂
+            当前关爱计划及最近一次投喂
             <textarea
               value={plan}
               maxLength={1000}
@@ -166,7 +166,7 @@ export function UnitAdvice({ desk, unit }: { desk: Desk; unit: string }) {
             />
           </label>
           <small>
-            提交后，模型会读取本单元最近的摄像头画面、实测数据和以上计划。
+            提交后，模型会读取本单元最近的摄像头画面、实测数据和以上计划。采纳意见只记入档案，如需调整日程，请使用「小比兜 · 关爱计划」。
           </small>
           <div>
             <button
@@ -226,7 +226,7 @@ export function UnitAdvice({ desk, unit }: { desk: Desk; unit: string }) {
               {r.state === "ready" && (
                 <div>
                   <button disabled={busy} onClick={() => submit(r.id, true)}>
-                    纳入本单元照护计划
+                    采纳为照护意见
                   </button>{" "}
                   <button disabled={busy} onClick={() => submit(r.id)}>
                     忽略建议

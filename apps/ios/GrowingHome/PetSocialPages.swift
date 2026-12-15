@@ -270,7 +270,7 @@ struct PetSocialPages: View {
     if inbox == "全部" && term.isEmpty {
       ForEach(library.owned) { pet in
         Button { keeper(pet) } label: {
-          row(symbol: "sun.max.fill", title: pet.displayName + "的小比兜", detail: "爱宠档案、饲养计划与对话")
+          row(symbol: "sun.max.fill", title: pet.displayName + "的小比兜", detail: "爱宠档案、关爱计划与对话")
         }.buttonStyle(.plain)
       }
     }

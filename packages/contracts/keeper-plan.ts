@@ -9,13 +9,41 @@ export const keeperSchedule = z.strictObject({
   lightOn: time,
   lightOff: time,
   mealAt: time,
+  oxygenAt: time.default("06:00"),
   note: text.trim().max(180),
 });
+export const keeperAssessment = z.object({
+  at,
+  model: text,
+  health: text,
+  mood: text,
+  confidence: text,
+  evidence: z.array(text),
+  advice: text,
+  origin: text,
+  habits: text,
+  reason: text,
+  hasImage: z.boolean(),
+  recommendation: keeperSchedule,
+});
+export type KeeperAssessment = z.infer<typeof keeperAssessment>;
 const edit = { revision: count };
+const change = { ...edit, approvalToken: text.length(64).optional() };
+const pending = keeperSchedule.extend({
+  id: text,
+  at,
+  approved: count,
+  required: count,
+  canApprove: z.boolean(),
+  canWithdraw: z.boolean(),
+  automatic: z.boolean(),
+  reason: text,
+});
 export const keeperPlanEdit = z.discriminatedUnion("action", [
   z.strictObject({
     action: z.literal("save"),
-    ...edit,
+    ...change,
+    assessmentAt: z.int().nonnegative().optional(),
     ...keeperSchedule.shape,
   }),
   z.strictObject({
@@ -23,7 +51,13 @@ export const keeperPlanEdit = z.discriminatedUnion("action", [
     approvalToken: text.length(64),
     ...edit,
   }),
-  z.strictObject({ action: z.enum(["pause", "reset"]), ...edit }),
+  z.strictObject({ action: z.literal("pause"), ...edit }),
+  z.strictObject({ action: z.literal("reset"), ...change }),
+  z.strictObject({
+    action: z.enum(["approve", "reject", "withdraw"]),
+    ...edit,
+    id: z.uuid(),
+  }),
   z.strictObject({
     action: z.literal("suggest"),
     ...edit,
@@ -43,6 +77,18 @@ export const keeperPlan = z.object({
   canEnable: z.boolean(),
   canSuggest: z.boolean(),
   online: z.boolean(),
+  ready: z.boolean(),
+  hasPump: z.boolean(),
+  observedAt: optionalNumber,
+  outlets: z.array(
+    z.object({ outlet: count, label: text, on: z.boolean().nullable() }),
+  ),
+  requiresConsent: z.boolean(),
+  canReview: z.boolean(),
+  canAssess: z.boolean(),
+  assessment: keeperAssessment.nullable(),
+  assessmentCurrent: z.boolean(),
+  pending: pending.nullable(),
   reason: text,
   basis: z.array(text),
   ...keeperSchedule.shape,
@@ -138,6 +184,13 @@ export function keeperPlanRoutes(route: typeof import("./registry").route) {
       "staff",
       growthQuery,
       growth,
+    ),
+    keeperPlanAssess: route(
+      "post",
+      path + "/assess",
+      "staff",
+      z.strictObject(edit),
+      view,
     ),
     keeperPlanRead: route("get", path, "staff", z.strictObject({}), view),
     keeperPlanEdit: route("post", path, "staff", keeperPlanEdit, view),

@@ -68,6 +68,7 @@ struct KeeperGrowthView: View {
     case "length": "ruler"
     case "meal": "fork.knife"
     case "trait": "pawprint"
+    case "assessment": "heart.text.square"
     case "telemetry": "thermometer.medium"
     case "reel": "play.rectangle"
     case "plan", "execution": "calendar.badge.clock"

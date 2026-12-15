@@ -345,6 +345,34 @@ export async function unitFrame(sql: SQL, env: Runtime, kit: string) {
     ? { jpeg: frame.jpeg, at: frame.at, asset: r.asset_id }
     : null;
 }
+// Small, transient samples for a single authorized observation. Do not mix
+// broadcasts, cross a stream gap or infer motion from duplicated thumbnails.
+export async function recentUnitFrames(
+  sql: SQL, env: Runtime, kit: string, pet: string,
+) {
+  const [source] = await sql(
+    `select channel,asset_id,revision from (${publishedUnitCamera}) l where kit_id=$2`,
+    [pet, kit],
+  );
+  if (!source) return null;
+  const items = ring(env).get(source.channel);
+  if (!items?.length) return null;
+  const newest = items.at(-1)!;
+  const now = env.now();
+  const images: { at: number; jpeg: Buffer }[] = [];
+  for (let i = items.length - 1; i >= 0 && images.length < 3; i--) {
+    const s = items[i];
+    if (s.broadcast !== newest.broadcast ||
+        s.discontinuities !== newest.discontinuities || s.at + stale <= now) break;
+    const jpeg = s.jpeg;
+    if (!jpeg || s.at > now || images.some((x) => x.jpeg.equals(jpeg))) continue;
+    images.push({ at: s.at, jpeg });
+  }
+  return images.length
+    ? { channel: source.channel, asset: source.asset_id, revision: source.revision,
+        images: images.reverse() }
+    : null;
+}
 export function mountUnitStream(app: Express, db: Store, env: Runtime) {
   const collecting = new Set<string>();
   app.put("/app/v1/camera-ingest/:channel/water", async (req, res) => {
