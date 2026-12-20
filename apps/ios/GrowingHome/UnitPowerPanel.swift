@@ -11,11 +11,13 @@ struct UnitPowerPanel: View {
     let kind: Feeder.Action
   }
   @State private var showFeeder = false
+  @State private var feederTick = Date()
   @State private var lastStopTarget: Feeder.Target?
   @State private var feedConfirmation: Feeder.Portion?
   @State private var feederRequest: FeederRequest?
   @State private var feederMessage: String?
   @State private var awaitingFeederRead = false
+  @Environment(\.scenePhase) private var scenePhase
 
   private struct Pending {
     let request = UUID()
@@ -110,10 +112,18 @@ struct UnitPowerPanel: View {
     }
     .overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(.white.opacity(0.14)).allowsHitTesting(false) }
     .task(id: reload) { await observe() }
-    .onChange(of: playing) { if !playing { confirmation = nil; feedConfirmation = nil } }
+    .onChange(of: playing) {
+      if !playing {
+        confirmation = nil
+        cancelFeedConfirmation("直播中断，本次未发送。请在画面恢复后重新确认。")
+      }
+    }
+    .onChange(of: scenePhase) {
+      if scenePhase != .active { cancelFeedConfirmation("已离开画面，本次未发送。请重新确认。") }
+    }
     .sheet(isPresented: $showFeeder, onDismiss: { feedConfirmation = nil }) {
       feederDetails
-        .presentationDetents([.height(355), .large])
+        .presentationDetents([.height(390), .large])
         .presentationDragIndicator(.visible)
     }
   }
@@ -243,7 +253,7 @@ struct UnitPowerPanel: View {
         refreshing = false
         unit = nil
         confirmation = nil
-        feedConfirmation = nil
+        cancelFeedConfirmation("设备状态读取失败，本次未发送。请重新确认。")
         // A transient read error must not remove the emergency stop. The server
         // still validates the current account, room and kit on every command.
         if case PetService.Issue.api(let code) = error,
@@ -293,29 +303,40 @@ private extension UnitPowerPanel {
     lastStopTarget = nil
     feederRequest = nil
     feederMessage = nil
+    awaitingFeederRead = false
   }
 
   var feederStatus: some View {
     TimelineView(.periodic(from: .now, by: 1)) { tick in
       let power = unit?.feeder?.power(at: tick.date)
       if lastStopTarget != nil {
-        HStack(spacing: 6) {
+        let control = unit?.feeder?.control
+        let paused = control?.plan?.remote == false
+        HStack(spacing: 12) {
           Button {
             confirmation = nil
             showFeeder = true
           } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: 6) {
+              Image(systemName: paused ? "pause.circle.fill" : "fork.knife.circle.fill")
+                .font(.title3).foregroundStyle(PetPalette.sun)
               VStack(alignment: .leading, spacing: 2) {
-                Text(power == true ? "喂食器已通电" : power == false ? "喂食器已关" : "喂食器暂无读数")
+                Text(power == true ? "喂食器已通电" : paused ? "远程喂食已暂停" :
+                     power == false ? "喂食器已关" : "喂食器暂无读数")
                   .font(.caption.bold())
-                Text(power == true ? "请及时关停" : "投喂详情").font(.caption2)
+                Text(power == true ? "请及时关停" : paused ? "查看原因" : "投喂详情").font(.caption2)
               }.foregroundStyle(power == true ? PetPalette.sun : .white)
               Image(systemName: "chevron.right").font(.caption2)
             }.frame(minHeight: 44).contentShape(Rectangle())
           }.accessibilityIdentifier("live.power.feeder")
           if !compact { Spacer(minLength: 0) }
-          stopButton
+          // Keep a direct emergency action when delivery is possible or the state is uncertain.
+          if power != false || control?.pending == true || control?.review == true ||
+              feederRequest != nil || awaitingFeederRead {
+            stopButton(inDetails: false)
+          }
         }.lineLimit(1).minimumScaleFactor(0.8)
+          .allowsHitTesting(!showFeeder).accessibilityHidden(showFeeder)
       } else {
         // A monitor-only server advertises no control capability.
         Text(unit?.feeder == nil ? "喂食器未配置" :
@@ -328,117 +349,180 @@ private extension UnitPowerPanel {
     }
   }
 
-  var stopButton: some View {
+  func stopButton(inDetails: Bool) -> some View {
     Button {
-      guard let target = lastStopTarget, feederRequest?.kind != .stop else { return }
+      guard inDetails == showFeeder, let target = lastStopTarget, feederRequest?.kind != .stop else { return }
       showFeeder = true
       submitFeeder(.stop, target: target)
     } label: {
       VStack(spacing: 1) {
         Text(feederRequest?.kind == .stop ? "提交中" : "急停").font(.subheadline.bold())
         Text("并暂停计划").font(.caption2)
-      }.frame(minWidth: 74, minHeight: 44).foregroundStyle(.white)
+      }.frame(minWidth: 78, minHeight: 44).foregroundStyle(.white)
         .background(Color(red: 0.70, green: 0.14, blue: 0.17), in: .rect(cornerRadius: 13))
+        .contentShape(Rectangle())
     }.buttonStyle(.plain)
       .disabled(lastStopTarget == nil || feederRequest?.kind == .stop)
-      .accessibilityLabel("立即关停喂食器并暂停计划").accessibilityIdentifier("live.feeder.stop")
+      .accessibilityLabel("立即关停喂食器并暂停计划")
+      .accessibilityIdentifier(inDetails ? "live.feeder.stop" : "live.power.stop")
   }
 
-  func availablePortion(at date: Date) -> Feeder.Portion? {
-    guard feederRequest == nil, !awaitingFeederRead, !refreshing else { return nil }
-    return unit?.portion(playing: playing, at: date)
+  func availability(at date: Date) -> Feeder.Availability {
+    guard let unit else { return .blocked(readIssue ?? "正在读取喂食器状态…") }
+    guard feederRequest == nil, !awaitingFeederRead, !refreshing else {
+      return .blocked("正在核对设备状态，请稍候")
+    }
+    guard scenePhase == .active else { return .blocked("请返回直播画面后再操作") }
+    return unit.feeding(playing: playing, at: date)
+  }
+
+  func cancelFeedConfirmation(_ reason: String) {
+    guard feedConfirmation != nil else { return }
+    feedConfirmation = nil
+    feederMessage = reason
+  }
+
+  func prepareFeed() {
+    guard feederRequest == nil, feedConfirmation == nil, showFeeder else { return }
+    guard let choice = availability(at: .now).portion else {
+      feederMessage = "状态已变化，本次未发送。请核对后再试。"
+      return
+    }
+    feederMessage = nil
+    feedConfirmation = choice
+  }
+
+  func confirmFeed(_ choice: Feeder.Portion) {
+    guard showFeeder, feedConfirmation == choice else { return }
+    guard availability(at: .now).portion == choice else {
+      cancelFeedConfirmation("状态或次数已变化，本次未发送。请重新确认。")
+      return
+    }
+    submitFeeder(.feed, target: choice.target)
   }
 
   var feederDetails: some View {
-    VStack(spacing: 10) {
-      HStack {
-        Text("喂食器").font(.headline)
-        Spacer()
-        Button("收起") { showFeeder = false }.frame(minHeight: 44)
+    let date = max(feederTick, .now)
+    let power = unit?.feeder?.power(at: date)
+    let state = availability(at: date)
+    return VStack(spacing: 12) {
+      HStack(spacing: 14) {
+        stopButton(inDetails: true)
+        VStack(alignment: .leading, spacing: 2) {
+          Text("喂食器").font(.headline)
+          Text(power == true ? "已通电，请及时关停" : power == false ? "已关停" : "开关状态待核实")
+            .font(.caption.bold()).foregroundStyle(power == false ? PetPalette.positive : PetPalette.danger)
+        }
+        Spacer(minLength: 0)
+        Button("收起") { showFeeder = false }.frame(minWidth: 44, minHeight: 44)
       }
-      TimelineView(.periodic(from: .now, by: 1)) { tick in
-        let power = unit?.feeder?.power(at: tick.date)
-        let portion = availablePortion(at: tick.date)
-        VStack(spacing: 12) {
-          ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
-              if let control = unit?.feeder?.control {
-                if let plan = control.plan {
-                  Text("每次 \(plan.seconds) 秒 · 克数未测 · 今日已计 \(control.usedCount)/\(plan.dailyLimit) 次")
-                    .font(.subheadline.bold())
-                  if let used = control.manualUsed, let limit = control.manualLimit {
-                    Text("手动已用 \(used)/\(limit) 次 · 定时预留 \(plan.reservedCount) 次")
-                  } else if plan.reservedCount > 0 {
-                    Text("手动次数待核对 · 定时预留 \(plan.reservedCount) 次")
-                  }
-                  Text("北京时间 · \(days(plan.weekdays))")
-                  Text(plan.minGapMinutes == 0 ? "确认关停后可再次喂食" : "至少间隔 \(plan.minGapMinutes) 分钟")
-                  Text(plan.automatic ? "自动投喂 " + plan.times.joined(separator: "、") : "自动投喂已关闭")
-                  Text(plan.reservedCount > 0
-                    ? "定时预留次数不可手动使用，计划由管理员在电脑端设置。"
-                    : "手动和自动投喂共用次数与间隔，计划由管理员在电脑端设置。")
-                } else {
-                  Text("管理员尚未在电脑端设置投喂计划。")
-                }
-                if !playing {
-                  Text("画面恢复后才可喂食")
-                } else if power == false || !control.canFeed {
-                  Text(control.reason).fontWeight(.semibold)
-                }
-                if let latest = control.latest { Text("上次反馈 · " + latest) }
-              } else {
-                Text(readIssue ?? "正在刷新喂食器状态…")
-              }
-            }.frame(maxWidth: .infinity, alignment: .leading).font(.footnote)
-          }
-          if let choice = feedConfirmation {
-            Text("确认启动 1 秒？克数未测。" + confirmationUsage(choice))
-              .font(.footnote.bold()).frame(maxWidth: .infinity, alignment: .leading)
-          } else if let feederMessage {
-            Text(feederMessage).font(.footnote).frame(maxWidth: .infinity, alignment: .leading)
-              .accessibilityIdentifier("live.feeder.feedback")
-          }
-          Text(power == true ? "喂食器已通电，请及时关停" : power == false ? "喂食器已关，实际出粮请现场核对" : "喂食器暂无读数，请现场核对")
-            .font(.footnote.bold()).foregroundStyle(power == false ? PetPalette.secondary : PetPalette.danger)
-            .frame(maxWidth: .infinity, alignment: .leading)
-          HStack(spacing: 10) {
-            stopButton
-            if let choice = feedConfirmation {
-              Button("取消") { feedConfirmation = nil }.frame(minWidth: 44, minHeight: 44)
-              Button {
-                guard feedConfirmation == choice, availablePortion(at: .now) == choice else {
-                  feedConfirmation = nil
-                  return
-                }
-                submitFeeder(.feed, target: choice.target)
-              } label: {
-                Text("确认喂食 1 秒").frame(maxWidth: .infinity, minHeight: 44)
-              }.buttonStyle(PetActionStyle()).disabled(portion != choice)
-                .accessibilityIdentifier("live.feeder.confirm")
-            } else {
-              Button {
-                feederMessage = nil
-                feedConfirmation = availablePortion(at: .now)
-              } label: {
-                Text("喂食 1 秒").frame(maxWidth: .infinity, minHeight: 44)
-              }.buttonStyle(PetActionStyle()).disabled(portion == nil)
-                .accessibilityIdentifier("live.feeder.feed")
-            }
-          }.lineLimit(1).minimumScaleFactor(0.8)
-            .onChange(of: portion) { if portion != feedConfirmation { feedConfirmation = nil } }
+      ScrollView {
+        if let control = unit?.feeder?.control, let plan = control.plan {
+          feederPlan(control, plan)
+        }
+      }
+      .scrollBounceBehavior(.basedOnSize)
+      feederFeedback(state)
+      feederActions(state)
+    }
+    .padding(.horizontal, 18).padding(.top, 20).padding(.bottom, 10)
+    .background(PetPalette.canvas).foregroundStyle(PetPalette.text).tint(PetPalette.accent)
+    .dynamicTypeSize(...DynamicTypeSize.xLarge)
+    .task {
+      // Only the displayed values change on a tick. Keep the controls in a stable view hierarchy.
+      while !Task.isCancelled {
+        feederTick = .now
+        try? await Task.sleep(for: .seconds(1))
+      }
+    }
+    .onChange(of: state.portion) {
+      if feedConfirmation != state.portion {
+        cancelFeedConfirmation("设备状态或次数已变化，本次未发送。请重新确认。")
+      }
+    }
+  }
+
+  func feederPlan(_ control: Feeder.Control, _ plan: Feeder.Plan) -> some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        if plan.remote, let used = control.manualUsed, let limit = control.manualLimit {
+          Text("手动剩余 \(max(0, min(limit - used, plan.dailyLimit - control.usedCount))) 次").font(.headline)
+        } else {
+          Text(plan.remote ? "手动喂食" : "远程喂食已暂停").font(.headline)
+        }
+        Spacer(minLength: 4)
+        Text("今日已用 \(control.usedCount)/\(plan.dailyLimit) 次").monospacedDigit()
+      }
+      Divider()
+      Label(plan.automatic ? "定时 " + plan.times.joined(separator: "、") : "定时喂食已关闭",
+            systemImage: "clock").font(.subheadline.bold())
+      if plan.automatic {
+        Text("北京时间 · \(days(plan.weekdays))" + (plan.reservedCount > 0 ? " · 预留 \(plan.reservedCount) 次" : " · 手动和定时共用次数"))
+      }
+      Text("每次 \(plan.seconds) 秒 · 克数未测" + (plan.minGapMinutes > 0 ? " · 间隔至少 \(plan.minGapMinutes) 分钟" : ""))
+    }
+    .font(.footnote).frame(maxWidth: .infinity, alignment: .leading).petPanel()
+  }
+
+  func feederFeedback(_ state: Feeder.Availability) -> some View {
+    VStack(alignment: .leading, spacing: 6) {
+      if let choice = feedConfirmation, state.portion == choice {
+        Text("确认给本缸喂食 1 秒？").font(.headline)
+        Text("将占用 1 次手动额度，实际出粮请现场核对。")
+      } else {
+        if let message = feederMessage ?? (awaitingFeederRead ? "请求已接收，正在核对设备回执。" : nil) {
+          Text(message).accessibilityIdentifier("live.feeder.feedback")
+        }
+        // A tank-wide receipt could also belong to a scheduled meal. Keep it distinct from local errors.
+        if feederRequest == nil, !awaitingFeederRead, let latest = unit?.feeder?.control?.latest {
+          Text("最近回执 · " + latest)
+            .accessibilityIdentifier(feederMessage == nil ? "live.feeder.feedback" : "live.feeder.latest")
+        }
+        if let reason = state.reason, feederRequest == nil, !awaitingFeederRead || unit == nil {
+          HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: "lock.fill").accessibilityHidden(true)
+            Text(reason).accessibilityIdentifier("live.feeder.reason")
+          }.foregroundStyle(PetPalette.warning)
+        } else if state.portion != nil && feederMessage == nil {
+          Text("点按后需再次确认，每次占用 1 次手动额度。").foregroundStyle(PetPalette.secondary)
         }
       }
     }
-    .padding(.horizontal, 18).padding(.vertical, 10)
-    .background(PetPalette.canvas).foregroundStyle(PetPalette.text).tint(PetPalette.accent)
-    .dynamicTypeSize(...DynamicTypeSize.xLarge)
+    .font(.footnote.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+    .frame(maxWidth: .infinity, alignment: .leading)
   }
 
-  private func confirmationUsage(_ choice: Feeder.Portion) -> String {
-    if let used = choice.manualUsed, let limit = choice.manualLimit {
-      return "手动已用 \(used)/\(limit) 次，定时预留 \(choice.plan.reservedCount) 次。"
+  @ViewBuilder func feederActions(_ state: Feeder.Availability) -> some View {
+    if let choice = feedConfirmation {
+      HStack(spacing: 14) {
+        Button {
+          feedConfirmation = nil
+        } label: {
+          Text("取消").frame(width: 78, height: 50).contentShape(Rectangle())
+        }.accessibilityIdentifier("live.feeder.cancel")
+        Button { confirmFeed(choice) } label: {
+          Text("确认喂食 1 秒").frame(maxWidth: .infinity, minHeight: 50).contentShape(Rectangle())
+        }.buttonStyle(PetActionStyle()).disabled(state.portion != choice)
+          .accessibilityIdentifier("live.feeder.confirm")
+      }
+    } else {
+      Button { prepareFeed() } label: {
+        Group {
+          if feederRequest != nil || awaitingFeederRead || unit?.feeder?.control?.pending == true {
+            HStack { ProgressView().controlSize(.small); Text("等待设备回执") }
+          } else if case .paused = state {
+            Label("远程喂食已暂停", systemImage: "pause.circle")
+          } else if state.portion == nil {
+            Label("暂不可喂食", systemImage: "lock.fill")
+          } else {
+            Label("喂食 1 秒", systemImage: "fork.knife")
+          }
+        }
+        .frame(maxWidth: .infinity, minHeight: 50).contentShape(Rectangle())
+      }.buttonStyle(PetActionStyle()).disabled(state.portion == nil)
+        .accessibilityHint(state.reason ?? "点按后需再次确认")
+        .accessibilityIdentifier("live.feeder.feed")
     }
-    return "今日已计 \(choice.usedCount)/\(choice.plan.dailyLimit) 次。"
   }
 
   func days(_ weekdays: [Int]) -> String {
@@ -454,11 +538,16 @@ private extension UnitPowerPanel {
     confirmation = nil
     feederMessage = kind == .stop ? "正在提交急停请求…" : "正在提交喂食请求…"
     Task {
-      let message: String
+      let message: String?
       do {
         try await PetService.shared.requestFeeder(kind, target: target, request: request.id,
                                                   pet: pet, channel: channel, token: token)
-        message = kind == .stop ? "急停请求已接收，请现场确认关停。" : "喂食请求已接收，请核对关停与出粮情况。"
+        message = nil
+      } catch PetService.Issue.api(let code) where kind == .feed &&
+          ["FEEDER_STALE", "FEEDER_BLOCKED", "FORBIDDEN", "SIGN_IN", "ROOM_CHANGED"].contains(code) {
+        message = ["FORBIDDEN", "SIGN_IN", "ROOM_CHANGED"].contains(code)
+          ? "本次未获授权，请重新进入直播间核对权限。"
+          : "喂食条件已变化，后台未接受本次投喂。"
       } catch {
         message = kind == .stop ? "急停未确认，请立即现场关停。" : "请求未确认，请现场核实，勿重复投喂。"
       }

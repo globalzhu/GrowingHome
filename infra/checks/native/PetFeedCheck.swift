@@ -171,27 +171,43 @@ private final class ScaleFeedFixture: URLProtocol {
             return try! JSONDecoder().decode(PowerUnit.self, from: JSONSerialization.data(withJSONObject: sample))
         }
         let live = power()
-        let portion = live.portion(playing: true, at: at)!
+        let portion = live.feeding(playing: true, at: at).portion!
         precondition(portion.plan.seconds == 1 && portion.usedCount == 1 && portion.plan.dailyLimit == 3)
         precondition(portion.manualLimit == nil && portion.plan.reservedCount == 0)
         let reserved: [String: Any] = ["dailyLimit":6,"minGapMinutes":0,"reserveAutomatic":true,"times":["11:00","17:00"]]
         let lastManual = power(["usedCount":5,"manualUsed":3,"manualLimit":4], plan:reserved)
-        let lastChoice = lastManual.portion(playing: true, at: at)!
+        let lastChoice = lastManual.feeding(playing: true, at: at).portion!
         precondition(lastChoice.manualUsed == 3 && lastChoice.manualLimit == 4 && lastChoice.plan.reservedCount == 2)
         precondition(lastChoice.plan.minGapMinutes == 0)
         let exhausted = power(["usedCount":4,"manualUsed":4,"manualLimit":4], plan:reserved)
-        precondition(exhausted.portion(playing: true, at: at) == nil && exhausted.feederTarget == portion.target)
-        precondition(power(plan:reserved).portion(playing: true, at: at) == nil)
-        precondition(power(["usedCount":5,"manualUsed":3,"manualLimit":3], plan:reserved).portion(playing: true, at: at) == nil)
+        precondition(exhausted.feeding(playing: true, at: at).portion == nil && exhausted.feederTarget == portion.target)
+        precondition(power(plan:reserved).feeding(playing: true, at: at).portion == nil)
+        precondition(power(["usedCount":5,"manualUsed":3,"manualLimit":3], plan:reserved).feeding(playing: true, at: at).portion == nil)
         print("PASS: reserved automatic slots stay separate from the four manual pulses, including zero-gap operation")
-        precondition(live.portion(playing: false, at: at) == nil && live.portion(playing: true, at: at.addingTimeInterval(15)) == nil)
-        precondition(monitored.feederTarget == nil && monitored.portion(playing: true, at: at) == nil)
-        precondition(power(["revision":8]).portion(playing: true, at: at) != portion)
+        precondition(live.feeding(playing: false, at: at).portion == nil && live.feeding(playing: true, at: at.addingTimeInterval(15)).portion == nil)
+        precondition(monitored.feederTarget == nil && monitored.feeding(playing: true, at: at).portion == nil)
+        precondition(power(["revision":8]).feeding(playing: true, at: at).portion != portion)
         for blocked in [power(on: true), power(on: nil), power(["canFeed":false]), power(["pending":true]),
                         power(["review":true]), power(["pulse":2]), power(["pulse":NSNull()]), power(["plan":NSNull()]),
                         power(["usedCount":3]), power(plan:["seconds":2]), power(plan:["remote":false])] {
-            precondition(blocked.portion(playing: true, at: at) == nil && blocked.feederTarget == portion.target)
+            precondition(blocked.feeding(playing: true, at: at).portion == nil && blocked.feederTarget == portion.target)
         }
+        let paused = power(["canFeed":false, "reason":"未开启远程喂食"],
+                           plan: ["remote":false, "automatic":false])
+        precondition(paused.feeding(playing: true, at: at) == .paused(automatic: false))
+        precondition(paused.feederTarget == portion.target && paused.feeding(playing: true, at: at).portion == nil)
+        let waiting = power(["pending":true]).feeding(playing: true, at: at)
+        precondition(waiting.portion == nil && waiting.reason!.contains("回执"))
+        precondition(paused.feeding(playing: false, at: at).reason!.contains("喂食设置"))
+        precondition(power(plan: ["remote":false]).feeding(playing: true, at: at) == .paused(automatic: true))
+        precondition(power(["review":true], plan: ["remote":false]).feeding(playing: true, at: at).reason!.contains("现场"))
+        precondition(live.feeding(playing: true, at: at.addingTimeInterval(14.999)).portion == portion)
+        precondition(live.feeding(playing: true, at: at.addingTimeInterval(15)).reason!.contains("最新读数"))
+        precondition(live.feeding(playing: false, at: at).reason!.contains("直播"))
+        precondition(exhausted.feeding(playing: true, at: at).reason!.contains("手动"))
+        let denied = power(["canFeed":false, "reason":"今天未安排喂食"])
+        precondition(denied.feeding(playing: true, at: at) == .blocked("今天未安排喂食"))
+        print("PASS: show remote pause, review, stale data, live playback, quota and server reasons separately")
         for kind in [PowerUnit.Feeder.Action.feed, .stop] {
             try await service.requestFeeder(kind, target: portion.target, request: UUID(), pet: "one", channel: channel, token: "sample")
         }

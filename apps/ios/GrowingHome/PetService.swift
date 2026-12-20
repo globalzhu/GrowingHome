@@ -169,6 +169,25 @@ struct PowerUnit: Decodable {
       let usedCount: Int
       let manualUsed, manualLimit: Int?
     }
+    enum Availability: Equatable {
+      case ready(Portion)
+      case blocked(String)
+      case paused(automatic: Bool)
+
+      var portion: Portion? {
+        guard case .ready(let portion) = self else { return nil }
+        return portion
+      }
+      var reason: String? {
+        switch self {
+        case .ready: return nil
+        case .blocked(let reason): return reason
+        case .paused(let automatic):
+          let state = automatic ? "远程喂食已暂停，定时仍开启" : "远程和定时喂食已暂停"
+          return state + "。请管理员在电脑后台「喂食设置」中恢复。"
+        }
+      }
+    }
     let observed: Double
     let on: Bool?
     var control: Control? = nil
@@ -204,19 +223,31 @@ struct PowerUnit: Decodable {
   }
 
   // Only a fresh, authorized read may enable a new pulse. Stop is independent.
-  func portion(playing: Bool, at date: Date) -> Feeder.Portion? {
-    guard playing, let feeder, feeder.power(at: date) == false,
-          let target = feederTarget, let control = feeder.control, control.canFeed,
-          !control.pending, !control.review, control.pulse == 1,
-          let plan = control.plan, plan.remote, plan.seconds == 1,
-          control.usedCount >= 0, control.usedCount < plan.dailyLimit else { return nil }
-    if let used = control.manualUsed, let limit = control.manualLimit {
-      guard used >= 0, used < limit, used < plan.dailyLimit - plan.reservedCount else { return nil }
-    } else if plan.reservedCount > 0 {
-      return nil
+  func feeding(playing: Bool, at date: Date) -> Feeder.Availability {
+    guard let feeder, let target = feederTarget, let control = feeder.control else {
+      return .blocked("喂食器仅支持查看状态")
     }
-    return .init(target: target, plan: plan, usedCount: control.usedCount,
-                 manualUsed: control.manualUsed, manualLimit: control.manualLimit)
+    if control.review { return .blocked("上次操作需要管理员现场核实，喂食已暂停") }
+    if control.pending { return .blocked("正在等待设备回执，请勿重复投喂") }
+    guard let plan = control.plan else { return .blocked("请管理员在电脑后台设置喂食计划") }
+    guard plan.remote else { return .paused(automatic: plan.automatic) }
+    guard let on = feeder.power(at: date) else { return .blocked("暂无最新读数，正在自动刷新") }
+    guard !on else { return .blocked("请先确认喂食器已关停") }
+    guard playing else { return .blocked("直播画面恢复后才能喂食") }
+    guard control.canFeed else { return .blocked(control.reason) }
+    guard control.pulse == 1, plan.seconds == 1 else { return .blocked("尚未确认设备支持 1 秒点动") }
+    guard control.usedCount >= 0, control.usedCount < plan.dailyLimit else {
+      return .blocked("今日喂食次数已用完")
+    }
+    if let used = control.manualUsed, let limit = control.manualLimit {
+      guard used >= 0, used < limit, used < plan.dailyLimit - plan.reservedCount else {
+        return .blocked("今日手动喂食次数已用完")
+      }
+    } else if plan.reservedCount > 0 {
+      return .blocked("手动剩余次数待核实，定时餐已预留")
+    }
+    return .ready(.init(target: target, plan: plan, usedCount: control.usedCount,
+                        manualUsed: control.manualUsed, manualLimit: control.manualLimit))
   }
 }
 
