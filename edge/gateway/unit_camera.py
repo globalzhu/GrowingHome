@@ -157,13 +157,13 @@ class AdaptiveVideo:
             backup["rtsp"] = camera._replace(path="/stream2").geturl()
         self.profiles = [config]
         previous = dict(config, max_video_width=width, max_video_kbps=kbps)
-        for limit, rate in ((1280, 1300), (854, 560), (640, 280)):
+        for limit, rate in ((1280, 1300), (854, 560), (640, 280), (426, 128)):
             candidate = dict(backup, max_video_width=min(width, limit), max_video_kbps=min(kbps, rate))
             if candidate != previous:
                 self.profiles.append(candidate)
                 previous = candidate
         self.level = 0
-        # A failed attempt to resume 2K must not keep a recovered uplink at 360p.
+        # A failed attempt to resume 2K must not hold back the lower profiles.
         self.cooldowns = [300 if i == 0 else 90 for i in range(len(self.profiles) - 1)]
         self.reset()
 
@@ -188,10 +188,13 @@ class AdaptiveVideo:
               file=sys.stderr, flush=True)
         return True
 
-    def error(self):
+    def error(self, elapsed=0):
         self.stable = None
         self.failures += 1
-        # During an outage, avoid repeatedly restarting the RTSP connection.
+        # The server expires the channel after 18 s. If one failure already
+        # cost two segments, leave time to reopen RTSP and publish again.
+        if elapsed >= 4:
+            return self.lower("prolonged upload failure", outage=True)
         return self.failures >= 2 and self.lower("repeated upload errors", outage=True)
 
     def ack(self, now, seconds, upload, gap, skipped):
@@ -305,7 +308,7 @@ def relay(config, fixture=None, adaptive=None):
                     raise
                 except OSError:
                     retries += 1
-                    if adaptive and adaptive.error():
+                    if adaptive and adaptive.error(time.monotonic() - started):
                         return True
                     time.sleep(retry_delay)
                     # A PUT may already have spent five seconds timing out.
