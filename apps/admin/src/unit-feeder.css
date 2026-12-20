@@ -53,3 +53,50 @@
 .unit-feeder button.feed-stop:hover {
   background: #822b1e;
 }
+.unit-feeder .feed-history {
+  border-top: 1px solid var(--equip-line);
+  padding-top: 10px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.unit-feeder .feed-history button {
+  font-size: 13px;
+  padding: 5px 10px;
+  min-height: 32px;
+}
+.unit-feeder .feed-history button:first-of-type {
+  margin-left: auto;
+}
+.unit-feeder .feed-log {
+  overflow: auto;
+  max-height: 350px;
+  border: 1px solid var(--equip-line);
+  border-radius: 9px;
+}
+.unit-feeder .feed-log table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  white-space: nowrap;
+  text-align: left;
+}
+.unit-feeder .feed-log :is(th, td) {
+  padding: 7px 12px;
+}
+.unit-feeder .feed-log th {
+  position: sticky;
+  top: 0;
+  background: #eff6f1;
+  font-size: 13px;
+  font-weight: 600;
+}
+.unit-feeder .feed-log tr + tr td {
+  border-top: 1px solid var(--equip-line);
+}
+.unit-feeder .feed-log tbody tr:hover {
+  background: #f5f9f6;
+}
+.unit-feeder .feed-log small {
+  font-size: 12px;
+}

@@ -99,6 +99,88 @@ async function active(sql: SQL, kit: string) {
 function overdue(r: Run, now: number) {
   return Number(r.expires_ms) + (r.status === "sent" ? freshMs : 0) <= now;
 }
+
+// A late receipt must still belong to the original unit and physical
+// pairing. Keep this local identifier out of the staff and mobile payloads.
+const timingSource = (f: Monitor) =>
+  sha(JSON.stringify([f.kit_id, f.asset, f.device]));
+
+export async function recordReadbacks(sql: SQL, f: Monitor, sample: Sample) {
+  const receipt = sample.receipt;
+  if (!receipt?.timing || receipt.status === "blocked") return;
+  const { onAt, offAt, durationMs } = receipt.timing;
+  if (onAt === null && offAt === null) return;
+  const [r] = await sql(
+    `select sent_ms,expires_ms,on_ms,off_ms from gh_feeder_runs
+     where kit_id=$1 and id=$2 and kind='feed' and sent_ms is not null
+       and timing_source=$3 and status in ('off','unknown')`,
+    [f.kit_id, receipt.id, timingSource(f)],
+  );
+  if (!r) return;
+  // Allow the same 2s of clock skew as ingress. A delayed upload does not
+  // extend the original pulse and readback window.
+  const earliest = Number(r.sent_ms) - 2000;
+  const latest = Math.min(sample.at, Number(r.expires_ms) + freshMs);
+  if (
+    (onAt !== null &&
+      (onAt < earliest ||
+        onAt > latest ||
+        onAt > Number(r.expires_ms) + 2000 ||
+        (r.on_ms !== null && onAt !== Number(r.on_ms)))) ||
+    (offAt !== null &&
+      (offAt < earliest ||
+        offAt > latest ||
+        (r.off_ms !== null && offAt !== Number(r.off_ms))))
+  )
+    return;
+  const start = onAt ?? (r.on_ms === null ? null : Number(r.on_ms));
+  const end = offAt ?? (r.off_ms === null ? null : Number(r.off_ms));
+  if (start !== null && end !== null && end < start) return;
+  // The duration comes only from the device's monotonic clock. The two
+  // wall readings guard against jumps, never serve as a substitute.
+  if (
+    durationMs !== null &&
+    (onAt === null ||
+      offAt === null ||
+      Math.abs(offAt - onAt - durationMs) > 100)
+  )
+    return;
+  await sql(
+    `update gh_feeder_runs set on_ms=coalesce(on_ms,$3),
+      off_ms=coalesce(off_ms,$4), duration_ms=coalesce(duration_ms,$5)
+      where kit_id=$1 and id=$2`,
+    [f.kit_id, receipt.id, onAt, offAt, durationMs],
+  );
+}
+
+export async function feederHistory(
+  sql: SQL,
+  kit: string,
+  now: number,
+  before?: string,
+) {
+  const rows = await sql(
+    `select id,actor='automatic' scheduled,created_ms::float8 requested,
+       sent_ms::float8 sent,on_ms::float8 started,off_ms::float8 stopped,duration_ms,
+       case when status='sent' and expires_ms<=$2 then 'unknown' else status end as status
+     from gh_feeder_runs where kit_id=$1 and kind='feed' and sent_ms is not null
+       and ($3::text is null or (sent_ms,id)<(
+         select sent_ms,id from gh_feeder_runs
+         where kit_id=$1 and kind='feed' and sent_ms is not null and id=$3))
+     order by sent_ms desc,id desc limit 30`,
+    [kit, now - freshMs, before ?? null],
+  );
+  return rows.map((r) => ({
+    id: r.id,
+    source: r.scheduled ? "automatic" : "manual",
+    requestedAt: r.requested,
+    sentAt: r.sent,
+    onAt: r.started,
+    offAt: r.stopped,
+    durationMs: r.duration_ms,
+    status: r.status,
+  }));
+}
 async function finish(sql: SQL, id: string, status: Run["status"]) {
   await sql(
     "update gh_feeder_runs set status=$2 where id=$1 and status in ('queued','sent')",
@@ -275,8 +357,8 @@ async function queue(
           slot ? slot + minute : Infinity,
         );
   await sql(
-    `insert into gh_feeder_runs(id,kit_id,revision,kind,actor,room,created_ms,expires_ms,status,slot_ms,daily_limit,gap_minutes)
-    values($1,$2,$3,$4,$5,$6,$7,$8,'queued',$9,$10,$11)`,
+    `insert into gh_feeder_runs(id,kit_id,revision,kind,actor,room,created_ms,expires_ms,status,slot_ms,daily_limit,gap_minutes,timing_source)
+    values($1,$2,$3,$4,$5,$6,$7,$8,'queued',$9,$10,$11,$12)`,
     [
       id,
       f.kit_id,
@@ -289,6 +371,7 @@ async function queue(
       slot,
       kind === "feed" ? f.plan!.dailyLimit : null,
       kind === "feed" ? f.plan!.minGapMinutes : null,
+      kind === "feed" ? timingSource(f) : null,
     ],
   );
 }

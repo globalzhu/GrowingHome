@@ -9,6 +9,7 @@ import type { Desk } from "./SupportCommon";
 import "./unit-feeder.css";
 
 type Feeder = z.infer<typeof feederStatus>;
+type Entry = Feeder["history"][number];
 type Plan = z.infer<typeof feederPlan>;
 type Action = z.infer<typeof feederAction>;
 type Choice = Action["kind"];
@@ -22,6 +23,181 @@ const clock = new Intl.DateTimeFormat("zh-CN", {
   second: "2-digit",
   hourCycle: "h23",
 });
+const date = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+const time = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  fractionalSecondDigits: 3,
+  hourCycle: "h23",
+});
+const states = {
+  sent: "等待回读",
+  off: "已回读关闭",
+  unknown: "待现场核实",
+  blocked: "设备已拦截",
+};
+
+function timestamp(ms: number | null) {
+  if (ms == null) return <small>未采集</small>;
+  return (
+    <time dateTime={new Date(ms).toISOString()}>
+      <small>{date.format(ms)}</small>
+      {time.format(ms)}
+    </time>
+  );
+}
+
+function FeedHistory({
+  desk,
+  unit,
+  history,
+}: {
+  desk: Desk;
+  unit: string;
+  history: Entry[];
+}) {
+  const [expanded, expand] = useState(false);
+  const [pages, setPages] = useState<Entry[][]>([]);
+  const [loading, setLoading] = useState(false);
+  const [notice, tell] = useState("");
+  const request = useRef(0);
+  const scroll = useRef<HTMLDivElement>(null);
+  // Freeze the first page when paging back. A newly dispatched feed must
+  // not push an entry across a page boundary while the operator is browsing.
+  const page = pages.at(-1) ?? history;
+  const updated = pages.length > 0 && pages[0][0]?.id !== history[0]?.id;
+  function show(next: Entry[][]) {
+    request.current++;
+    setPages(next);
+    setLoading(false);
+    tell("");
+    if (scroll.current) scroll.current.scrollTop = 0;
+  }
+  async function earlier() {
+    const id = ++request.current;
+    setLoading(true);
+    tell("");
+    try {
+      const result = await desk.api("unitPowerRead", undefined, unit, {
+        feederBefore: page[page.length - 1].id,
+      });
+      if (request.current !== id) return;
+      const older: Entry[] | undefined = result.feeder?.history;
+      if (!older) throw Error();
+      if (!older.length) tell("已到最早记录。");
+      else show([...(pages.length ? pages : [page]), older]);
+    } catch {
+      if (request.current === id) tell("读取失败，请重试。");
+    } finally {
+      if (request.current === id) setLoading(false);
+    }
+  }
+  if (!history.length) return <small>暂无已下发的投喂记录。</small>;
+  const live = new Map(history.map((e) => [e.id, e]));
+  return (
+    <section className="feed-history" aria-label="投喂记录">
+      <div className="feed-row">
+        <strong>{expanded ? "投喂记录" : "最近投喂"}</strong>
+        <span>北京时间</span>
+        {updated && <span>有新记录</span>}
+        {pages.length > 0 && <button onClick={() => show([])}>返回最近</button>}
+        <button
+          aria-expanded={expanded}
+          onClick={() => {
+            show([]);
+            expand(!expanded);
+          }}
+        >
+          {expanded ? "收起记录" : "展开记录"}
+        </button>
+      </div>
+      <div className="feed-log" ref={scroll}>
+        <table aria-label="投喂回读明细">
+          <thead>
+            <tr>
+              {[
+                "方式",
+                "请求时间",
+                "下发时间",
+                "开启回读",
+                "关闭回读",
+                "回读时长",
+                "状态",
+              ].map((label) => (
+                <th key={label} scope="col">
+                  {label}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {(expanded ? page : page.slice(0, 1)).map((saved) => {
+              const entry = live.get(saved.id) ?? saved;
+              const { durationMs, status } = entry;
+              return (
+                <tr key={entry.id}>
+                  <td>{entry.source === "automatic" ? "自动" : "手动"}</td>
+                  <td>{timestamp(entry.requestedAt)}</td>
+                  <td>{timestamp(entry.sentAt)}</td>
+                  <td>{timestamp(entry.onAt)}</td>
+                  <td>{timestamp(entry.offAt)}</td>
+                  <td>
+                    {durationMs == null ? (
+                      <small>未采集</small>
+                    ) : (
+                      <>
+                        <strong>{durationMs} 毫秒</strong>
+                        <small>{(durationMs / 1000).toFixed(3)} 秒</small>
+                      </>
+                    )}
+                  </td>
+                  <td>
+                    <span
+                      className="eq-status"
+                      data-tone={
+                        status === "off"
+                          ? undefined
+                          : status === "sent"
+                            ? "quiet"
+                            : "warn"
+                      }
+                    >
+                      {states[status]}
+                    </span>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      <small>
+        回读时间记录到毫秒。设备轮询和网络延迟会带来误差，实际通电时长可能有差异。
+      </small>
+      {expanded && (pages.length > 1 || page.length === 30) && (
+        <div className="feed-row">
+          <span>第 {pages.length || 1} 页</span>
+          {pages.length > 1 && (
+            <button onClick={() => show(pages.slice(0, -1))}>上一页</button>
+          )}
+          {page.length === 30 && (
+            <button disabled={loading} onClick={earlier}>
+              {loading ? "读取中…" : "查看更早"}
+            </button>
+          )}
+          {notice && <span role="status">{notice}</span>}
+        </div>
+      )}
+    </section>
+  );
+}
 const initial: Plan = {
   seconds: 1,
   dailyLimit: 1,
@@ -385,10 +561,10 @@ export function UnitFeeder({
         )}
       </div>
       <small>
-        每次通电 1
+        每次设定 1
         秒，实际克数未测。请核对出粮和现场喂食，涂鸦或手工喂食不会自动计入。
       </small>
-      {c.latest && <p>最近记录 · {c.latest}</p>}
+      {c.latest && <p>最近操作 · {c.latest}</p>}
       <div className="feed-row">
         <button
           disabled={!canFeed || !!busy || editing || !!prompt}
@@ -470,6 +646,14 @@ export function UnitFeeder({
         />
       )}
       {notice && <p role="status">{notice}</p>}
+      {feeder.history && (
+        <FeedHistory
+          key={unit}
+          desk={desk}
+          unit={unit}
+          history={feeder.history}
+        />
+      )}
     </section>
   );
 }

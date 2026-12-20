@@ -72,8 +72,9 @@ test("independent monitor preserves keeper consent, rejects invalid installation
   const { key } = await pair();
   assert.deepEqual(await pair(), { key });
   const telemetry = async () => {
-    const { control, ...reading } = (await read()).feeder;
+    const { control, history, ...reading } = (await read()).feeder;
     assert.equal(control.canFeed, false);
+    assert.deepEqual(history, []);
     return reading;
   };
   assert.deepEqual(await telemetry(), { asset, observed: 0, on: null });
@@ -633,4 +634,203 @@ test("a manual pulse crossing a reserved slot finishes before a distinct schedul
   assert.equal(await poll(5000), null);
   assert.equal((await status()).usedCount, 2);
   assert.equal((await status()).manualUsed, 1);
+});
+
+const unmeasured = { onAt: null, offAt: null, durationMs: null };
+
+test("admin history contains sent feeds only, preserves measured times and never invents a pulse length", async (t) => {
+  const { f, kit, action, save, poll, acknowledge, at } = await controls(t);
+  const history = async () =>
+    (await f.api("admin", "unitPowerRead", kit)).feeder.history;
+  at("11T10:59:40");
+  await poll();
+  await save(0, {
+    ...remote,
+    automatic: true,
+    minGapMinutes: 0,
+    times: ["11:00"],
+  });
+  const request = uuid();
+  const requestedAt = f.now;
+  await action("feed", 1, {}, 200, request);
+  assert.deepEqual(await history(), []);
+  await poll(3000);
+  const sentAt = f.now;
+  const manual = { id: request, source: "manual", requestedAt, sentAt };
+  assert.deepEqual(await history(), [
+    { ...manual, status: "sent", ...unmeasured },
+  ]);
+  const timing = { onAt: sentAt + 132, offAt: sentAt + 1090, durationMs: 957 };
+  await poll(1200, { receipt: { id: uuid(), status: "off", timing } });
+  assert.deepEqual(await history(), [
+    { ...manual, status: "sent", ...unmeasured },
+  ]);
+  await acknowledge(request, "off", {
+    receipt: { id: request, status: "off", timing },
+  });
+  await poll(5000);
+  await poll(5000);
+  const automatic = await poll(5000);
+  assert.ok(automatic);
+  const scheduled = {
+    id: automatic.id,
+    source: "automatic",
+    requestedAt: f.now,
+    sentAt: f.now,
+  };
+  const autoTiming = {
+    onAt: f.now + 96,
+    offAt: f.now + 1118,
+    durationMs: 1022,
+  };
+  await poll(1500, {
+    receipt: { id: automatic.id, status: "off", timing: autoTiming },
+  });
+  await action("stop", 0);
+  const stop = await poll();
+  await acknowledge(stop!.id);
+  assert.deepEqual(await history(), [
+    { ...scheduled, status: "off", ...autoTiming },
+    { ...manual, status: "off", ...timing },
+  ]);
+  await f.staff("keeper");
+  await f.api("keeper", "unitPowerRead", kit, {}, 403);
+});
+
+test("invalid timing never poisons OFF receipts or prevents emergency shutdown; unknown records accept partial evidence", async (t) => {
+  const { f, kit, action, status, save, poll } = await controls(t);
+  const latest = async () =>
+    (await f.api("admin", "unitPowerRead", kit)).feeder.history[0];
+  await poll();
+  await save(0, { ...remote, minGapMinutes: 0, dailyLimit: 12 });
+  for (const invalid of [
+    { onAt: "not a clock" },
+    { onAt: f.now - 60000 },
+    { offAt: f.now + 60000 },
+    { durationMs: Number.MAX_SAFE_INTEGER },
+    { durationMs: -1 },
+    { durationMs: 10 },
+    { onAt: null },
+    { offAt: null },
+  ]) {
+    await action("feed", 1);
+    const cmd = await poll();
+    const timing = {
+      onAt: f.now + 100,
+      offAt: f.now + 1085,
+      durationMs: 984,
+      ...invalid,
+    };
+    await poll(1300, { receipt: { id: cmd!.id, status: "off", timing } });
+    const item = await latest();
+    assert.equal(item.status, "off");
+    assert.equal(item.durationMs, null);
+    assert.equal((await status()).canFeed, true);
+  }
+  await action("feed", 1);
+  const cmd = await poll();
+  const onAt = f.now + 19;
+  await poll(1300, {
+    receipt: {
+      id: cmd!.id,
+      status: "unknown",
+      timing: { ...unmeasured, onAt },
+    },
+  });
+  assert.equal((await status()).review, true);
+  assert.equal((await latest()).onAt, onAt);
+  assert.equal((await latest()).offAt, null);
+  assert.equal((await latest()).durationMs, null);
+  await action("stop", 0);
+  const shutdown = await poll(20, {
+    receipt: {
+      id: cmd!.id,
+      status: "off",
+      timing: { onAt: 3, offAt: 1, durationMs: 4 },
+    },
+  });
+  assert.equal(shutdown?.kind, "stop");
+  assert.equal((await latest()).status, "unknown");
+});
+
+test("delayed timing after lost replies, a review and preemption fills only original blanks and never clears the lock", async (t) => {
+  const { f, kit, action, status, save, poll } = await controls(t);
+  const history = async () =>
+    (await f.api("admin", "unitPowerRead", kit)).feeder.history;
+  const plan = { ...remote, minGapMinutes: 0 };
+  await poll();
+  await save(0, plan);
+  await action("feed", 1);
+  const lost = await poll();
+  const first = { onAt: f.now + 108, offAt: f.now + 1137, durationMs: 1029 };
+  f.advance(24000);
+  assert.equal((await history())[0].status, "unknown");
+  await poll();
+  await action("review", 2);
+  await save(3, plan);
+  await action("feed", 4);
+  const interrupted = await poll();
+  const second = { onAt: f.now + 85, offAt: f.now + 702, durationMs: 617 };
+  await action("stop", 0);
+  const stop = await poll(1300, {
+    receipt: { id: lost!.id, status: "off", timing: first },
+  });
+  assert.equal(stop?.kind, "stop");
+  await poll(1500, { receipt: { id: stop!.id, status: "off" } });
+  const supplement = (id: string, timing: object) =>
+    poll(10, { receipt: { id, status: "off", timing } });
+  await supplement(interrupted!.id, first);
+  assert.equal((await history())[0].durationMs, null);
+  await supplement(interrupted!.id, second);
+  await supplement(interrupted!.id, { ...second, durationMs: 650 });
+  const [recent, earlier] = await history();
+  assert.deepEqual([recent.id, earlier.id], [interrupted!.id, lost!.id]);
+  assert.deepEqual([recent.status, earlier.status], ["unknown", "unknown"]);
+  assert.equal(recent.durationMs, 617);
+  assert.equal(earlier.durationMs, 1029);
+  assert.equal((await status()).review, true);
+  assert.equal((await status()).usedCount, 2);
+});
+
+test("admin history paginates on (sent time, id) without accepting another unit's anchor", async (t) => {
+  const { f, kit, pair } = await fixture(t);
+  await pair();
+  const other = uuid();
+  await f.rows("insert into gh_unit_kits values($1,1,'{}')", [other]);
+  const anchor = uuid();
+  await f.rows(
+    `insert into gh_feeder_runs(id,kit_id,actor,revision,kind,status,created_ms,sent_ms,expires_ms,daily_limit,gap_minutes)
+    select gen_random_uuid()::text,$1,'admin',1,'feed','off',$2::bigint-1000,$2::bigint,$2::bigint+8000,6,0 from generate_series(1,34)
+    union all select $3,$4,'automatic',1,'feed','off',$2::bigint,$2::bigint+1,$2::bigint+8001,6,0`,
+    [kit, f.now, anchor, other],
+  );
+  const page = async (before?: string) =>
+    (
+      await f.api(
+        "admin",
+        "unitPowerRead",
+        kit,
+        {},
+        200,
+        before ? "?feederBefore=" + before : "",
+      )
+    ).feeder.history;
+  const first = await page();
+  const second = await page(first[29].id);
+  assert.equal(first.length, 30);
+  assert.equal(second.length, 4);
+  const records = [...first, ...second];
+  const ids = records.map((item) => item.id);
+  assert.equal(new Set(ids).size, 34);
+  assert.deepEqual(ids, [...ids].sort().reverse());
+  assert.equal(ids.includes(anchor), false);
+  assert.ok(
+    records.every(
+      (item) =>
+        item.durationMs === null && item.onAt === null && item.offAt === null,
+    ),
+  );
+  assert.deepEqual(await page(second[3].id), []);
+  assert.deepEqual(await page(anchor), []);
+  await f.api("admin", "unitPowerRead", kit, {}, 422, "?feederBefore=invalid");
 });

@@ -26342,6 +26342,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "feederBefore",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
           }
         ],
         "security": [
@@ -26600,13 +26609,99 @@
                                 "review",
                                 "latest"
                               ]
+                            },
+                            "history": {
+                              "maxItems": 30,
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "onAt": {
+                                    "anyOf": [
+                                      {
+                                        "type": "integer",
+                                        "exclusiveMinimum": 0,
+                                        "maximum": 9007199254740991
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "offAt": {
+                                    "anyOf": [
+                                      {
+                                        "type": "integer",
+                                        "exclusiveMinimum": 0,
+                                        "maximum": 9007199254740991
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "durationMs": {
+                                    "anyOf": [
+                                      {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "maximum": 9007199254740991
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "source": {
+                                    "type": "string",
+                                    "enum": [
+                                      "manual",
+                                      "automatic"
+                                    ]
+                                  },
+                                  "requestedAt": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "sentAt": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "status": {
+                                    "type": "string",
+                                    "enum": [
+                                      "sent",
+                                      "off",
+                                      "unknown",
+                                      "blocked"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "onAt",
+                                  "offAt",
+                                  "durationMs",
+                                  "id",
+                                  "source",
+                                  "requestedAt",
+                                  "sentAt",
+                                  "status"
+                                ],
+                                "additionalProperties": false
+                              }
                             }
                           },
                           "required": [
                             "asset",
                             "observed",
                             "on",
-                            "control"
+                            "control",
+                            "history"
                           ]
                         },
                         {

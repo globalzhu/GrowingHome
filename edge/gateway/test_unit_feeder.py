@@ -256,6 +256,44 @@ class FeederControl(unittest.TestCase):
         self.assertEqual(self.execute(), "unknown")
         self.assertEqual(self.reader.status.call_count, 2)
 
+    def test_readback_timing_requires_an_ordered_pair_and_rounds_half_up(self):
+        start = 42_000_000_000
+        for delay, wall, expected in [
+            (991_499_999, 101100, 991), (992_500_000, 101100, 993),
+            (0, 101100, None), (-1, 101100, None), (1_000_000_000, 99999, None),
+        ]:
+            with self.subTest(delay=delay, wall=wall):
+                marks = {"on": (start, 100000), "off": (start + delay, wall)}
+                self.assertEqual(feeder._timing(marks), dict(onAt=100000, offAt=wall, durationMs=expected))
+
+    @patch("unit_feeder.reporter")
+    def test_missing_readbacks_never_borrow_another_command_or_a_later_poll(self, reporter):
+        second = dict(FEED, id="09d60db6-13cb-4b81-9f58-bbd197223103")
+        blocked = dict(FEED, id="d9f57e45-22a5-4730-800e-1e1ca601eedd", seconds=2)
+        stop = dict(FEED, id="c4fbff78-dc0f-4d0c-ba30-9c404d3b901b", kind="stop", seconds=0)
+        send = reporter.return_value
+        send.side_effect = [FEED, second, blocked, stop, None]
+        sample = {"dps": READY}
+        self.reader.status.side_effect = [
+            sample, {"dps": {"1": True}}, TimeoutError("no off read"),
+            sample, TimeoutError("no on read"), sample,
+            sample, sample, sample, sample,
+        ]
+        self.clock.time_ns.side_effect = [100_091_999_999, 101_994_765_432]
+        self.clock.monotonic_ns.side_effect = [1_000_000_000, 2_900_000_000]
+        self.clock.sleep.side_effect = [None] * 4 + [KeyboardInterrupt]
+        with redirect_stderr(io.StringIO()), self.assertRaises(KeyboardInterrupt):
+            feeder.run(CONTROL, self.journal)
+        self.assertEqual([r.args[2] for r in send.call_args_list], [
+            None,
+            dict(id=FEED["id"], status="unknown", timing=dict(onAt=100091, offAt=None, durationMs=None)),
+            dict(id=second["id"], status="unknown", timing=dict(onAt=None, offAt=101994, durationMs=None)),
+            dict(id=blocked["id"], status="blocked", timing=dict(onAt=None, offAt=None, durationMs=None)),
+            dict(id=stop["id"], status="off"),
+        ])
+        self.assertEqual(self.clock.time_ns.call_count, 2)
+        self.assertEqual(self.clock.monotonic_ns.call_count, 2)
+
     @patch("unit_feeder.request.build_opener")
     def test_v2_receipt_retries_without_repeating_pulse(self, opener):
         client = opener.return_value
@@ -266,13 +304,16 @@ class FeederControl(unittest.TestCase):
         self.reader.status.side_effect = [{"dps": d} for d in (READY, {"1": True}, READY, READY, READY)]
         self.clock.sleep.side_effect = [None, None, KeyboardInterrupt]
         self.clock.time.side_effect = [100, 100, 100, 102, 107]
+        self.clock.time_ns.side_effect = [100_024_000_100, 101_009_999_999]
+        self.clock.monotonic_ns.side_effect = [150_000_000_000, 150_985_601_000]
         log = io.StringIO()
         with redirect_stderr(log), self.assertRaises(KeyboardInterrupt):
             feeder.run(CONTROL, self.journal)
         self.assertEqual(self.writer.set_status.call_count, 2)
         reports = [json.loads(c.args[0].data) for c in client.open.call_args_list]
         base = {"asset": CFG["asset"], "on": False, "v": 2, "pulse": 1}
-        receipt = {"id": FEED["id"], "status": "off"}
+        receipt = {"id": FEED["id"], "status": "off",
+                   "timing": {"onAt": 100024, "offAt": 101009, "durationMs": 986}}
         self.assertEqual(reports, [dict(base, at=100000), dict(base, at=102000, receipt=receipt),
                                    dict(base, at=107000, receipt=receipt)])
         self.assertNotIn(CFG["local_key"], log.getvalue())
@@ -289,6 +330,40 @@ class FeederControl(unittest.TestCase):
             response.read.return_value = payload
             with self.assertRaises(ValueError):
                 send(False, None)
+        self.sdk.Device.assert_not_called()
+
+    @patch("unit_feeder.reporter")
+    def test_restart_recovers_only_unsent_measurement(self, reporter):
+        pending = Path(str(self.journal) + ".receipt")
+        send = reporter.return_value
+        send.side_effect = [FEED, TimeoutError(), None]
+        self.reader.status.side_effect = [{"dps": d} for d in (READY, {"1": True}, READY, READY, READY)]
+        self.clock.time_ns.side_effect = [100_035_000_000, 101_051_000_000]
+        self.clock.monotonic_ns.side_effect = [10_000_000_000, 11_016_000_000]
+        self.clock.sleep.side_effect = [None, KeyboardInterrupt, KeyboardInterrupt]
+        with redirect_stderr(io.StringIO()), self.assertRaises(KeyboardInterrupt):
+            feeder.run(CONTROL, self.journal)
+        self.assertEqual(stat.S_IMODE(pending.stat().st_mode), 0o600)
+        self.assertNotIn(CONTROL["key"], pending.read_text())
+        self.assertNotIn(CONTROL["local_key"], pending.read_text())
+        with redirect_stderr(io.StringIO()), self.assertRaises(KeyboardInterrupt):
+            feeder.run(CONTROL, self.journal)
+        self.assertFalse(pending.exists())
+        saved = send.call_args_list[1].args[2]
+        self.assertEqual(send.call_args_list[2].args[2], saved)
+        self.assertEqual(saved["timing"], dict(onAt=100035, offAt=101051, durationMs=1016))
+        self.assertEqual(self.writer.set_status.call_count, 2)
+
+    def test_invalid_or_mismatched_saved_receipt_is_not_forwarded(self):
+        path = Path(str(self.journal) + ".receipt")
+        with redirect_stderr(io.StringIO()):
+            for payload in (FEED, {"asset": CFG["asset"], "receipt": FEED}, {"asset": "other"}):
+                path.write_text(json.dumps(payload))
+                path.chmod(0o600)
+                self.assertIsNone(feeder._pending_receipt(path, CFG["asset"]))
+            with patch("unit_feeder.os.replace", side_effect=OSError()):
+                feeder._save_receipt(str(path), CFG["asset"], {"status": "unknown"})
+            self.assertEqual(list(path.parent.iterdir()), [path])
         self.sdk.Device.assert_not_called()
 
 

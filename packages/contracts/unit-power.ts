@@ -26,6 +26,18 @@ const reading = z.strictObject({
 });
 const seconds = z.int().min(1).max(30);
 const revision = z.int().nonnegative();
+const timing = z.strictObject({
+  onAt: z.int().positive().nullable(),
+  offAt: z.int().positive().nullable(),
+  durationMs: z.int().nonnegative().nullable(),
+});
+export const feederHistoryEntry = timing.extend({
+  id: z.string(),
+  source: z.enum(["manual", "automatic"]),
+  requestedAt: z.int().nonnegative(),
+  sentAt: z.int().nonnegative(),
+  status: z.enum(["sent", "off", "unknown", "blocked"]),
+});
 export const feederSample = z.union([
   reading,
   reading.extend({
@@ -35,6 +47,8 @@ export const feederSample = z.union([
       .strictObject({
         id: z.uuid(),
         status: z.enum(["off", "unknown", "blocked"]),
+        // Diagnostic data must never invalidate a command receipt.
+        timing: timing.optional().catch(undefined),
       })
       .optional(),
   }),
@@ -87,6 +101,7 @@ export const feederStatus = z.object({
   observed: z.int().nonnegative(),
   on: z.boolean().nullable(),
   control: feederControl,
+  history: z.array(feederHistoryEntry).max(30),
 });
 export const outletStatus = z.object({
   kit: z.string(),

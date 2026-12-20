@@ -84,6 +84,13 @@ for (const [operationId, r] of Object.entries(routes)) {
     ["unadopt", "shareCertificate", "revokeCertificate"].includes(operationId)
   )
     query("certificate");
+  if (operationId === "unitPowerRead")
+    parameters.push({
+      name: "feederBefore",
+      in: "query",
+      required: false,
+      schema: { type: "string", format: "uuid" },
+    });
   if (["customers", "financeDesk"].includes(operationId)) query("q");
   if (operationId === "customers") query("pending", ["true", "false"]);
   if (operationId === "mealMessageDesk")

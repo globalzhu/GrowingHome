@@ -7,6 +7,7 @@ import os
 import re
 import stat
 import sys
+import tempfile
 import threading
 import time
 from datetime import datetime, timezone
@@ -136,7 +137,21 @@ def _fresh(cmd):
     return now < cmd["expires"] <= now + 10_000
 
 
-def shut_off(device):
+def _readback():
+    # Sample the clocks at read completion, not at command or report time.
+    return time.monotonic_ns(), time.time_ns() // 1_000_000
+
+
+def _timing(readbacks):
+    start, on_at = readbacks.get("on", (None, None))
+    end, off_at = readbacks.get("off", (None, None))
+    elapsed = None
+    if start is not None and end is not None and end > start and off_at >= on_at:
+        elapsed = (end - start + 500_000) // 1_000_000
+    return {"onAt": on_at, "offAt": off_at, "durationMs": elapsed}
+
+
+def shut_off(device, readbacks=None):
     """Always attempt an independent read, even after a lost OFF write."""
     sent = False
     try:
@@ -145,12 +160,15 @@ def shut_off(device):
     except Exception:
         pass
     try:
-        return probe(device).get("1") is False and sent
+        off = probe(device).get("1") is False
+        if off and readbacks is not None:
+            readbacks["off"] = _readback()
+        return off and sent
     except Exception:
         return False
 
 
-def execute(device, cmd, pulse, journal):
+def execute(device, cmd, pulse, journal, readbacks=None):
     if not _valid_command(cmd) or not _fresh(cmd):
         return "blocked"
     if cmd["kind"] == "stop":
@@ -167,7 +185,7 @@ def execute(device, cmd, pulse, journal):
         nonlocal closed
         with lock:
             if closed is None:
-                closed = shut_off(device)
+                closed = shut_off(device, readbacks)
 
     timer = threading.Timer(1, cutout)
     started = observed = False
@@ -184,6 +202,8 @@ def execute(device, cmd, pulse, journal):
             started = True
             sent = relay.set_status(True, switch=1, nowait=True) is None
         if sent and probe(dict(device, timeout_s=0.4)).get("1") is True:
+            if readbacks is not None:
+                readbacks["on"] = _readback()
             observed = True
             timer.join()
     except Exception:
@@ -201,6 +221,51 @@ def _log(message):
     print(datetime.now(timezone.utc).isoformat(timespec="seconds"), message, file=sys.stderr, flush=True)
 
 
+def _pending_receipt(path, asset):
+    """Recover only a measurement, never a command to execute."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "r", encoding="utf-8") as stream:
+            if not _private_file(stream) or os.fstat(fd).st_size > 1024:
+                raise ValueError
+            record = json.load(stream, object_pairs_hook=_unique)
+        receipt = record["receipt"]
+        timing = receipt["timing"]
+        if (record["asset"] != asset or set(receipt) != {"id", "status", "timing"}
+                or not COMMAND_ID.fullmatch(receipt["id"])
+                or receipt["status"] not in ("off", "blocked", "unknown")
+                or set(timing) != {"onAt", "offAt", "durationMs"}
+                or not all(v is None or (type(v) is int and 0 <= v < 2**53)
+                           for v in timing.values())):
+            raise ValueError
+        return receipt
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        _log("喂食器上次计时回执无法恢复，请核对后台记录")
+        return None
+
+
+def _save_receipt(path, asset, receipt):
+    # Only one command can be outstanding. The next report acknowledges it
+    # before another pulse can be issued. Keep the result across restarts.
+    staged = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", dir=os.path.dirname(path) or ".", delete=False) as f:
+            staged = f.name
+            json.dump({"asset": asset, "receipt": receipt}, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(staged, path)
+    except OSError:
+        if staged:
+            try:
+                os.unlink(staged)
+            except OSError:
+                pass
+        _log("喂食器计时回执暂存失败，将继续从内存上报")
+
+
 def run(cfg, journal=None):
     device = device_settings(cfg)
     send = reporter(cfg)
@@ -208,7 +273,8 @@ def run(cfg, journal=None):
     last_issue = None
     next_log = 0
     reported = False
-    receipt = None
+    pending = os.fspath(journal) + ".receipt" if cfg.get("control") and journal else None
+    receipt = _pending_receipt(pending, cfg["asset"]) if pending else None
     while True:
         issue = "设备读取失败"
         try:
@@ -221,11 +287,23 @@ def run(cfg, journal=None):
             if cfg.get("control"):
                 pulse = pulse_seconds(raw)
                 cmd = send(on, pulse, receipt)
+                if pending and receipt and "timing" in receipt:
+                    try:
+                        os.unlink(pending)
+                    except FileNotFoundError:
+                        pass
+                    except OSError:
+                        _log("喂食器已上报，未能清理本地计时回执")
                 receipt = None
                 if cmd:
                     issue = "指令执行结果待核对"
                     receipt = {"id": cmd["id"], "status": "unknown"}
-                    receipt["status"] = execute(device, cmd, pulse, journal)
+                    readbacks = {} if cmd["kind"] == "feed" else None
+                    receipt["status"] = execute(device, cmd, pulse, journal, readbacks)
+                    if readbacks is not None:
+                        receipt["timing"] = _timing(readbacks)
+                        if pending:
+                            _save_receipt(pending, cfg["asset"], receipt)
             else:
                 send(on)
         except Exception:

@@ -57,7 +57,8 @@ try {
   const context = await browser.newContext({
     viewport: { width: 1366, height: 900 },
     locale: "zh-CN",
-    timezoneId: "Asia/Shanghai",
+    // Ensure the staff view always renders Beijing time, even on a UTC desktop.
+    timezoneId: "UTC",
   });
   const page = await context.newPage();
   context.setDefaultTimeout(12000);
@@ -168,6 +169,7 @@ try {
   await button("设备开关").click();
   const panel = page.getByRole("region", { name: "自动喂食器" });
   await panel.waitFor();
+  await panel.getByText("暂无已下发的投喂记录。").waitFor();
   const feed = button("喂食 1 秒");
   assert.ok(await feed.isDisabled());
   await button("喂食设置").click();
@@ -200,8 +202,21 @@ try {
     const start = await report();
     assert.ok(start && start.kind === "feed" && start.seconds === 1);
     assert.equal(await report(), null);
+    const onAt = now;
+    if (i === 4) now += 1057;
+    const timing = {
+      onAt: i >= 3 ? onAt : null,
+      offAt: now,
+      durationMs: i === 4 ? 1056 : null,
+    };
     assert.equal(
-      await report({ receipt: { id: start.id, status: "off" } }),
+      await report({
+        receipt: {
+          id: start.id,
+          status: "off",
+          timing: i > 1 ? timing : undefined,
+        },
+      }),
       null,
     );
     await panel
@@ -210,6 +225,12 @@ try {
   }
   await panel.getByText(/已达今日手动喂食上限/).waitFor();
   assert.ok(await feed.isDisabled());
+  const log = panel.getByRole("table", { name: "投喂回读明细" });
+  const rows = log.locator("tbody tr");
+  await log.getByText("1056 毫秒").waitFor();
+  assert.equal(await rows.count(), 1);
+  await log.getByText("1.056 秒").waitFor();
+  await log.getByText("手动", { exact: true }).waitFor();
   if (shots) await panel.screenshot({ path: join(shots, "consumed.png") });
   await button("紧急关停并暂停").click();
   await panel.getByText(/已请求关停/).waitFor();
@@ -218,9 +239,85 @@ try {
   assert.equal(await report({ receipt: { id: stop.id, status: "off" } }), null);
   await panel.getByText("自动已暂停").waitFor();
   assert.ok(await feed.isDisabled());
+  await button("展开记录").click();
+  assert.equal(await rows.count(), 4, "A stop is not a feed");
+  assert.equal(
+    await rows.nth(1).getByText("未采集").count(),
+    1,
+    "Do not infer duration from timestamps",
+  );
+  assert.equal(await rows.nth(2).getByText("未采集").count(), 2);
+  assert.equal(await rows.nth(3).getByText("未采集").count(), 3);
+
+  // Fill the cursor boundary in the transient database only. Include a
+  // midnight transition and a zero-duration sample (distinct from missing).
+  const midnight = Date.parse("2020-01-01T15:59:59.980Z");
+  const seed = async (at: number, count: number) =>
+    db.tx(async (sql) => {
+      for (let i = 0; i < count; i++) {
+        const t = at - i * 86400000;
+        await sql(
+          `insert into gh_feeder_runs(id,kit_id,revision,kind,actor,status,created_ms,sent_ms,expires_ms,daily_limit,gap_minutes,on_ms,off_ms,duration_ms)
+        values ($1,$2,1,'feed','automatic','off',$3,$4,$5,6,0,$6,$7,$8)`,
+          [
+            uuid(),
+            kit,
+            t - 100,
+            t - 90,
+            t + 12000,
+            t,
+            t + (i ? 0 : 1038),
+            i ? 0 : 1037,
+          ],
+        );
+      }
+    });
+  await seed(midnight, 27);
+  const more = button("查看更早");
+  await more.waitFor();
+  assert.equal(await rows.count(), 30);
+  const automatic = rows.nth(4);
+  await automatic.getByText("自动", { exact: true }).waitFor();
+  assert.match(
+    await automatic.locator("td").nth(3).innerText(),
+    /2020\/01\/01\s*23:59:59\.980/,
+  );
+  assert.match(
+    await automatic.locator("td").nth(4).innerText(),
+    /2020\/01\/02\s*00:00:01\.018/,
+  );
+  await automatic.getByText("1037 毫秒").waitFor();
+  await rows.nth(5).getByText("0.000 秒").waitFor();
+  assert.ok(
+    await log.evaluate(
+      (t) => t.scrollWidth <= t.parentElement!.clientWidth + 1,
+    ),
+  );
+  if (shots) await panel.screenshot({ path: join(shots, "history.png") });
+  const [older] = await Promise.all([
+    page.waitForResponse((r) => r.url().includes("?feederBefore=")),
+    more.click(),
+  ]);
+  assert.equal(older.status(), 200);
+  await panel.getByText("第 2 页").waitFor();
+  assert.equal(await rows.count(), 1);
+  await seed(now + 100, 1);
+  await panel.getByText("有新记录").waitFor();
+  assert.equal(
+    await rows.count(),
+    1,
+    "Live updates must not reset older pages",
+  );
+  await button("上一页").click();
+  assert.equal(await rows.count(), 30);
+  await rows.first().getByText("1056 毫秒").waitFor();
+  await button("返回最近").click();
+  await rows.first().getByText("1037 毫秒").waitFor();
+  await button("收起记录").click();
+  assert.equal(await rows.count(), 1);
   assert.deepEqual(errors, []);
   console.log(
-    "PASS isolated feeder registration, hardware gate, schedule, single delivery, quota, stop and pause",
+    "PASS isolated feeder setup, quota, stop, Beijing millisecond readbacks, missing samples and cursor navigation",
   );
 } finally {
   await browser?.close();

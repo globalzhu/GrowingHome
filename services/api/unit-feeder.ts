@@ -11,7 +11,9 @@ import {
   control,
   current,
   dispatch,
+  feederHistory,
   freshMs,
+  recordReadbacks,
   type Monitor,
 } from "./feeder-control";
 import { z } from "zod";
@@ -92,7 +94,7 @@ export async function pairFeeder(c: Context) {
   return { key };
 }
 
-export async function feederStatus(sql: SQL, kit: string, now: number) {
+export async function feederMonitor(sql: SQL, kit: string, now: number) {
   const [f] = await sql<Monitor>(
     "select * from gh_unit_feeder where kit_id=$1",
     [kit],
@@ -105,6 +107,17 @@ export async function feederStatus(sql: SQL, kit: string, now: number) {
     on: current(f, now) ? f.switch_on : null,
     control: await control(sql, f, installed.scope, now),
   };
+}
+
+export async function feederStatus(
+  sql: SQL,
+  kit: string,
+  now: number,
+  before?: string,
+) {
+  const monitor = await feederMonitor(sql, kit, now);
+  if (!monitor) return null;
+  return { ...monitor, history: await feederHistory(sql, kit, now, before) };
 }
 
 export async function adminFeeder(c: Context) {
@@ -166,11 +179,15 @@ export async function feederReport(
     [f.kit_id, at, on, installed.selected, pulse, now],
   );
   if (!rows.length) deny(409, "FEEDER_STALE");
-  return dispatch(
+  const reply = await dispatch(
     sql,
     { ...f, observed_ms: at, switch_on: on, pulse },
     installed.scope,
     now,
     v2,
   );
+  // A delayed receipt can supplement an uncertain record, but must never
+  // settle it again, change quota, or unlock the controller.
+  if (v2?.receipt?.timing) await recordReadbacks(sql, f, v2);
+  return reply;
 }

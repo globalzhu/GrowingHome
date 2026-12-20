@@ -5,7 +5,7 @@ import type { SQL, Row } from "./db";
 import { activeProfiles } from "./trial-people";
 import { publishedUnitCamera } from "./unit-live";
 import { runDue, settleRuns, suspend } from "./keeper-routine";
-import { adminFeeder, feederStatus, pairFeeder } from "./unit-feeder";
+import { adminFeeder, feederMonitor, feederStatus, pairFeeder } from "./unit-feeder";
 
 export const labels = ["加热器", "氧气泵", "照明灯"];
 const plans = ["GH-039", "GH-027", "GH-044", "GH-045"];
@@ -125,11 +125,14 @@ export async function powerAdmin(op: string, c: Context) {
   if (op === "unitPowerFeederAction") return adminFeeder(c);
   if (op === "unitPowerFeederPair") return pairFeeder(c);
   const [p] = await c.sql(units + " where p.kit_id=$1", [kit]);
-  if (op === "unitPowerRead")
+  if (op === "unitPowerRead") {
+    const before = z.uuid().toLowerCase().optional().safeParse(c.query.feederBefore);
+    if (!before.success) deny(422, "INVALID_QUERY");
     return {
       unit: p ? await status(c.sql, p, c.now) : null,
-      feeder: await feederStatus(c.sql, kit, c.now),
+      feeder: await feederStatus(c.sql, kit, c.now, before.data),
     };
+  }
   if (op === "unitPowerPair") {
     if (
       (
@@ -251,7 +254,7 @@ export async function memberPower(
           const unit = await status(sql, p, now);
           // Only expose telemetry to the operator in this published room.
           // Never include the physical asset or Tuya identifier on mobile.
-          const feeder = room && (await feederStatus(sql, p.kit_id, now));
+          const feeder = room && (await feederMonitor(sql, p.kit_id, now));
           return {
             ...unit,
             ...(feeder && {
