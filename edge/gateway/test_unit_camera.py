@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import re
@@ -21,6 +22,23 @@ def playlist(*sequences):
 
 
 class Capture(unittest.TestCase):
+    @patch("unit_camera.time.time", return_value=16 * 3600 + 15)
+    def test_water_label_uses_sample_time_even_at_constant_temperature(self, clock):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root, "water.json")
+            config = dict(water_state=state, water_asset="probe")
+
+            def label(offset, celsius=22.625, asset="probe"):
+                state.write_text(json.dumps(dict(at=(16 * 3600 + offset) * 1000,
+                                                 celsius=celsius, asset=asset)))
+                return camera.water_label(config)
+
+            self.assertEqual(label(-1), "水温  22.6 °C  采于 23:59:59")
+            self.assertEqual(label(9), "水温  22.6 °C  采于 00:00:09")
+            self.assertEqual(label(15, 22.75), "水温  22.8 °C  采于 00:00:15")
+            for invalid in (label(-15), label(16), label(15, 85), label(15, asset="other")):
+                self.assertEqual(invalid, "水温  等待探头")
+
     def test_bitrate_ceiling_and_audio_opt_in(self):
         default = camera.encoding_args({})
         self.assertEqual(default[default.index("-maxrate") + 1], "1600k")

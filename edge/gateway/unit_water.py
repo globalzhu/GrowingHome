@@ -1,11 +1,14 @@
 """Forward USB DS18B20 readings and optionally bridge a paired water controller."""
 import argparse
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
+from http.client import HTTPException
 import json
 import math
 import os
 from pathlib import Path
 import re
+import sys
 import time
 from urllib import error, request
 
@@ -17,7 +20,8 @@ def read_probe(line):
     match = re.fullmatch(rb"probe_1_c=(-?\d{1,3}\.\d{1,3})", line.strip())
     if match:
         celsius = float(match[1])
-        if math.isfinite(celsius) and -55 <= celsius <= 125:
+        # A DS18B20 can still hold its power-on value before a conversion.
+        if math.isfinite(celsius) and -55 <= celsius <= 125 and celsius != 85:
             return celsius
     return None
 
@@ -63,29 +67,87 @@ def serial_port(config, timeout):
         yield port
 
 
+class ProbeStatus:
+    """Rate-limit diagnostics without logging serial data, URLs or exceptions."""
+    def __init__(self, label):
+        self.label = label
+        self.warn_at = 0
+        self.failed = False
+
+    def report(self, issue=None):
+        if issue:
+            now = time.monotonic()
+            if now < self.warn_at:
+                return
+            self.warn_at = now + 60
+        elif not self.failed:
+            return
+        self.failed = bool(issue)
+        print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), self.label + (issue or "已恢复"),
+              file=sys.stderr, flush=True)
+
+
+def probe_readings(config):
+    """Only reopen the read-only port. A paired controller has its own lifecycle."""
+    usb = ProbeStatus("水温 USB 采集")
+    while True:
+        try:
+            with serial_port(config, 1) as port:
+                last = time.monotonic()
+                for line in lines(port, max_age=2):
+                    now = time.monotonic()
+                    celsius = read_probe(line)
+                    if celsius is not None:
+                        last = now
+                        usb.report()
+                    elif now - last >= 30:
+                        usb.report("连续 30 秒无有效读数，将重连")
+                        break
+                    yield celsius
+        except PermissionError:
+            raise
+        except OSError:
+            usb.report("连接失败，将重试")
+        yield None
+        time.sleep(3)
+
+
 def collect(config, state):
-    """The original temperature-only mode never writes to the serial port."""
+    """Keep sampling during slow HTTPS requests. No backlog or replay."""
     send = temperature_api(config)
-    with serial_port(config, 2) as port:
-        while True:
-            celsius = read_probe(port.readline(256))
-            if celsius is None:
-                continue
-            body = sample(config, state, celsius)
-            try:
-                send(body)
-            except PermissionError:
-                raise
-            except OSError:
-                pass  # Never replay samples after outages.
+    cloud = ProbeStatus("水温云端上报")
+    pending = None
+    with ThreadPoolExecutor(max_workers=1) as worker, closing(probe_readings(config)) as readings:
+        for celsius in readings:
+            if pending is not None and pending.done():
+                try:
+                    pending.result()
+                except PermissionError:
+                    raise
+                except (OSError, HTTPException):
+                    cloud.report("失败，请检查网络和配对配置")
+                else:
+                    cloud.report()
+                pending = None
+            if celsius is not None:
+                body = sample(config, state, celsius)
+                if pending is None:
+                    pending = worker.submit(send, body)
 
 
-def lines(port):
+def lines(port, max_age=None):
     # A timed read may split a USB line. Drop the whole of any oversized frame.
     buf = bytearray()
     overflow = False
+    started = None
     while True:
         part = port.readline(awc.MAX_FRAME)
+        if max_age is not None and part:
+            now = time.monotonic()
+            if started is None:
+                started = now
+            elif now - started >= max_age:
+                overflow = True  # Discard the late tail through its newline.
         if not overflow:
             buf.extend(part)
             overflow = len(buf) > awc.MAX_FRAME
@@ -94,6 +156,7 @@ def lines(port):
                 yield bytes(buf)
             buf.clear()
             overflow = False
+            started = None
         else:
             yield b""  # Bound direct stop waits even on a quiet or noisy link.
 

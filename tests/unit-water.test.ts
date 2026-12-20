@@ -14,7 +14,7 @@ test("unit water accepts fresh bound USB samples, preserves latest, and revokes 
     host = "petgrowing.com";
   const camera = "GH-005-0001",
     probe = "GH-015-0001",
-    now = Date.now();
+    now = Date.UTC(2026, 11, 20, 16, 5);
   const env = {
     local: false,
     secret,
@@ -80,10 +80,16 @@ test("unit water accepts fresh bound USB samples, preserves latest, and revokes 
     assert.equal(await put(camera, now, 21), 403);
     assert.equal(await put(probe, now - 31000, 21), 422);
     assert.equal(await put(probe, now, -127), 422);
-    assert.equal(await put(probe, now, 21.125), 204);
+    // A new conversion can have exactly the same value for many polls.
+    assert.equal(await put(probe, now - 19000, 22.625), 204);
+    assert.equal(await put(probe, now - 9600, 22.625), 204);
+    assert.deepEqual(await db.tx((sql) => unitWater(sql, kit, now)), [
+      { asset: probe, at: now - 9600, celsius: 22.625 },
+    ]);
+    assert.equal(await put(probe, now, 22.75), 204);
     assert.equal(await put(probe, now - 1000, 20), 204);
     assert.deepEqual(await db.tx((sql) => unitWater(sql, kit, now)), [
-      { asset: probe, at: now, celsius: 21.125 },
+      { asset: probe, at: now, celsius: 22.75 },
     ]);
     assert.deepEqual(
       await db.tx((sql) => unitWater(sql, kit, now + 31000)),
@@ -92,7 +98,7 @@ test("unit water accepts fresh bound USB samples, preserves latest, and revokes 
     const [memory] = await db.tx((sql) =>
       sql("select detail from gh_keeper_memory where kit_id=$1", [kit]),
     );
-    assert.equal(memory.detail.water_temperature_c, 21.125);
+    assert.equal(memory.detail.water_temperature_c, 22.75);
     await db.tx((sql) =>
       sql("update gh_unit_live set channel=$1 where kit_id=$2", [uuid(), kit]),
     );

@@ -253,6 +253,94 @@ class Bridge(unittest.TestCase):
 
 
 class Temperature(unittest.TestCase):
+    def test_power_on_value_and_late_usb_fragments_are_not_readings(self):
+        for invalid in (b"85.0", b"85.000", b"-127.0", b"unavailable"):
+            self.assertIsNone(unit.read_probe(b"probe_1_c=" + invalid + b"\n"))
+        port = device(b"probe_1_c=24.1", b"25\r\n", b"probe_1_c=25.1", b"", b"25\n", b"probe_1_c=26.0\n")
+        with patch("unit_water.time") as clock:
+            clock.monotonic.side_effect = [0, 0.1, 1, 12, 13]
+            stream = unit.lines(port, max_age=2)
+            self.assertEqual([unit.read_probe(next(stream)) for _ in range(5)],
+                             [None, 24.125, None, None, 26.0])
+
+    def test_no_good_readings_reopens_exclusively_and_same_temperature_keeps_it_open(self):
+        now = 0
+        def ticks(*frames):
+            def read(_):
+                nonlocal now
+                now += 10
+                return next(inputs)
+            inputs = iter(frames)
+            return read
+
+        first, second = MagicMock(), MagicMock()
+        first.readline.side_effect = ticks(b"", b"probe_1_c=unavailable\n", b"probe_1_c=85.000\n")
+        second.readline.side_effect = ticks(*[b"probe_1_c=24.125\n"] * 4)
+        serial = Mock()
+        serial.Serial.side_effect = [first, OSError("private"), second]
+        for port in (first, second):
+            port.__enter__.return_value = port
+        with patch.dict(sys.modules, {"serial": serial}), patch("unit_water.time") as clock, \
+                patch("sys.stderr", new_callable=io.StringIO) as log:
+            clock.monotonic.side_effect = lambda: now
+            clock.strftime.return_value = "time"
+            readings = unit.probe_readings(TEMP)
+            try:
+                self.assertEqual([next(readings) for _ in range(3)], [None] * 3)
+                first.__exit__.assert_called_once()
+                self.assertIsNone(next(readings))
+                self.assertEqual([next(readings) for _ in range(4)], [24.125] * 4)
+            finally:
+                readings.close()
+            self.assertEqual(serial.Serial.call_count, 3)
+            self.assertTrue(serial.Serial.call_args.kwargs["exclusive"])
+            for port in (first, second):
+                port.reset_input_buffer.assert_called_once()
+                port.write.assert_not_called()
+                self.assertFalse(port.dtr)
+                self.assertFalse(port.rts)
+            self.assertEqual(log.getvalue().count("水温 USB 采集"), 2)
+            self.assertIn("连续 30 秒", log.getvalue())
+            self.assertIn("已恢复", log.getvalue())
+            self.assertNotIn("private", log.getvalue())
+
+    def test_slow_upload_does_not_delay_local_state_or_queue_replays(self):
+        started, release = threading.Event(), threading.Event()
+        sent = []
+        def send(body):
+            sent.append(json.loads(body))
+            started.set()
+            release.wait(2)
+
+        def readings(_):
+            yield 21.0
+            self.assertTrue(started.wait(1))
+            yield 21.0
+            yield 22.0
+            self.assertEqual(json.loads(state.read_bytes()), dict(asset=TEMP["water_asset"], at=3000, celsius=22))
+            release.set()
+
+        with TemporaryDirectory() as directory, patch("unit_water.probe_readings", readings), \
+                patch("unit_water.temperature_api", return_value=send), patch("unit_water.time") as clock:
+            state = Path(directory) / "water.json"
+            clock.time.side_effect = [1, 2, 3]
+            unit.collect(TEMP, state)
+            self.assertEqual(sent, [dict(asset=TEMP["water_asset"], at=1000, celsius=21)])
+
+    def test_cloud_failure_logging_recovery_and_terminal_auth_denial(self):
+        port = device(*[b"probe_1_c=24.125\n"] * 4, b"")
+        with TemporaryDirectory() as directory, patch("unit_water.serial_port", return_value=nullcontext(port)), \
+                patch("unit_water.ThreadPoolExecutor") as pool, patch("sys.stderr", new_callable=io.StringIO) as log:
+            submit = pool.return_value.__enter__.return_value.submit
+            submit.return_value.done.return_value = True
+            submit.return_value.result.side_effect = [OSError("private"), OSError("private"), None, PermissionError()]
+            with self.assertRaises(PermissionError):
+                unit.collect(TEMP, Path(directory) / "water.json")
+            self.assertEqual(submit.call_count, 4)
+            self.assertEqual(log.getvalue().count("上报失败"), 1)
+            self.assertEqual(log.getvalue().count("上报已恢复"), 1)
+            self.assertNotIn("private", log.getvalue())
+
     def test_legacy_probe_never_writes_usb(self):
         port = device(frame(READY), b"probe_1_c=unavailable\n", b"probe_1_c=126.0\n", b"probe_1_c=24.125\n")
         with TemporaryDirectory() as directory, patch("unit_water.serial_port", return_value=nullcontext(port)), \

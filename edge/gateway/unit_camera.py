@@ -1,5 +1,6 @@
 """Relay a unit camera to its HTTPS ingest endpoint. Requires Python 3 and FFmpeg."""
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 import http.client
 import argparse
 import json
@@ -29,12 +30,19 @@ def ingest_endpoint(endpoint, fixture=None):
     return endpoint
 
 
+BEIJING = timezone(timedelta(hours=8))
+
+
 def water_label(config):
     try:
         value = json.loads(Path(config["water_state"]).read_text())
-        age = time.time() - value["at"] / 1000
-        if value["asset"] == config["water_asset"] and 0 <= age < 30 and -55 <= value["celsius"] <= 125:
-            return f'水温  {value["celsius"]:.1f} °C'
+        at = value["at"] / 1000
+        celsius = value["celsius"]
+        if (value["asset"] == config["water_asset"] and 0 <= time.time() - at < 30
+                and -55 <= celsius <= 125 and celsius != 85):
+            # Stamp the sample itself. Video playback can lag the live reading.
+            sampled = datetime.fromtimestamp(at, BEIJING)
+            return f"水温  {celsius:.1f} °C  采于 {sampled:%H:%M:%S}"
     except (OSError, ValueError, KeyError, TypeError):
         pass
     return "水温  等待探头"
