@@ -41,9 +41,8 @@ struct UnitLivePlayer: View {
   @State private var motion = LiveMotion()
   @State private var rankExpanded = false
   @State private var framing: Bool?
-  @State private var imageSize = CGSize.zero
+  @State private var display: LiveDisplay?
   @State private var clean = false
-  @State private var playing = false
   @State private var startedChannel: String?
   @StateObject private var room = LiveSocial()
   @State private var draft = ""
@@ -55,6 +54,21 @@ struct UnitLivePlayer: View {
   @State private var more = false
   private var preview: Bool { hubPreview || enterRoom != nil }
   private var player: AVPlayer? { stream.matches(pet, token) ? stream.player : nil }
+  private var activeDisplay: LiveDisplay? {
+    guard scene == .active, let player, display?.player == ObjectIdentifier(player) else { return nil }
+    return display
+  }
+  private var imageSize: CGSize { activeDisplay?.size ?? .zero }
+  private var playing: Bool { activeDisplay?.playing == true }
+
+  private func updateDisplay(_ next: LiveDisplay) {
+    guard scene == .active, let player, next.player == ObjectIdentifier(player) else { return }
+    stream.reportDisplay(player, ready: next.ready)
+    if display != next { display = next }
+    // Keep an existing visit across quality changes. Only join on a visible frame.
+    if next.playing, startedChannel != stream.channel { startedChannel = stream.channel }
+  }
+
   private var attendance: LiveVisit? {
     guard !preview, player != nil, scene == .active, let channel = stream.channel,
           startedChannel == channel else { return nil }
@@ -62,7 +76,7 @@ struct UnitLivePlayer: View {
   }
   private var animation: Animation? { reduceMotion ? nil : .easeOut(duration: 0.18) }
   private var resolution: String? {
-    guard imageSize.width > 0, imageSize.height > 0 else { return nil }
+    guard playing, imageSize.width > 0, imageSize.height > 0 else { return nil }
     return "\(Int(imageSize.width)) × \(Int(imageSize.height))"
   }
   private var shortResolution: String? {
@@ -90,18 +104,11 @@ struct UnitLivePlayer: View {
                                   Color(red: 0.12, green: 0.10, blue: 0.09)],
                          startPoint: .topLeading, endPoint: .bottomTrailing)
         }
-        if let player, let item = player.currentItem {
-          LivePicture(player: player, mode: mode, motion: motion, look: look, preview: lookPreview)
+        if let player, player.currentItem != nil {
+          LivePicture(player: player, mode: mode, motion: motion, look: look, preview: lookPreview,
+                      onDisplay: updateDisplay)
+            .frame(width: geometry.size.width, height: geometry.size.height)
             .allowsHitTesting(false)
-            .onReceive(player.publisher(for: \.timeControlStatus)) { state in
-              guard player === stream.player else { return }
-              playing = state == .playing
-              // Count the first playback, keeping the same visit across quality changes.
-              if playing { startedChannel = stream.channel }
-            }
-            .onReceive(item.publisher(for: \.presentationSize)) { size in
-              if item === stream.player?.currentItem, size.width > 0 { imageSize = size }
-            }
         }
         if !hubPreview && !clean {
           LinearGradient(colors: [.black.opacity(0.62), .clear, .clear, .black.opacity(0.65)],
@@ -199,7 +206,7 @@ struct UnitLivePlayer: View {
     }
     .onChange(of: stream.player == nil) {
       if stream.player == nil {
-        playing = false; startedChannel = nil; panel = nil; clean = false; imageSize = .zero
+        display = nil; startedChannel = nil; panel = nil; clean = false
       }
     }
     .onChange(of: muted) { stream.setMuted(muted) }
@@ -279,8 +286,8 @@ struct UnitLivePlayer: View {
         }
       }
       HStack(spacing: 6) {
-        if playing || resolution != nil || water != nil {
-          LiveTelemetry(playing: playing && player != nil, water: water,
+        if playing || water != nil {
+          LiveTelemetry(playing: playing, water: water,
                         resolution: resolution, narrow: width < 355, shortResolution: shortResolution)
         }
         Spacer(minLength: 0)
@@ -308,7 +315,7 @@ struct UnitLivePlayer: View {
   private var previewHeader: some View {
     VStack(alignment: .leading, spacing: 8) {
       if playing || water != nil {
-        LiveTelemetry(playing: playing && player != nil, water: water, resolution: nil)
+        LiveTelemetry(playing: playing, water: water, resolution: nil)
       }
       Text(title).font(.title2.bold()).lineLimit(2)
     }.frame(maxWidth: .infinity, alignment: .leading).shadow(radius: 3)

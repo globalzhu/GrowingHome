@@ -78,7 +78,8 @@ final class LivePlayback: ObservableObject {
   @Published private(set) var switching: LiveQuality?
   @Published private(set) var ladder = LiveLadder()
   @Published private(set) var qualityNotice: String?
-  private var preferred = LiveQuality(rawValue: UserDefaults.standard.string(forKey: "live.quality") ?? "") ?? .auto
+  private let defaults: UserDefaults
+  private var preferred = LiveQuality.auto
   private var currentDirectory: URL?
   private var warmup: (player: AVPlayer, observation: AnyCancellable)?
   private var nextPoll: ContinuousClock.Instant?
@@ -90,9 +91,15 @@ final class LivePlayback: ObservableObject {
   private var deadline = Date.distantPast
   private var expiry: Task<Void, Never>?
   private var release: Task<Void, Never>?
-  private var stalledSince: Date?
+  private var displayReady = false
+  private var awaitingFirstFrame = true
+  private var lastProgress = ContinuousClock.now
   private var lastTime: Double?
   private var muted = true
+
+  init(defaults: UserDefaults = .standard) {
+    self.defaults = defaults
+  }
 
   func matches(_ pet: String, _ token: String) -> Bool {
     self.pet == pet && self.token == token
@@ -102,6 +109,15 @@ final class LivePlayback: ObservableObject {
     muted = value
     if !value { TrialMediaAudio.configurePlayback() }
     player?.isMuted = value
+  }
+
+  // The visible layer reports its own readiness. Neither a moving audio
+  // clock nor the standby player's first frame proves the room has video.
+  func reportDisplay(_ source: AVPlayer, ready: Bool) {
+    guard source === player, displayReady != ready else { return }
+    displayReady = ready
+    if ready { awaitingFirstFrame = false }
+    lastProgress = .now
   }
 
   func stop() {
@@ -127,7 +143,7 @@ final class LivePlayback: ObservableObject {
       self.player = nil
     }
     channel = nil
-    stalledSince = nil
+    displayReady = false
     lastTime = nil
     deadline = .distantPast
     if message != reason { message = reason }
@@ -137,7 +153,7 @@ final class LivePlayback: ObservableObject {
     guard !Task.isCancelled else { return }
     if !matches(pet, token) { stop() }
     // Settings can change while this shared player is idle.
-    preferred = LiveQuality(rawValue: UserDefaults.standard.string(forKey: "live.quality") ?? "") ?? .auto
+    preferred = LiveQuality(rawValue: defaults.string(forKey: "live.quality") ?? "") ?? .auto
     let id = UUID()
     owner = id
     self.pet = pet
@@ -145,7 +161,17 @@ final class LivePlayback: ObservableObject {
     release?.cancel()
     setMuted(muted)
     if deadline > Date(), player?.timeControlStatus == .paused { player?.play() }
+    // A room poll may itself be waiting on the network. Check the media
+    // independently, only while this view owns a still-valid grant.
+    let monitor = Task { [weak self] in
+      while !Task.isCancelled {
+        do { try await Task.sleep(for: .seconds(1)) } catch { return }
+        guard let self, self.owner == id else { return }
+        self.checkPlayback()
+      }
+    }
     defer {
+      monitor.cancel()
       if owner == id {
         cancelSwitch()
         player?.pause()
@@ -183,28 +209,21 @@ final class LivePlayback: ObservableObject {
         let prefix = String(path.dropLast("index.m3u8".count))
         let options = LiveLadder(room.qualities, prefix: prefix)
         if ladder != options { ladder = options }
-        let failed = player?.currentItem?.status == .failed
-        let stalled = needsRecovery()
         let renew = deadline.timeIntervalSinceNow < 20
         // A gap in the transcoder's rolling window is not a reason to
         // replace a working low-bandwidth player with the largest feed.
         let wanted: LiveQuality
-        if failed || stalled {
-          wanted = options.recovery(from: quality)
-          retryAfter = Date().addingTimeInterval(45)
-          if quality != wanted { qualityNotice = "连接不稳，暂用" + wanted.title }
-        } else if player != nil, !renew, !options.available || Date() < retryAfter {
+        if player != nil, !renew, !options.available || Date() < retryAfter {
           wanted = quality
         } else if options.supports(preferred) {
           wanted = preferred
         } else {
           wanted = options.available ? .auto : .high
         }
-        if player == nil || failed || (warmup == nil && (stalled || renew || quality != wanted)) {
-          let fresh = player == nil || failed || stalled || renew
+        if player == nil || (warmup == nil && (renew || quality != wanted)) {
+          let fresh = player == nil || renew
           prepare(wanted, directory: fresh ? directory : currentDirectory ?? directory, channel: target,
-                  end: fresh ? Date(timeIntervalSince1970: expires / 1000) : deadline,
-                  stalled: stalled, replaceImmediately: failed)
+                  end: fresh ? Date(timeIntervalSince1970: expires / 1000) : deadline)
         }
       } catch {
         guard !Task.isCancelled, owner == id else { break }
@@ -233,7 +252,7 @@ final class LivePlayback: ObservableObject {
     guard let currentDirectory, let channel, player != nil, deadline > Date(),
           ladder.supports(requested) else { return }
     preferred = requested
-    UserDefaults.standard.set(requested.rawValue, forKey: "live.quality")
+    defaults.set(requested.rawValue, forKey: "live.quality")
     retryAfter = .distantPast
     if qualityNotice != nil { qualityNotice = nil }
     if requested == quality { cancelSwitch() }
@@ -252,15 +271,17 @@ final class LivePlayback: ObservableObject {
   }
 
   private func prepare(_ mode: LiveQuality, directory: URL, channel: String, end: Date,
-                       stalled: Bool = false, replaceImmediately: Bool = false) {
+                       recovering: Bool = false) {
     cancelSwitch()
     let item = AVPlayerItem(url: directory.appendingPathComponent(mode.file))
     item.automaticallyPreservesTimeOffsetFromLive = true
-    item.preferredForwardBufferDuration = stalled ? 6 : 4
+    item.preferredForwardBufferDuration = recovering ? 6 : 4
     let next = AVPlayer(playerItem: item)
     next.automaticallyWaitsToMinimizeStalling = true
     next.isMuted = true
-    if player == nil || replaceImmediately {
+    if player == nil || recovering {
+      // Stop fetching a broken stream instead of competing with it for
+      // bandwidth. A failed replacement can itself step down on the next check.
       install(next, mode: mode, directory: directory, channel: channel, end: end)
       return
     }
@@ -284,13 +305,17 @@ final class LivePlayback: ObservableObject {
       .receive(on: DispatchQueue.main)
       .sink { [weak self, weak next] ready in
         guard let self, let next, self.warmup?.player === next, self.channel == channel else { return }
-        defer { standby.player = nil }
+        let canSwitch = ready && next.timeControlStatus == .playing && item.status == .readyToPlay
+        // Publishing the player can synchronously attach the room's layer.
+        // Detach the standby first so it cannot take video away on teardown.
+        standby.player = nil
         self.warmup = nil
         if self.switching != nil { self.switching = nil }
-        if ready, next.timeControlStatus == .playing, item.status != .failed {
+        if canSwitch {
           self.install(next, mode: mode, directory: directory, channel: channel, end: end)
         } else {
           next.pause()
+          next.replaceCurrentItem(with: nil)
           if mode != self.quality {
             self.retryAfter = Date().addingTimeInterval(30)
             self.qualityNotice = "暂时无法切换，已保留当前画质"
@@ -301,31 +326,44 @@ final class LivePlayback: ObservableObject {
     next.play()
   }
 
-  private func needsRecovery() -> Bool {
-    guard let player else { return false }
-    let now = player.currentTime().seconds
-    defer { lastTime = now }
-    if now.isFinite, let lastTime, now > lastTime + 0.05 {
-      stalledSince = nil
-    } else if stalledSince == nil {
-      stalledSince = Date()
+  private func checkPlayback() {
+    guard let player, let currentDirectory, let channel, deadline > Date() else { return }
+    let time = player.currentTime().seconds
+    let now = ContinuousClock.now
+    if displayReady, player.timeControlStatus == .playing, time.isFinite,
+       let lastTime, time > lastTime + 0.05 {
+      lastProgress = now
     }
-    return (stalledSince?.timeIntervalSinceNow ?? 0) < -9
+    lastTime = time
+    let failed = player.currentItem?.status == .failed
+    // With no lighter stream, allow a slow first buffer to finish. Once
+    // video has appeared, a later stall still uses the normal deadline.
+    let slowStart = awaitingFirstFrame && (quality == .smooth || !ladder.available)
+    let timeout: Duration = failed ? .seconds(3) : .seconds(slowStart ? 14 : 7)
+    guard now - lastProgress >= timeout, warmup == nil else { return }
+    let wanted = ladder.recovery(from: quality)
+    retryAfter = Date().addingTimeInterval(45)
+    if quality != wanted { qualityNotice = "连接不稳，暂用" + wanted.title }
+    prepare(wanted, directory: currentDirectory, channel: channel, end: deadline, recovering: true)
   }
 
   private func install(_ next: AVPlayer, mode: LiveQuality, directory: URL, channel: String, end: Date) {
     guard end > Date() else { next.pause(); return }
     expiry?.cancel()
-    player?.pause()
+    let previous = player
+    previous?.pause()
     self.channel = channel
     currentDirectory = directory
     if mode != quality { quality = mode }
     if mode == preferred, qualityNotice != nil { qualityNotice = nil }
     deadline = end
     lastTime = nil
-    stalledSince = nil
+    displayReady = false
+    awaitingFirstFrame = true
+    lastProgress = .now
     next.isMuted = muted
     player = next
+    previous?.replaceCurrentItem(with: nil)
     next.play()
     expiry = Task { [weak self] in
       do { try await Task.sleep(for: .seconds(max(0, end.timeIntervalSinceNow))) }

@@ -641,6 +641,45 @@ import Vision
         }
     }
 
+    private func checkLivePicture(_ stage: String, file: StaticString = #filePath, line: UInt = #line) {
+        // Sample the tank on both sides of the spinner, inside even the full-tank
+        // letterbox and clear of the header and chat. The fixture may barely move.
+        func visible(_ image: CGImage, at x: CGFloat) -> Bool {
+            let w = CGFloat(image.width), h = CGFloat(image.height)
+            let rect = CGRect(x: x * w, y: 0.44 * h, width: 0.24 * w, height: 0.12 * h)
+            guard let crop = image.cropping(to: rect.integral) else { return false }
+            var gray = [UInt8](repeating: 0, count: 48 * 24)
+            gray.withUnsafeMutableBytes { bytes in
+                let ctx = CGContext(data: bytes.baseAddress, width: 48, height: 24, bitsPerComponent: 8,
+                                    bytesPerRow: 48, space: CGColorSpaceCreateDeviceGray(),
+                                    bitmapInfo: CGImageAlphaInfo.none.rawValue)
+                ctx?.draw(crop, in: CGRect(x: 0, y: 0, width: 48, height: 24))
+            }
+            // Reject the near-black background gradient and isolated bright UI pixels.
+            gray.sort()
+            let bright = gray[gray.count * 9 / 10]
+            return bright > 32 && bright - gray[gray.count / 10] > 10
+        }
+        let deadline = Date().addingTimeInterval(6)
+        var consecutive = 0
+        while true {
+            let screen = XCUIScreen.main.screenshot()
+            if let image = screen.image.cgImage, visible(image, at: 0.08), visible(image, at: 0.68) {
+                consecutive += 1
+                if consecutive == 2 { return }
+            } else { consecutive = 0 }
+            if Date() >= deadline {
+                let evidence = XCTAttachment(screenshot: screen)
+                evidence.name = "unit-camera-no-picture-" + stage
+                evidence.lifetime = .keepAlways
+                add(evidence)
+                XCTFail("No visible camera image after " + stage, file: file, line: line)
+                return
+            }
+            Thread.sleep(forTimeInterval: 0.4)
+        }
+    }
+
     private func checkLiveHeader(expanded: Bool) {
         let water = app.descendants(matching: .any)["live.water"].firstMatch
         XCTAssertTrue(water.waitForExistence(timeout: 10))
@@ -847,6 +886,7 @@ import Vision
         tapInViewport(app.buttons["live.enter"])
         XCTAssertTrue(app.buttons["live.close"].waitForExistence(timeout: 8))
         XCTAssertTrue(playing.waitForExistence(timeout: 30))
+        checkLivePicture("preview-to-room")
         let env = ProcessInfo.processInfo.environment
         let port = try XCTUnwrap(env["GH_TRIAL_LOCAL_PORT"])
         let fixtureID = try XCTUnwrap(env["GH_TRIAL_FIXTURE"])
@@ -1031,6 +1071,7 @@ import Vision
                            "\(title) did not become active. Last size: \(resolution.exists ? resolution.label : "none")")
             XCTAssertTrue(playing.waitForExistence(timeout: 6))
             XCTAssertTrue(validSizes.contains(resolution.label))
+            if key == "standard" { checkLivePicture("high-to-standard") }
             capture("unit-camera-quality-" + key)
         }
         XCUIDevice.shared.orientation = .landscapeLeft

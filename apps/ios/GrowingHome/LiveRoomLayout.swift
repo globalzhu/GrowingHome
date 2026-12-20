@@ -133,12 +133,14 @@ struct LivePicture: View {
   let motion: LiveMotion
   let look: LiveLook
   let preview: LiveLookPreview
+  let onDisplay: (LiveDisplay) -> Void
   @AppStorage(LiveLook.strengthKey) private var strength = LiveLook.defaultStrength
   var body: some View {
     let crop = motion.crop
     LiveVideoSurface(player: player, fill: crop.zoom == nil && mode == .fill,
                      look: preview.comparing ? .original : look, strength: preview.draft ?? strength,
-                     horizontalFocus: crop.x, fitZoom: crop.zoom ?? mode.zoom, verticalFocus: crop.y)
+                     horizontalFocus: crop.x, fitZoom: crop.zoom ?? mode.zoom, verticalFocus: crop.y,
+                     onDisplay: onDisplay)
       .overlay {
         if motion.pinching, let zoom = crop.zoom {
           Text(String(format: "%.1f×", zoom)).font(.headline.monospacedDigit())

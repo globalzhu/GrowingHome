@@ -111,6 +111,14 @@ extension ProcessInfo {
   }
 }
 
+/// A player can advance its clock before the room's own layer has a frame.
+struct LiveDisplay: Equatable {
+  let player: ObjectIdentifier
+  let size: CGSize
+  let ready: Bool
+  let playing: Bool
+}
+
 struct LiveVideoSurface: UIViewRepresentable {
   let player: AVPlayer
   let fill: Bool
@@ -119,16 +127,19 @@ struct LiveVideoSurface: UIViewRepresentable {
   var horizontalFocus: CGFloat = 0.5
   var fitZoom: CGFloat = 1
   var verticalFocus: CGFloat = 0.5
+  let onDisplay: (LiveDisplay) -> Void
 
   func makeUIView(context: Context) -> LiveSurfaceView { LiveSurfaceView(frame: .zero) }
 
   func updateUIView(_ view: LiveSurfaceView, context: Context) {
+    view.onDisplay = onDisplay
     view.configure(player: player, fill: fill, look: strength > 0 ? look : .original,
                    strength: strength, horizontalFocus: horizontalFocus, fitZoom: fitZoom,
                    verticalFocus: verticalFocus)
   }
 
   static func dismantleUIView(_ view: LiveSurfaceView, coordinator: ()) {
+    view.onDisplay = nil
     view.configure(player: nil, fill: false, look: .original)
   }
 }
@@ -136,6 +147,8 @@ struct LiveVideoSurface: UIViewRepresentable {
 /// HLS playback and audio always stay with the existing player. The optional
 /// Metal layer only covers the player once a fresh frame has been rendered.
 final class LiveSurfaceView: UIView {
+  var onDisplay: ((LiveDisplay) -> Void)?
+  private var lastDisplay: LiveDisplay?
   private let ambient = CALayer()
   private let native = AVPlayerLayer()
   private var look = LiveLook.original
@@ -145,6 +158,8 @@ final class LiveSurfaceView: UIView {
   private var verticalFocus: CGFloat = 0.5
   private var observation: NSKeyValueObservation?
   private var sizeObservation: NSKeyValueObservation?
+  private var statusObservation: NSKeyValueObservation?
+  private var layerObservation: NSKeyValueObservation?
   private var playback: NSKeyValueObservation?
   private var preparation: Task<Void, Never>?
   private var gpu: LiveGPU?
@@ -168,6 +183,9 @@ final class LiveSurfaceView: UIView {
     ambient.magnificationFilter = .linear
     layer.addSublayer(ambient)
     layer.addSublayer(native)
+    layerObservation = native.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] _, _ in
+      DispatchQueue.main.async { [weak self] in self?.reportDisplay() }
+    }
     for name in [Notification.Name.NSProcessInfoPowerStateDidChange, ProcessInfo.thermalStateDidChangeNotification] {
       NotificationCenter.default.addObserver(self, selector: #selector(powerChanged), name: name, object: nil)
     }
@@ -188,13 +206,14 @@ final class LiveSurfaceView: UIView {
     guard moved || native.player !== player || self.look != look || native.videoGravity != gravity else { return }
     if native.player !== player {
       detach()
+      lastDisplay = nil
       native.player = player
       observation = player?.observe(\.currentItem, options: [.new]) { [weak self] _, _ in
-        DispatchQueue.main.async { [weak self] in self?.observePresentationSize(); self?.synchronize() }
+        DispatchQueue.main.async { [weak self] in self?.observeItem(); self?.synchronize() }
       }
-      observePresentationSize()
-      playback = player?.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
-        DispatchQueue.main.async { [weak self] in self?.updateDisplayLink() }
+      observeItem()
+      playback = player?.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] _, _ in
+        DispatchQueue.main.async { [weak self] in self?.updateDisplayLink(); self?.reportDisplay() }
       }
     }
     if moved || native.videoGravity != gravity {
@@ -216,15 +235,33 @@ final class LiveSurfaceView: UIView {
     synchronize()
   }
 
-  private func observePresentationSize() {
+  private func observeItem() {
     sizeObservation = native.player?.currentItem?.observe(\.presentationSize, options: [.new]) { [weak self] _, _ in
-      DispatchQueue.main.async { [weak self] in self?.setNeedsLayout() }
+      DispatchQueue.main.async { [weak self] in self?.setNeedsLayout(); self?.reportDisplay() }
+    }
+    statusObservation = native.player?.currentItem?.observe(\.status, options: [.initial, .new]) { [weak self] _, _ in
+      DispatchQueue.main.async { [weak self] in self?.reportDisplay() }
     }
     setNeedsLayout()
   }
 
+  // Read the current binding on the main queue. A preview leaving the window
+  // must never mark the full-screen room's shared player as unavailable.
+  private func reportDisplay() {
+    guard let onDisplay, window != nil, !bounds.isEmpty, !native.bounds.isEmpty,
+          let player = native.player, let item = player.currentItem else { return }
+    let ready = item.status == .readyToPlay && native.isReadyForDisplay
+    let display = LiveDisplay(player: ObjectIdentifier(player), size: item.presentationSize,
+                              ready: ready, playing: ready && player.timeControlStatus == .playing)
+    guard display != lastDisplay else { return }
+    lastDisplay = display
+    onDisplay(display)
+  }
+
   override func didMoveToWindow() {
     super.didMoveToWindow()
+    lastDisplay = nil
+    if window != nil { setNeedsLayout() }
     synchronize()
   }
 
@@ -262,6 +299,9 @@ final class LiveSurfaceView: UIView {
       self.viewport = next
     }
     CATransaction.commit()
+    if lastDisplay == nil, window != nil, !bounds.isEmpty {
+      DispatchQueue.main.async { [weak self] in self?.reportDisplay() }
+    }
     if extendsBackdrop != extend {
       extendsBackdrop = extend
       lastAmbient = 0

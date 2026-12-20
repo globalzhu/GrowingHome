@@ -24,11 +24,18 @@ enum TrialMediaAudio { static func configurePlayback() {} }
   }
   var online = true
   var variants = true
+  var outage = false
+  var delayNextPoll = false
   var requests = 0
   func liveRoom(pet: String, token: String) async throws -> LiveRoom {
     precondition(pet == "camera" && token == "fixture")
     requests += 1
-    let base = "live-stream/camera/"
+    if delayNextPoll {
+      delayNextPoll = false
+      try await Task.sleep(for: .seconds(9))
+      throw URLError(.timedOut)
+    }
+    let base = outage ? "live-stream/outage/" : "live-stream/camera/"
     return LiveRoom(state: online ? "live" : "offline", water: [.init(at: 1, celsius: 25)],
       channel: "channel", path: base + "index.m3u8", expires: Date().addingTimeInterval(300).timeIntervalSince1970 * 1000,
       qualities: variants ? .init(auto: base + "auto.m3u8", standard: base + "standard.m3u8", smooth: base + "smooth.m3u8",
@@ -59,16 +66,19 @@ enum TrialMediaAudio { static func configurePlayback() {} }
     checkTankFraming()
     checkLadder()
 
-    let defaults = UserDefaults.standard
-    let saved = defaults.object(forKey: "live.quality")
-    defer { defaults.set(saved, forKey: "live.quality") }
+    let suite = "LivePlaybackCheck." + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
     defaults.set("auto", forKey: "live.quality")
-    let stream = LivePlayback(), service = PetService.shared
+    let stream = LivePlayback(defaults: defaults), service = PetService.shared
     // A video-only camera requires an active display sink. The pending
     // player has no access to this layer until the switch succeeds.
     let layer = AVPlayerLayer()
     let display = stream.$player.sink { layer.player = $0 }
-    defer { display.cancel() }
+    let ready = layer.publisher(for: \.isReadyForDisplay).receive(on: DispatchQueue.main).sink { _ in
+      if let player = layer.player { stream.reportDisplay(player, ready: layer.isReadyForDisplay) }
+    }
+    defer { display.cancel(); ready.cancel() }
     var changes = 0
     let observer = stream.objectWillChange.sink { changes += 1 }
     defer { observer.cancel() }
@@ -84,13 +94,13 @@ enum TrialMediaAudio { static func configurePlayback() {} }
     defer { room.cancel() }
     try await Task.sleep(for: .milliseconds(150))
     precondition(stream.player === original && service.requests == 1)
-    try await wait { original?.timeControlStatus == .playing }
+    try await wait { original?.timeControlStatus == .playing && layer.isReadyForDisplay }
     let before = changes, count = service.requests
     try await wait { service.requests > count }
     precondition(changes == before, "Unchanged room data invalidated the UI")
     precondition(stream.ladder.source == "2K" && stream.ladder.balanced)
     stream.select(.balanced)
-    try await wait { stream.quality == .balanced }
+    try await wait { stream.quality == .balanced && layer.isReadyForDisplay }
     precondition(stream.player?.currentItem?.presentationSize == wide)
     let fixed = stream.player
     service.variants = false
@@ -104,18 +114,44 @@ enum TrialMediaAudio { static func configurePlayback() {} }
     stream.select(.smooth)
     precondition(changes == pending && stream.switching == .smooth)
     stream.select(.standard)
-    try await wait { stream.quality == .standard }
+    try await wait { stream.quality == .standard && layer.isReadyForDisplay }
     let active = stream.player
     precondition(active !== original && active?.timeControlStatus == .playing)
     stream.select(.smooth)
     try await wait { stream.switching == nil && stream.qualityNotice != nil }
-    precondition(stream.player === active && active?.timeControlStatus == .playing)
+    precondition(stream.player === active && active?.timeControlStatus == .playing && layer.isReadyForDisplay)
+    stream.select(.auto)
+    try await wait { stream.quality == .auto && layer.isReadyForDisplay }
     service.online = false
     try await wait { stream.player == nil }
     let offline = changes, polls = service.requests
     try await wait { service.requests > polls }
     precondition(changes == offline, "Unchanged offline state invalidated the UI")
-    print("Live preview reuse, idle polls, HLS switching, cancellation, timeout and viewport checks passed")
+
+    // The clock runs on audio alone. The following metadata poll also
+    // hangs, and the first recovery playlist never responds.
+    service.outage = true
+    service.online = true
+    try await wait { stream.player != nil }
+    let audio = stream.player!
+    service.delayNextPoll = true
+    try await wait { audio.timeControlStatus == .playing && audio.currentTime().seconds > 0.1 }
+    precondition(!layer.isReadyForDisplay && stream.quality == .auto)
+    let clock = audio.currentTime().seconds
+    try await wait { audio.currentTime().seconds > clock + 0.5 }
+    try await wait { stream.quality == .standard }
+    precondition(audio.currentItem == nil, "Timed-out player is still fetching media")
+    stream.reportDisplay(audio, ready: true)
+    try await wait { stream.quality == .smooth }
+    let recovered = stream.player
+    try await wait { layer.isReadyForDisplay && stream.player?.timeControlStatus == .playing }
+    precondition(stream.player === recovered, "Slow first frame was interrupted")
+    precondition(stream.player?.currentItem?.presentationSize.height == 360)
+    precondition(defaults.string(forKey: "live.quality") == "auto")
+    stream.reportDisplay(audio, ready: false)
+    try await Task.sleep(for: .seconds(8))
+    precondition(stream.player === recovered && layer.isReadyForDisplay, "Stale display callback restarted healthy playback")
+    print("Live preview reuse, HLS switching, cancellation, offline recovery, audio-only playback, stalled fallback and viewport checks passed")
   }
 
   static func checkLadder() {
