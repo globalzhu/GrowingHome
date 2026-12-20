@@ -19,7 +19,7 @@ type Reply = {
   command?: {
     id: string;
     kind: "feed" | "stop";
-    seconds: 0 | 1;
+    seconds: 0 | Plan["seconds"];
     expires: number;
   };
 };
@@ -37,6 +37,7 @@ export type Monitor = {
   observed_ms: number;
   received_ms: number;
   pulse: number | null;
+  half_second: boolean;
   switch_on: boolean | null;
 };
 type Run = {
@@ -59,6 +60,10 @@ const timeOfDay = (now: number) =>
   new Date(now + zone).toISOString().slice(11, 16);
 const dayEnd = (now: number) => startDay(now) + DAY;
 const enabled = (p: Plan | null) => !!(p?.automatic || p?.remote);
+// The physical switch always needs the 1s cutout. Only a capable edge may
+// shorten it, and losing that capability must never lengthen an approved meal.
+const supports = (f: Monitor, p: Plan | null) =>
+  f.pulse === 1 && (p?.seconds === 1 || (p?.seconds === 0.5 && f.half_second));
 const paused = (plan: Plan | null) =>
   plan && { ...plan, automatic: false, remote: false };
 export const current = (f: Monitor, now: number) =>
@@ -161,7 +166,7 @@ export async function feederHistory(
 ) {
   const rows = await sql(
     `select id,actor='automatic' scheduled,created_ms::float8 requested,
-       sent_ms::float8 sent,on_ms::float8 started,off_ms::float8 stopped,duration_ms,
+       sent_ms::float8 sent,on_ms::float8 started,off_ms::float8 stopped,duration_ms,target_ms,
        case when status='sent' and expires_ms<=$2 then 'unknown' else status end as status
      from gh_feeder_runs where kit_id=$1 and kind='feed' and sent_ms is not null
        and ($3::text is null or (sent_ms,id)<(
@@ -175,6 +180,7 @@ export async function feederHistory(
     source: r.scheduled ? "automatic" : "manual",
     requestedAt: r.requested,
     sentAt: r.sent,
+    targetMs: r.target_ms,
     onAt: r.started,
     offAt: r.stopped,
     durationMs: r.duration_ms,
@@ -281,8 +287,8 @@ function reason(
   if (f.switch_on !== false) return "喂食器尚未确认关闭";
   if (f.pulse !== 1) return "尚未确认设备支持安全的 1 秒点动";
   if (!p || !(auto ? p.automatic : p.remote)) return "未开启远程喂食";
-  if (f.approval !== scope || p.seconds !== 1)
-    return "设备或授权有变，请管理员重新确认";
+  if (!supports(f, p)) return "缸边机未确认支持当前喂食时长";
+  if (f.approval !== scope) return "设备或授权有变，请管理员重新确认";
   if (!p.weekdays.includes(weekday(now))) return "今天未安排喂食";
   if (quota.used >= Math.min(quota.ceiling ?? p.dailyLimit, p.dailyLimit))
     return "已达今日次数上限";
@@ -316,12 +322,13 @@ export async function control(
   return {
     revision: f.revision,
     pulse: current(f, now) ? f.pulse : null,
+    halfSecond: current(f, now) && f.half_second,
     plan: review ? paused(f.plan) : f.plan,
     usedCount: quota.used,
     manualUsed: quota.manual,
     manualLimit: manualLimit(f.plan, quota),
     canFeed: !why,
-    reason: why ?? "可申请喂食 1 秒",
+    reason: why ?? `可申请喂食 ${f.plan?.seconds} 秒`,
     pending,
     review,
     latest: latest ? describe(latest, now) : null,
@@ -416,7 +423,7 @@ export async function act(
         pending ||
         !current(f, now) ||
         f.switch_on !== false ||
-        f.pulse !== 1)
+        !supports(f, a.plan))
     )
       deny(409, "FEEDER_UNSAFE");
     await configure(
@@ -464,12 +471,19 @@ export async function act(
   return ok;
 }
 
-async function send(sql: SQL, r: Run, now: number): Promise<Reply> {
+async function send(
+  sql: SQL,
+  r: Run,
+  now: number,
+  plan: Plan | null,
+): Promise<Reply> {
+  if (r.kind === "feed" && !plan) return ok;
+  const seconds = r.kind === "feed" ? plan!.seconds : 0;
   const expires = Math.min(now + 8000, Number(r.expires_ms));
   const sent = await sql(
-    `update gh_feeder_runs set status='sent',sent_ms=$2,expires_ms=$3
+    `update gh_feeder_runs set status='sent',sent_ms=$2,expires_ms=$3,target_ms=$4
     where id=$1 and status='queued' and expires_ms>$2 returning id`,
-    [r.id, now, expires],
+    [r.id, now, expires, seconds === 0 ? null : seconds * 1000],
   );
   if (!sent.length) return ok;
   return {
@@ -477,7 +491,7 @@ async function send(sql: SQL, r: Run, now: number): Promise<Reply> {
     command: {
       id: r.id,
       kind: r.kind,
-      seconds: r.kind === "feed" ? 1 : 0,
+      seconds,
       expires,
     },
   };
@@ -515,9 +529,9 @@ export async function dispatch(
     } else return ok;
   }
   if (r?.kind === "stop" && r.status === "queued")
-    return sample ? send(sql, r, now) : ok;
+    return sample ? send(sql, r, now, null) : ok;
   if (f.switch_on) return alert();
-  if (enabled(f.plan) && (f.approval !== scope || f.pulse !== 1)) {
+  if (enabled(f.plan) && (f.approval !== scope || !supports(f, f.plan))) {
     await configure(sql, f, paused(f.plan), null, f.review, now);
     return ok;
   }
@@ -550,7 +564,7 @@ export async function dispatch(
       return ok;
     }
     if (due && f.plan?.reserveAutomatic) await keepSlot();
-    return send(sql, r, now);
+    return send(sql, r, now, f.plan);
   }
   if (due && f.plan?.automatic) {
     if (r) {
@@ -579,7 +593,7 @@ export async function dispatch(
     )
       return ok;
     await queue(sql, f, uuid(), "feed", "automatic", null, now, slot);
-    return send(sql, await active(sql, kit), now);
+    return send(sql, await active(sql, kit), now, f.plan);
   }
   return ok;
 }

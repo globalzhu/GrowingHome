@@ -128,6 +128,7 @@ function FeedHistory({
                 "下发时间",
                 "开启回读",
                 "关闭回读",
+                "目标时长",
                 "回读时长",
                 "状态",
               ].map((label) => (
@@ -148,6 +149,13 @@ function FeedHistory({
                   <td>{timestamp(entry.sentAt)}</td>
                   <td>{timestamp(entry.onAt)}</td>
                   <td>{timestamp(entry.offAt)}</td>
+                  <td>
+                    {entry.targetMs == null ? (
+                      <small>未记录</small>
+                    ) : (
+                      `${entry.targetMs} 毫秒`
+                    )}
+                  </td>
                   <td>
                     {durationMs == null ? (
                       <small>未采集</small>
@@ -208,6 +216,9 @@ const initial: Plan = {
   remote: false,
   reserveAutomatic: true,
 };
+const halfNote =
+  "缸边采集器以 0.5 秒为目标提前关停，硬件仍以 1 秒点动兜底。实际通电时长可能有偏差。";
+const halfUnavailable = "尚未确认缸边采集器支持 0.5 秒提前关停。";
 
 function days(plan: Plan) {
   return plan.weekdays.length === 7
@@ -233,6 +244,11 @@ function Editor({
   const [draft, setDraft] = useState(control.plan ?? initial);
   const [confirmed, setConfirmed] = useState(false);
   const active = draft.remote || draft.automatic;
+  const halfReady = control.halfSecond && ready;
+  const unavailable = draft.seconds === 0.5 && !control.halfSecond;
+  useEffect(() => {
+    if (!ready || unavailable) setConfirmed(false);
+  }, [ready, unavailable]);
   const update = (patch: Partial<Plan>) => {
     setConfirmed(false);
     setDraft((current) => ({ ...current, ...patch }));
@@ -267,7 +283,9 @@ function Editor({
                   ? "相邻两餐小于最短间隔，请检查跨日时刻。"
                   : active && !ready
                     ? "请先核实设备已关、上电默认关闭、点动为 1 秒，且没有待核实的记录。"
-                    : "";
+                    : unavailable
+                      ? halfUnavailable
+                      : "";
   return (
     <form
       className="feed-settings"
@@ -334,6 +352,29 @@ function Editor({
           />{" "}
           分钟（0 表示关停确认后可再喂）
         </label>
+      </div>
+      <div className="feed-row" role="radiogroup" aria-label="每次目标时长">
+        每次目标时长
+        {([1, 0.5] as const).map((seconds) => (
+          <label key={seconds}>
+            <input
+              type="radio"
+              name="seconds"
+              value={seconds}
+              checked={draft.seconds === seconds}
+              disabled={seconds === 0.5 && !halfReady}
+              onChange={() => update({ seconds })}
+            />
+            {seconds} 秒
+          </label>
+        ))}
+        <small>
+          {draft.seconds === 0.5
+            ? halfNote
+            : !control.halfSecond
+              ? halfUnavailable
+              : "手动喂食和定时餐使用同一时长。"}
+        </small>
       </div>
       <div className="feed-row" role="group" aria-label="允许喂食的星期">
         喂食日
@@ -405,10 +446,11 @@ function Editor({
           <input
             type="checkbox"
             checked={confirmed}
-            disabled={!ready}
+            disabled={!ready || unavailable}
             onChange={(e) => setConfirmed(e.target.checked)}
           />
-          我已核对设备点动为 1 秒、喂食日和次数，并确认涂鸦与机身没有重复定时。
+          我已核对每次目标 {draft.seconds} 秒、硬件点动 1
+          秒、喂食日和次数，并确认涂鸦与机身没有重复定时。
         </label>
       )}
       {issue && <p role="status">{issue}</p>}
@@ -440,6 +482,7 @@ export function UnitFeeder({
 }) {
   const { observed, control: c } = feeder;
   const { plan } = c;
+  const seconds = plan?.seconds ?? initial.seconds;
   const [expiredAt, expire] = useState(0);
   useEffect(() => {
     const t = setTimeout(
@@ -448,11 +491,12 @@ export function UnitFeeder({
     );
     return () => clearTimeout(t);
   }, [observed]);
-  const [prompt, setPrompt] = useState<{
-    kind: "feed" | "review";
-    revision: number;
-    count: number;
-  }>();
+  const [prompt, setPrompt] = useState<
+    {
+      revision: number;
+      count: number;
+    } & ({ kind: "feed"; seconds: Plan["seconds"] } | { kind: "review" })
+  >();
   const [editing, edit] = useState(false);
   const [notice, tell] = useState("");
   const [busy, setBusy] = useState<Choice>();
@@ -464,7 +508,8 @@ export function UnitFeeder({
       ? null
       : feeder.on;
   const ready = on === false && c.pulse === 1 && !c.pending && !c.review;
-  const canFeed = ready && c.canFeed;
+  const unavailable = seconds === 0.5 && !c.halfSecond;
+  const canFeed = ready && plan?.remote && c.canFeed && !unavailable;
   const simple = (kind: Exclude<Choice, "save">): Action => ({
     kind,
     revision: c.revision,
@@ -516,7 +561,9 @@ export function UnitFeeder({
     prompt &&
     prompt.revision === c.revision &&
     prompt.count === c.usedCount &&
-    (prompt.kind === "feed" ? canFeed : c.review && on === false && !c.pending);
+    (prompt.kind === "feed"
+      ? canFeed && prompt.seconds === seconds
+      : c.review && on === false && !c.pending);
   return (
     <section className="kit-card unit-feeder" aria-label="自动喂食器">
       <div className="feed-row">
@@ -541,6 +588,7 @@ export function UnitFeeder({
           {plan ? " / " + plan.dailyLimit : ""} 次
         </b>
         <span>{plan?.remote ? "远程已启用" : "远程已暂停"}</span>
+        {plan && <span>每次目标 {seconds} 秒</span>}
         {plan?.automatic && plan.reserveAutomatic && (
           <span>
             手动已用 {c.manualUsed} / {c.manualLimit} 次 · 定时预留{" "}
@@ -561,8 +609,8 @@ export function UnitFeeder({
         )}
       </div>
       <small>
-        每次设定 1
-        秒，实际克数未测。请核对出粮和现场喂食，涂鸦或手工喂食不会自动计入。
+        {seconds === 0.5 && !editing && halfNote}
+        实际克数未测。请核对出粮和现场喂食，涂鸦或手工喂食不会自动计入。
       </small>
       {c.latest && <p>最近操作 · {c.latest}</p>}
       <div className="feed-row">
@@ -571,12 +619,13 @@ export function UnitFeeder({
           onClick={() =>
             setPrompt({
               kind: "feed",
+              seconds,
               revision: c.revision,
               count: c.usedCount,
             })
           }
         >
-          喂食 1 秒
+          喂食 {seconds} 秒
         </button>
         <button
           className="feed-stop"
@@ -617,21 +666,30 @@ export function UnitFeeder({
       </div>
       {!canFeed && (
         <small>
-          {on === null ? "读数已过期或设备离线，请先核对现场状态。" : c.reason}
+          {on === null
+            ? "读数已过期或设备离线，请先核对现场状态。"
+            : c.reason || (unavailable && halfUnavailable)}
         </small>
       )}
       {prompt && (
         <div className="feed-row feed-prompt">
-          {prompt.kind === "feed"
-            ? plan?.automatic && plan.reserveAutomatic
-              ? "确认通电 1 秒？这会占用今天 1 次手动额度，定时餐另有预留。"
-              : "确认通电 1 秒？这会占用今天 1 次额度，可能跳过后续定时餐。"
-            : "确认已在现场核实关停和实际出粮？今天已占用的次数会保留。"}
+          {prompt.kind === "feed" ? (
+            <span>
+              确认按 {prompt.seconds} 秒的目标喂食？
+              {plan?.automatic && plan.reserveAutomatic
+                ? "这会占用今天 1 次手动额度，定时餐另有预留。"
+                : "这会占用今天 1 次额度，可能跳过后续定时餐。"}
+            </span>
+          ) : (
+            "确认已在现场核实关停和实际出粮？今天已占用的次数会保留。"
+          )}
           <button
             disabled={!canConfirm || !!busy}
             onClick={() => act(simple(prompt.kind))}
           >
-            {prompt.kind === "feed" ? "确认喂食" : "已现场核实"}
+            {prompt.kind === "feed"
+              ? `确认喂食 ${prompt.seconds} 秒`
+              : "已现场核实"}
           </button>
           <button onClick={() => setPrompt(undefined)}>取消</button>
         </div>

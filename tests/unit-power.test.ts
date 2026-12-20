@@ -241,8 +241,17 @@ test("unit adoption, outlet interlock, freshness and single delivery", async (t)
   await feederPoll({ receipt: { id: stop!.id, status: "off" } });
   await assert.rejects(action("a", "feed", room, 4), /FEEDER_BLOCKED/);
   f.advance(16 * 60000);
-  await feederPoll();
-  await admin("save", 4, { plan, confirmed: true });
+  await feederPoll({ halfSecond: true });
+  await admin("save", 4, { plan: { ...plan, seconds: 0.5 }, confirmed: true });
+  const legacy = (await read("a")).units[0].feeder!.control;
+  const modern = (await read("a", { ...room, feeder: "ms" })).units[0].feeder!.control;
+  assert.equal(legacy.plan, null);
+  assert.equal(legacy.canFeed, false);
+  assert.equal(legacy.revision, modern.revision);
+  assert.equal(modern.plan?.seconds, 0.5);
+  assert.equal(modern.halfSecond, true);
+  assert.equal(modern.canFeed, true);
+  await assert.rejects(read("a", { ...room, feeder: "unknown" }));
   await action("a", "feed", room, 5);
   await poll([false, false, true]);
   await act("a", 2);
@@ -251,7 +260,7 @@ test("unit adoption, outlet interlock, freshness and single delivery", async (t)
     adopter: null,
   });
   assert.deepEqual((await read("a")).units, []);
-  assert.equal(await feederPoll(), null);
+  assert.equal(await feederPoll({ halfSecond: true }), null);
   await assert.rejects(action("a", "stop", room, 5), /FORBIDDEN/);
   assert.equal((await poll([false, false, true])).command, null);
   f.advance(16000);

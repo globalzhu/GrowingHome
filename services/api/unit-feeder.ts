@@ -173,15 +173,16 @@ export async function feederReport(
   if (at <= now - freshMs || at > now + 2000) deny(409, "FEEDER_STALE");
   const v2 = "v" in sample ? sample : null;
   const pulse = v2?.pulse ?? null;
+  const half_second = v2?.halfSecond === true;
   const rows = await sql(
-    `update gh_unit_feeder set observed_ms=$2,switch_on=$3,kit_part=$4,pulse=$5,received_ms=$6,waiting_slot=null
+    `update gh_unit_feeder set observed_ms=$2,switch_on=$3,kit_part=$4,pulse=$5,received_ms=$6,half_second=$7,waiting_slot=null
      where kit_id=$1 and observed_ms<$2 returning kit_id`,
-    [f.kit_id, at, on, installed.selected, pulse, now],
+    [f.kit_id, at, on, installed.selected, pulse, now, half_second],
   );
   if (!rows.length) deny(409, "FEEDER_STALE");
   const reply = await dispatch(
     sql,
-    { ...f, observed_ms: at, switch_on: on, pulse },
+    { ...f, observed_ms: at, switch_on: on, pulse, half_second },
     installed.scope,
     now,
     v2,

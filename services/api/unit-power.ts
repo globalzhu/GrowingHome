@@ -225,6 +225,7 @@ export async function powerAdmin(op: string, c: Context) {
 const liveScope = z.strictObject({
   pet: z.string().regex(/^[a-zA-Z0-9-]{1,40}$/),
   channel: z.uuid(),
+  feeder: z.literal("ms").optional(),
 });
 export async function memberPower(
   sql: SQL,
@@ -255,6 +256,13 @@ export async function memberPower(
           // Only expose telemetry to the operator in this published room.
           // Never include the physical asset or Tuya identifier on mobile.
           const feeder = room && (await feederMonitor(sql, p.kit_id, now));
+          // Older iPhones decode seconds as Int. Preserve the strip and
+          // emergency stop while withholding a plan they cannot represent.
+          if (feeder && feeder.control.plan?.seconds === 0.5 && !room?.feeder) {
+            feeder.control.plan = null;
+            feeder.control.canFeed = false;
+            feeder.control.reason = "请更新懒阳窝以使用半秒喂食";
+          }
           return {
             ...unit,
             ...(feeder && {

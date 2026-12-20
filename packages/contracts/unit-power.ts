@@ -33,6 +33,7 @@ const timing = z.strictObject({
 });
 export const feederHistoryEntry = timing.extend({
   id: z.string(),
+  targetMs: z.union([z.literal(500), z.literal(1000)]).nullable(),
   source: z.enum(["manual", "automatic"]),
   requestedAt: z.int().nonnegative(),
   sentAt: z.int().nonnegative(),
@@ -43,6 +44,7 @@ export const feederSample = z.union([
   reading.extend({
     v: z.literal(2),
     pulse: seconds.nullable(),
+    halfSecond: z.boolean().optional(),
     receipt: z
       .strictObject({
         id: z.uuid(),
@@ -54,7 +56,7 @@ export const feederSample = z.union([
   }),
 ]);
 export const feederPlan = z.strictObject({
-  seconds: z.literal(1),
+  seconds: z.union([z.literal(0.5), z.literal(1)]),
   dailyLimit: z.int().min(1).max(12),
   minGapMinutes: z.int().min(0).max(1440),
   weekdays: z.array(z.int().min(1).max(7)).min(1).max(7),
@@ -66,6 +68,7 @@ export const feederPlan = z.strictObject({
 export const feederControl = z.object({
   revision,
   pulse: seconds.nullable(),
+  halfSecond: z.boolean(),
   plan: feederPlan.nullable(),
   usedCount: z.int().nonnegative(),
   manualUsed: z.int().nonnegative(),

@@ -26,9 +26,13 @@
 .unit-feeder .feed-settings input[type="number"] {
   width: 90px;
 }
-.unit-feeder .feed-settings input[type="checkbox"] {
+.unit-feeder .feed-settings :is(input[type="checkbox"], input[type="radio"]) {
   width: 18px;
   height: 18px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  accent-color: #205549;
 }
 .unit-feeder .feed-settings label,
 .unit-feeder .feed-time {

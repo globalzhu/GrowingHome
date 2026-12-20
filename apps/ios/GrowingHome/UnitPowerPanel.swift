@@ -395,7 +395,7 @@ private extension UnitPowerPanel {
   func confirmFeed(_ choice: Feeder.Portion) {
     guard showFeeder, feedConfirmation == choice else { return }
     guard availability(at: .now).portion == choice else {
-      cancelFeedConfirmation("状态或次数已变化，本次未发送。请重新确认。")
+      cancelFeedConfirmation("时长、状态或次数已变化，本次未发送。请重新确认。")
       return
     }
     submitFeeder(.feed, target: choice.target)
@@ -437,7 +437,7 @@ private extension UnitPowerPanel {
     }
     .onChange(of: state.portion) {
       if feedConfirmation != state.portion {
-        cancelFeedConfirmation("设备状态或次数已变化，本次未发送。请重新确认。")
+        cancelFeedConfirmation("时长、状态或次数已变化，本次未发送。请重新确认。")
       }
     }
   }
@@ -459,7 +459,10 @@ private extension UnitPowerPanel {
       if plan.automatic {
         Text("北京时间 · \(days(plan.weekdays))" + (plan.reservedCount > 0 ? " · 预留 \(plan.reservedCount) 次" : " · 手动和定时共用次数"))
       }
-      Text("每次 \(plan.seconds) 秒 · 克数未测" + (plan.minGapMinutes > 0 ? " · 间隔至少 \(plan.minGapMinutes) 分钟" : ""))
+      Text("每次目标 \(plan.durationLabel) · 克数未测" + (plan.minGapMinutes > 0 ? " · 间隔至少 \(plan.minGapMinutes) 分钟" : ""))
+      if plan.seconds == 0.5 {
+        Text("本地控制目标为 0.5 秒，设备的 1 秒自动关停作为兜底。")
+      }
     }
     .font(.footnote).frame(maxWidth: .infinity, alignment: .leading).petPanel()
   }
@@ -467,8 +470,12 @@ private extension UnitPowerPanel {
   func feederFeedback(_ state: Feeder.Availability) -> some View {
     VStack(alignment: .leading, spacing: 6) {
       if let choice = feedConfirmation, state.portion == choice {
-        Text("确认给本缸喂食 1 秒？").font(.headline)
-        Text("将占用 1 次手动额度，实际出粮请现场核对。")
+        Text("确认给本缸喂食 \(choice.plan.durationLabel)？").font(.headline)
+        if choice.plan.seconds == 0.5 {
+          Text("本地目标 0.5 秒，设备 1 秒兜底。克数未测，将占用 1 次手动额度。")
+        } else {
+          Text("将占用 1 次手动额度，实际出粮请现场核对。")
+        }
       } else {
         if let message = feederMessage ?? (awaitingFeederRead ? "请求已接收，正在核对设备回执。" : nil) {
           Text(message).accessibilityIdentifier("live.feeder.feedback")
@@ -501,7 +508,7 @@ private extension UnitPowerPanel {
           Text("取消").frame(width: 78, height: 50).contentShape(Rectangle())
         }.accessibilityIdentifier("live.feeder.cancel")
         Button { confirmFeed(choice) } label: {
-          Text("确认喂食 1 秒").frame(maxWidth: .infinity, minHeight: 50).contentShape(Rectangle())
+          Text("确认喂食 \(choice.plan.durationLabel)").frame(maxWidth: .infinity, minHeight: 50).contentShape(Rectangle())
         }.buttonStyle(PetActionStyle()).disabled(state.portion != choice)
           .accessibilityIdentifier("live.feeder.confirm")
       }
@@ -512,10 +519,10 @@ private extension UnitPowerPanel {
             HStack { ProgressView().controlSize(.small); Text("等待设备回执") }
           } else if case .paused = state {
             Label("远程喂食已暂停", systemImage: "pause.circle")
-          } else if state.portion == nil {
-            Label("暂不可喂食", systemImage: "lock.fill")
+          } else if let choice = state.portion {
+            Label("喂食 \(choice.plan.durationLabel)", systemImage: "fork.knife")
           } else {
-            Label("喂食 1 秒", systemImage: "fork.knife")
+            Label("暂不可喂食", systemImage: "lock.fill")
           }
         }
         .frame(maxWidth: .infinity, minHeight: 50).contentShape(Rectangle())

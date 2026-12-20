@@ -142,16 +142,25 @@ struct PowerUnit: Decodable {
   struct Feeder: Decodable {
     enum Action: String, Codable { case feed, stop }
     struct Plan: Decodable, Equatable {
-      let seconds, dailyLimit, minGapMinutes: Int
+      let seconds: Double
+      let dailyLimit, minGapMinutes: Int
       let weekdays: [Int]
       let times: [String]
       let automatic, remote: Bool
       let reserveAutomatic: Bool?
       var reservedCount: Int { automatic && reserveAutomatic == true ? times.count : 0 }
+      var durationLabel: String {
+        switch seconds {
+        case 0.5: return "0.5 秒"
+        case 1: return "1 秒"
+        default: return "时长异常"
+        }
+      }
     }
     struct Control: Decodable {
       let revision: Int
       let pulse: Int?
+      let halfSecond: Bool?
       let plan: Plan?
       let usedCount: Int
       let manualUsed, manualLimit: Int?
@@ -235,7 +244,11 @@ struct PowerUnit: Decodable {
     guard !on else { return .blocked("请先确认喂食器已关停") }
     guard playing else { return .blocked("直播画面恢复后才能喂食") }
     guard control.canFeed else { return .blocked(control.reason) }
-    guard control.pulse == 1, plan.seconds == 1 else { return .blocked("尚未确认设备支持 1 秒点动") }
+    guard control.pulse == 1 else { return .blocked("尚未确认设备支持 1 秒点动") }
+    guard plan.seconds == 0.5 || plan.seconds == 1 else { return .blocked("喂食时长异常，请管理员核对计划") }
+    if plan.seconds == 0.5 && control.halfSecond != true {
+      return .blocked("缸边机未确认支持 0.5 秒喂食")
+    }
     guard control.usedCount >= 0, control.usedCount < plan.dailyLimit else {
       return .blocked("今日喂食次数已用完")
     }
@@ -720,7 +733,7 @@ final class PetService: NSObject, URLSessionTaskDelegate {
   }
   func powerUnit(pet: String, channel: String, token: String) async throws -> PowerUnit? {
     struct Response: Decodable { let channel: String?; let units: [PowerUnit] }
-    let path = try "unit-power" + powerScope(pet: pet, channel: channel)
+    let path = try "unit-power" + powerScope(pet: pet, channel: channel) + "&feeder=ms"
     let response = try JSONDecoder().decode(Response.self, from: await send(path, token: token))
     // Never show an older server's account-wide device list in a single live room.
     guard response.channel == channel, response.units.count <= 1 else { throw Issue.api("ROOM_CHANGED") }

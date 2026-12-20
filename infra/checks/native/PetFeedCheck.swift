@@ -41,14 +41,15 @@ private final class FeedFixture: URLProtocol {
             precondition(request.value(forHTTPHeaderField:"Authorization") == "Bearer sample")
             let channel = "9e0b29ac-ef1c-464c-961f-aa61cf9679cc"
             let ticket = "3437399f-a057-4d20-b75b-609c3fe1a68a"
-            if url.query == "pet=legacy&channel=" + channel {
+            if url.query == "pet=legacy&channel=" + channel + "&feeder=ms" {
+                precondition(request.httpMethod == "GET")
                 payload = #"{"units":[]}"#
             } else {
-                precondition(url.query == "pet=one&channel=" + channel)
                 if url.path.hasSuffix("/switch") {
-                    precondition(request.httpMethod == "POST")
+                    precondition(request.httpMethod == "POST" && url.query == "pet=one&channel=" + channel)
                     payload = #"{"id":"\#(ticket)","status":"queued"}"#
                 } else {
+                    precondition(request.httpMethod == "GET" && url.query == "pet=one&channel=" + channel + "&feeder=ms")
                     payload = #"{"channel":"\#(channel)","units":[{"kit":"k","name":"缸","observed":1797212812345,"outlets":[{"outlet":1,"label":"加热器","on":false,"canStart":false},{"outlet":2,"label":"氧气泵","on":null,"canStart":false},{"outlet":3,"label":"照明灯","on":false,"canStart":true}],"latest":{"id":"\#(ticket)","status":"sent"}}]}"#
                 }
             }
@@ -174,6 +175,23 @@ private final class ScaleFeedFixture: URLProtocol {
         let portion = live.feeding(playing: true, at: at).portion!
         precondition(portion.plan.seconds == 1 && portion.usedCount == 1 && portion.plan.dailyLimit == 3)
         precondition(portion.manualLimit == nil && portion.plan.reservedCount == 0)
+        let half = power(["halfSecond":true], plan:["seconds":0.5])
+        precondition(power(plan:["seconds":0.5]).feeding(playing:true, at:at).portion == nil)
+        precondition(power(["halfSecond":false], plan:["seconds":0.5]).feeding(playing:true, at:at).portion == nil)
+        let halfChoice = half.feeding(playing:true, at:at).portion!
+        precondition(halfChoice.plan.seconds == 0.5 && halfChoice.plan.durationLabel == "0.5 秒")
+        precondition(portion.plan.durationLabel == "1 秒" && halfChoice.target == portion.target)
+        precondition(halfChoice != portion, "Changing duration must invalidate confirmation even at the same revision")
+        precondition(half.feeding(playing:true, at:at.addingTimeInterval(1)).portion == halfChoice)
+        precondition(half.feeding(playing:false, at:at).portion == nil)
+        for invalid in [-1.0, 0, 0.25, 0.5001, 0.75, 1.01, 2] {
+            let unsupported = power(plan:["seconds":invalid])
+            precondition(unsupported.feeding(playing:true, at:at).portion == nil && unsupported.feederTarget == portion.target)
+        }
+        for pulse in [0, 2] {
+            precondition(power(["pulse":pulse,"halfSecond":true], plan:["seconds":0.5]).feeding(playing:true, at:at).portion == nil)
+        }
+        print("PASS: 0.5 and 1 second plans require a one-second device pulse and distinct confirmations")
         let reserved: [String: Any] = ["dailyLimit":6,"minGapMinutes":0,"reserveAutomatic":true,"times":["11:00","17:00"]]
         let lastManual = power(["usedCount":5,"manualUsed":3,"manualLimit":4], plan:reserved)
         let lastChoice = lastManual.feeding(playing: true, at: at).portion!
@@ -216,7 +234,7 @@ private final class ScaleFeedFixture: URLProtocol {
             preconditionFailure("Negative acknowledgement must not be treated as an accepted request")
         } catch PetService.Issue.api("RECEIPT") {}
         precondition(FeedFixture.feederCalls.withLock { $0 } == ["feed", "stop", "feed"])
-        print("PASS: one-second feed eligibility, independent stop, scoped commands and no retry on ambiguous delivery")
+        print("PASS: timed feed eligibility, independent stop, scoped commands and no retry on ambiguous delivery")
         let receipt = try await service.switchOutlet(pet: "one", channel: channel, kit: unit.kit,
             outlet: 3, expected: false, request: unit.latest!.id, token: "sample")
         precondition(receipt.id == unit.latest?.id && receipt.status == "queued")

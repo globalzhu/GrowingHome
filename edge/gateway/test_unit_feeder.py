@@ -1,13 +1,16 @@
 """The feeder, time and ECS transport are all isolated fixtures."""
 import io
 import json
+import socket
 import stat
 import sys
+import threading
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import call, patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, call, patch
 from urllib.error import HTTPError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "hub"))
@@ -20,6 +23,8 @@ CFG = dict(device_id="fixture-feeder", local_key="fixture-localkey", ip="192.168
 CONTROL = dict(CFG, control=True, dp=1)
 READY = {"1": False, "7": 0, "14": "off", "17": "", "18": "", "19": "AQAB"}
 FEED = {"id": "04d99d3c-e29e-4a6e-bbb1-522415d89414", "kind": "feed", "seconds": 1, "expires": 108000}
+HALF = dict(FEED, seconds=0.5)
+REAL_TIMER = threading.Timer
 
 
 class FeederReports(unittest.TestCase):
@@ -149,14 +154,20 @@ class FeederControl(unittest.TestCase):
         self.sdk = self.enterContext(patch("growinghome.devices.tuya.tinytuya"))
         self.writer = self.sdk.Device.return_value
         self.writer.set_status.return_value = None  # TinyTuya nowait
-        self.writer.status.return_value = {"dps": READY}
+        self.writer.status.side_effect = lambda nowait=False: None if nowait else {"dps": READY}
+        self.writer.raw_recv = [SimpleNamespace(cmd=16, payload=b"status", retcode=0)]
+        self.writer.receive.return_value = {"dps": {"1": True}}
         self.reader = self.sdk.OutletDevice.return_value
-        self.reader.status.side_effect = [{"dps": {"1": True}}, {"dps": {"1": False}}]
+        self.reader.status.return_value = {"dps": {"1": False}}
         self.clock = self.enterContext(patch("unit_feeder.time"))
         self.clock.time.return_value = 100
         self.clock.monotonic.return_value = 1
         self.timer = self.enterContext(patch("unit_feeder.threading.Timer"))
-        self.timer.return_value.join.side_effect = lambda: self.timer.call_args.args[1]()
+        self.timer.return_value.join.side_effect = self.fire_unless_cancelled
+
+    def fire_unless_cancelled(self):
+        if not self.timer.return_value.cancel.called:
+            self.timer.call_args.args[1]()
 
     def execute(self, cmd=FEED, pulse=1):
         return feeder.execute(self.device, cmd, pulse, self.journal)
@@ -188,23 +199,133 @@ class FeederControl(unittest.TestCase):
         self.assertEqual(self.execute(), "unknown")  # Same command after reopening journal.
         self.assertEqual(self.writer.set_status.call_args_list, [
             call(True, switch=1, nowait=True), call(False, switch=1, nowait=True)])
-        self.assertEqual(self.writer.set_sendRetryLimit.call_args_list, [call(0), call(0)])
+        self.writer.set_sendRetryLimit.assert_called_once_with(0)
+        self.assertEqual(self.writer.set_socketRetryLimit.call_args_list, [call(1), call(0)])
+        self.assertEqual(self.writer.status.call_args_list, [call(), call(nowait=True)])
+        self.writer.receive.assert_called_once_with()
         self.writer.set_value.assert_not_called()
-        self.assertEqual(self.reader.status.call_count, 2)
+        self.reader.status.assert_called_once()
+
+    def test_half_second_skips_ack_and_control_echo_until_status(self):
+        responses = iter(((13, None), (13, {"dps": {"1": True}}), (8, {"dps": {"1": True}})))
+
+        def receive():
+            cmd, result = next(responses)
+            self.writer.raw_recv = [SimpleNamespace(cmd=cmd, payload=b"data" if result else b"", retcode=0)]
+            return result
+
+        self.writer.receive.side_effect = receive
+        self.assertEqual(self.execute(HALF), "off")
+        self.assertEqual(self.timer.call_args.args[0], 0.5)
+        self.timer.return_value.cancel.assert_not_called()
+        self.assertEqual(self.writer.receive.call_count, 3)
+        self.assertEqual(self.writer.status.call_args_list, [call(), call(nowait=True)])
+        self.assertEqual(self.writer.set_status.call_args_list, [
+            call(True, switch=1, nowait=True), call(False, switch=1, nowait=True)])
+        self.assertEqual(self.execute(FEED), "unknown")  # Same ID, different duration.
+        self.assertEqual(self.writer.set_status.call_count, 2)
+
+    def test_missing_or_ambiguous_status_is_never_on(self):
+        for cmd, retcode, data in [
+            (13, 0, {"dps": {"1": True}}), (7, 0, {"dps": {"1": True}}),
+            (16, 0, None), (8, 1, {"dps": {"1": True}}), (8, 0, {"dps": {"1": 1}}),
+            (16, 0, {"dps": {"1": True}, "Err": "902"}), (9, 0, {"dps": {"1": True}}),
+        ]:
+            with self.subTest(cmd=cmd, data=data):
+                self.writer.raw_recv = [SimpleNamespace(cmd=cmd, payload=b"data", retcode=retcode)]
+                self.writer.receive.return_value = data
+                self.assertFalse(feeder._read_on(self.writer))
+        self.writer.raw_recv = []
+        self.assertFalse(feeder._read_on(self.writer))
+        self.writer.set_status.assert_not_called()
+
+    def test_timer_fired_before_on_never_sends_late_start(self):
+        self.timer.return_value.start.side_effect = lambda: self.timer.call_args.args[1]()
+        self.assertEqual(self.execute(HALF), "blocked")
+        self.writer.set_status.assert_not_called()
+        self.writer.receive.assert_not_called()
+
+    def test_elapsed_local_deadline_alone_blocks_a_delayed_start(self):
+        self.clock.monotonic.side_effect = [1.0, 1.5]
+        self.assertEqual(self.execute(HALF), "blocked")
+        self.writer.set_status.assert_not_called()
+
+    def test_expiry_while_arming_does_not_start(self):
+        self.clock.time.side_effect = [100, 107.99, 108]
+        self.assertEqual(self.execute(HALF), "blocked")
+        self.timer.return_value.start.assert_called_once()
+        self.writer.set_status.assert_not_called()
+
+    def test_elapsed_local_deadline_rejects_late_on_readback(self):
+        self.clock.monotonic.side_effect = [1.0, 1.01, 1.501]
+        self.assertEqual(self.execute(HALF), "unknown")
+        self.timer.return_value.cancel.assert_called_once()
+        self.assertEqual(self.writer.set_status.call_args_list, [
+            call(True, switch=1, nowait=True), call(False, switch=1, nowait=True)])
+
+    def test_real_timer_interrupts_stalled_read_and_sends_off_before_it_returns(self):
+        stopped = threading.Event()
+        emergency = MagicMock()
+        self.sdk.Device.side_effect = [self.writer, emergency]
+        ordering = []
+
+        def stalled_read():
+            ordering.append("reading")
+            stopped.wait(timeout=2)
+            ordering.append("late reply")
+            return {"dps": {"1": True}}
+
+        def off(*args, **kwargs):
+            ordering.append("independent off")
+            stopped.set()
+
+        self.writer.receive.side_effect = stalled_read
+        self.writer.socket.shutdown.side_effect = lambda how: ordering.append("interrupt")
+        emergency.set_status.side_effect = off
+        marks = {}
+        with patch("unit_feeder.threading.Timer", REAL_TIMER):
+            self.assertEqual(feeder.execute(self.device, HALF, 1, self.journal, marks), "unknown")
+        self.assertEqual(ordering, ["reading", "interrupt", "independent off", "late reply"])
+        self.writer.socket.shutdown.assert_called_once_with(socket.SHUT_RDWR)
+        self.writer.set_status.assert_called_once_with(True, switch=1, nowait=True)
+        emergency.set_status.assert_called_once_with(False, switch=1, nowait=True)
+        emergency.set_sendRetryLimit.assert_called_once_with(0)
+        emergency.close.assert_called_once()
+        self.reader.status.assert_called_once()
+        self.assertEqual(set(marks), {"off"})
+
+    def test_timeout_during_start_cannot_claim_a_confirmed_feed(self):
+        emergency = MagicMock()
+        emergency.set_status.return_value = None
+        self.sdk.Device.side_effect = [self.writer, emergency]
+
+        def interrupted_start(*args, **kwargs):
+            self.timer.call_args.args[1]()
+            raise TimeoutError()
+
+        self.writer.set_status.side_effect = interrupted_start
+        self.assertEqual(self.execute(HALF), "unknown")
+        self.writer.set_status.assert_called_once_with(True, switch=1, nowait=True)
+        self.writer.receive.assert_not_called()
+        emergency.set_status.assert_called_once_with(False, switch=1, nowait=True)
 
     def test_wrong_command_or_initial_hardware_state_never_arms(self):
         for invalid in ({"seconds": 2}, {"seconds": True}, {"seconds": 0}, {"seconds": "1"},
+                        {"seconds": 0.4}, {"seconds": 0.500001}, {"seconds": "0.5"},
+                        {"seconds": -0.5}, {"seconds": 1.5}, {"seconds": None},
+                        {"kind": "stop", "seconds": 0.5}, {"kind": "stop", "seconds": False},
                         {"kind": "on"}, {"expires": 100000}, {"expires": 110001},
                         {"id": "bad"}, {"command": "feed"}, {"kind": "stop"}):
             self.assertEqual(self.execute(dict(FEED, **invalid)), "blocked")
-        for pulse in (None, 0, 2, 30):
+        for pulse in (None, 0, 2, 30, 0.5, True):
             self.assertEqual(self.execute(pulse=pulse), "blocked")
+            self.assertEqual(self.execute(HALF, pulse), "blocked")
         self.sdk.Device.assert_not_called()
         self.assertFalse(self.journal.exists())
 
     def test_pulse_changed_before_start(self):
-        self.writer.status.return_value = {"dps": {**READY, "19": "AQAC"}}
-        self.assertEqual(self.execute(), "blocked")
+        self.writer.status.side_effect = [{"dps": {**READY, "19": "AQAC"}}]
+        self.assertEqual(self.execute(HALF), "blocked")
         self.writer.set_status.assert_not_called()
 
     def test_expiry_rechecked_after_live_read(self):
@@ -237,24 +358,27 @@ class FeederControl(unittest.TestCase):
         self.assertEqual(self.execute(), "unknown")
         self.assertEqual(self.writer.set_status.call_args_list, [
             call(True, switch=1, nowait=True), call(False, switch=1, nowait=True)])
-        self.timer.return_value.join.assert_not_called()
+        self.timer.return_value.cancel.assert_called_once()
         self.reader.status.assert_called_once()
 
     def test_no_power_on_confirmation_forces_immediate_stop(self):
-        self.reader.status.side_effect = [{"dps": {"1": False}}, {"dps": {"1": False}}]
+        self.writer.receive.return_value = {"dps": {"1": False}}
         self.assertEqual(self.execute(), "unknown")
         self.writer.set_status.assert_called_with(False, switch=1, nowait=True)
-        self.timer.return_value.join.assert_not_called()
+        self.timer.return_value.cancel.assert_called_once()
 
     def test_lost_stop_readback_is_unknown(self):
-        self.reader.status.side_effect = [{"dps": {"1": True}}, TimeoutError("secret")]
+        self.reader.status.side_effect = TimeoutError("secret")
         self.assertEqual(self.execute(), "unknown")
         self.writer.set_status.assert_called_with(False, switch=1, nowait=True)
 
     def test_failed_shutdown_is_unknown_even_if_later_read_is_off(self):
-        self.writer.set_status.side_effect = [None, {"Err": "902"}]
+        self.writer.set_status.side_effect = [None, {"Err": "902"}, None]
         self.assertEqual(self.execute(), "unknown")
-        self.assertEqual(self.reader.status.call_count, 2)
+        self.assertEqual(self.writer.set_status.call_args_list, [
+            call(True, switch=1, nowait=True), call(False, switch=1, nowait=True),
+            call(False, switch=1, nowait=True)])
+        self.reader.status.assert_called_once()
 
     def test_readback_timing_requires_an_ordered_pair_and_rounds_half_up(self):
         start = 42_000_000_000
@@ -274,11 +398,9 @@ class FeederControl(unittest.TestCase):
         send = reporter.return_value
         send.side_effect = [FEED, second, blocked, stop, None]
         sample = {"dps": READY}
-        self.reader.status.side_effect = [
-            sample, {"dps": {"1": True}}, TimeoutError("no off read"),
-            sample, TimeoutError("no on read"), sample,
-            sample, sample, sample, sample,
-        ]
+        self.writer.receive.side_effect = [{"dps": {"1": True}}, TimeoutError("no on read")]
+        self.reader.status.side_effect = [sample, TimeoutError("no off read"), sample, sample,
+                                          sample, sample, sample, sample]
         self.clock.time_ns.side_effect = [100_091_999_999, 101_994_765_432]
         self.clock.monotonic_ns.side_effect = [1_000_000_000, 2_900_000_000]
         self.clock.sleep.side_effect = [None] * 4 + [KeyboardInterrupt]
@@ -300,20 +422,20 @@ class FeederControl(unittest.TestCase):
         response = client.open.return_value.__enter__.return_value
         response.status = 200
         response.read.side_effect = [
-            json.dumps(dict(ok=True, command=FEED)).encode(), OSError(str(CONTROL)), b'{"ok":true}']
-        self.reader.status.side_effect = [{"dps": d} for d in (READY, {"1": True}, READY, READY, READY)]
+            json.dumps(dict(ok=True, command=HALF)).encode(), OSError(str(CONTROL)), b'{"ok":true}']
+        self.reader.status.return_value = {"dps": READY}
         self.clock.sleep.side_effect = [None, None, KeyboardInterrupt]
-        self.clock.time.side_effect = [100, 100, 100, 102, 107]
-        self.clock.time_ns.side_effect = [100_024_000_100, 101_009_999_999]
-        self.clock.monotonic_ns.side_effect = [150_000_000_000, 150_985_601_000]
+        self.clock.time.side_effect = [100, 100, 100, 100, 102, 107]
+        self.clock.time_ns.side_effect = [100_024_000_100, 100_509_999_999]
+        self.clock.monotonic_ns.side_effect = [150_000_000_000, 150_485_601_000]
         log = io.StringIO()
         with redirect_stderr(log), self.assertRaises(KeyboardInterrupt):
             feeder.run(CONTROL, self.journal)
         self.assertEqual(self.writer.set_status.call_count, 2)
         reports = [json.loads(c.args[0].data) for c in client.open.call_args_list]
-        base = {"asset": CFG["asset"], "on": False, "v": 2, "pulse": 1}
+        base = {"asset": CFG["asset"], "on": False, "v": 2, "pulse": 1, "halfSecond": True}
         receipt = {"id": FEED["id"], "status": "off",
-                   "timing": {"onAt": 100024, "offAt": 101009, "durationMs": 986}}
+                   "timing": {"onAt": 100024, "offAt": 100509, "durationMs": 486}}
         self.assertEqual(reports, [dict(base, at=100000), dict(base, at=102000, receipt=receipt),
                                    dict(base, at=107000, receipt=receipt)])
         self.assertNotIn(CFG["local_key"], log.getvalue())
@@ -324,7 +446,10 @@ class FeederControl(unittest.TestCase):
         response = opener.return_value.open.return_value.__enter__.return_value
         response.status = 200
         send = feeder.reporter(CONTROL)
+        fractional = json.dumps(dict(ok=True, command=HALF)).encode()
         for payload in [b'{"ok":false,"ok":true}', b'{"ok":true,"command":null}',
+                        fractional.replace(b"0.5", b"0.50000000000000001"),
+                        fractional.replace(b"0.5", b"0.4"),
                         json.dumps(dict(ok=True, command=dict(FEED, seconds=True))).encode(),
                         json.dumps(dict(ok=True, command=FEED, other=2)).encode()]:
             response.read.return_value = payload
@@ -337,7 +462,7 @@ class FeederControl(unittest.TestCase):
         pending = Path(str(self.journal) + ".receipt")
         send = reporter.return_value
         send.side_effect = [FEED, TimeoutError(), None]
-        self.reader.status.side_effect = [{"dps": d} for d in (READY, {"1": True}, READY, READY, READY)]
+        self.reader.status.return_value = {"dps": READY}
         self.clock.time_ns.side_effect = [100_035_000_000, 101_051_000_000]
         self.clock.monotonic_ns.side_effect = [10_000_000_000, 11_016_000_000]
         self.clock.sleep.side_effect = [None, KeyboardInterrupt, KeyboardInterrupt]

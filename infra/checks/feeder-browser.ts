@@ -150,13 +150,22 @@ try {
     location: name + " · 涂鸦喂食器 · " + device,
   });
   const { key } = await setup("unitPowerFeederPair", { asset, device });
+  let halfSecond = false;
   async function report(extra: object = {}) {
     now = Math.max(Date.now(), now + 1);
     const result = await db.tx((sql) =>
       feederReport(
         sql,
         "Bearer " + key,
-        { asset, at: now, on: false, v: 2, pulse: 1, ...extra },
+        {
+          asset,
+          at: now,
+          on: false,
+          v: 2,
+          pulse: 1,
+          ...(halfSecond && { halfSecond }),
+          ...extra,
+        },
         now,
       ),
     );
@@ -185,6 +194,10 @@ try {
   assert.ok(await enable.isDisabled());
   await report();
   await panel.getByText("设备点动 1 秒").waitFor();
+  const full = panel.getByRole("radio", { name: "1 秒", exact: true });
+  const half = panel.getByRole("radio", { name: "0.5 秒", exact: true });
+  assert.ok(await full.isChecked());
+  assert.ok(await half.isDisabled(), "A 1 s pulse alone cannot enable 0.5 s");
   const consent = panel.getByRole("checkbox", { name: /我已核对/ });
   await consent.check();
   assert.ok(await enable.isEnabled());
@@ -195,12 +208,34 @@ try {
   await enable.click();
   await panel.getByText("设置已保存。").waitFor();
   for (let i = 1; i <= 4; i++) {
-    await feed.click();
+    // Change the target twice within one quota period. Keep exercising
+    // collectors without the capability on the first manual portion.
+    const seconds = i === 2 ? 0.5 : 1;
+    if (i === 2 || i === 3) {
+      halfSecond = true;
+      assert.equal(await report(), null);
+      await button("喂食设置").click();
+      await consent.check();
+      await (seconds === 0.5 ? half : full).check();
+      assert.ok(!(await consent.isChecked()));
+      assert.ok(await enable.isDisabled());
+      await consent.check();
+      if (seconds === 0.5) {
+        await panel.getByText(/提前关停，硬件仍以 1 秒点动兜底/).waitFor();
+        if (shots) await panel.screenshot({ path: join(shots, "half.png") });
+      }
+      await enable.click();
+      await panel.getByText("设置已保存。").waitFor();
+    }
+    await button(`喂食 ${seconds} 秒`).click();
     assert.equal(await report(), null);
-    await button("确认喂食").click();
+    await panel.getByText(`确认按 ${seconds} 秒的目标喂食？`).waitFor();
+    if (seconds === 0.5)
+      await panel.getByText(/实际通电时长可能有偏差。实际克数未测/).waitFor();
+    await button(`确认喂食 ${seconds} 秒`).click();
     await panel.getByText(/请求已提交/).waitFor();
     const start = await report();
-    assert.ok(start && start.kind === "feed" && start.seconds === 1);
+    assert.ok(start && start.kind === "feed" && start.seconds === seconds);
     assert.equal(await report(), null);
     const onAt = now;
     if (i === 4) now += 1057;
@@ -228,6 +263,7 @@ try {
   const log = panel.getByRole("table", { name: "投喂回读明细" });
   const rows = log.locator("tbody tr");
   await log.getByText("1056 毫秒").waitFor();
+  await log.getByText("1000 毫秒", { exact: true }).waitFor();
   assert.equal(await rows.count(), 1);
   await log.getByText("1.056 秒").waitFor();
   await log.getByText("手动", { exact: true }).waitFor();
@@ -247,6 +283,7 @@ try {
     "Do not infer duration from timestamps",
   );
   assert.equal(await rows.nth(2).getByText("未采集").count(), 2);
+  await rows.nth(2).getByText("500 毫秒", { exact: true }).waitFor();
   assert.equal(await rows.nth(3).getByText("未采集").count(), 3);
 
   // Fill the cursor boundary in the transient database only. Include a
@@ -287,6 +324,7 @@ try {
     /2020\/01\/02\s*00:00:01\.018/,
   );
   await automatic.getByText("1037 毫秒").waitFor();
+  await automatic.getByText("未记录", { exact: true }).waitFor();
   await rows.nth(5).getByText("0.000 秒").waitFor();
   assert.ok(
     await log.evaluate(
@@ -317,7 +355,7 @@ try {
   assert.equal(await rows.count(), 1);
   assert.deepEqual(errors, []);
   console.log(
-    "PASS isolated feeder setup, quota, stop, Beijing millisecond readbacks, missing samples and cursor navigation",
+    "PASS isolated feeder setup, 1 s and 0.5 s targets, quota, stop, Beijing millisecond readbacks, missing samples and cursor navigation",
   );
 } finally {
   await browser?.close();

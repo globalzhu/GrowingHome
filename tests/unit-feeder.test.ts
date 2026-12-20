@@ -656,7 +656,13 @@ test("admin history contains sent feeds only, preserves measured times and never
   assert.deepEqual(await history(), []);
   await poll(3000);
   const sentAt = f.now;
-  const manual = { id: request, source: "manual", requestedAt, sentAt };
+  const manual = {
+    id: request,
+    source: "manual",
+    requestedAt,
+    sentAt,
+    targetMs: 1000,
+  };
   assert.deepEqual(await history(), [
     { ...manual, status: "sent", ...unmeasured },
   ]);
@@ -674,6 +680,7 @@ test("admin history contains sent feeds only, preserves measured times and never
   assert.ok(automatic);
   const scheduled = {
     id: automatic.id,
+    targetMs: 1000,
     source: "automatic",
     requestedAt: f.now,
     sentAt: f.now,
@@ -833,4 +840,75 @@ test("admin history paginates on (sent time, id) without accepting another unit'
   assert.deepEqual(await page(second[3].id), []);
   assert.deepEqual(await page(anchor), []);
   await f.api("admin", "unitPowerRead", kit, {}, 422, "?feederBefore=invalid");
+});
+
+test("500 ms targets require an explicit edge capability, preserve both scheduled meals and do not fabricate readbacks", async (t) => {
+  const { f, kit, action, save, poll, status, at } = await controls(t);
+  const plan = {
+    ...remote,
+    seconds: 0.5,
+    minGapMinutes: 0,
+    dailyLimit: 6,
+    automatic: true,
+    reserveAutomatic: true,
+    times: ["11:00", "17:00"],
+  };
+  const capable = { halfSecond: true };
+  const history = async () =>
+    (await f.api("admin", "unitPowerRead", kit)).feeder.history;
+  at("11T09:00:00");
+  await poll();
+  await save(0, plan, 409);
+  await poll(1, { ...capable, pulse: 2 });
+  await save(0, plan, 409);
+  await poll(1, capable);
+  for (const seconds of [0.25, 0, -0.5, "0.5", 0.501, 2])
+    await save(0, { ...plan, seconds }, 422);
+  await save(0, plan);
+  const c = await status();
+  assert.equal(c.halfSecond, true);
+  assert.equal(c.manualLimit, 4);
+  assert.equal(c.canFeed, true);
+  assert.match(c.reason, /0\.5/);
+  await action("feed", 1);
+  const one = await poll(1, capable);
+  assert.equal(one?.seconds, 0.5);
+  await action("feed", 1, {}, 409);
+  const timing = { onAt: f.now + 127, offAt: f.now + 594, durationMs: 467 };
+  await poll(800, {
+    ...capable,
+    receipt: { id: one!.id, status: "off", timing },
+  });
+  const [entry] = await history();
+  assert.equal(entry.targetMs, 500);
+  assert.equal(entry.durationMs, 467);
+  for (const time of ["10:59:59", "16:59:59"]) {
+    at("11T" + time);
+    await poll(1, capable);
+    const auto = await poll(1400, capable);
+    assert.equal(auto?.seconds, 0.5);
+    assert.equal(auto?.kind, "feed");
+    await poll(900, { ...capable, receipt: { id: auto!.id, status: "off" } });
+    assert.equal(await poll(1200, capable), null);
+    const [meal] = await history();
+    assert.equal(meal.source, "automatic");
+    assert.equal(meal.targetMs, 500);
+    assert.equal(meal.durationMs, null);
+  }
+  assert.equal((await status()).usedCount, 3);
+  assert.equal((await status()).manualUsed, 1);
+  // An older controller taking over must cancel the queue, never send a 1s fallback.
+  await action("feed", 1);
+  assert.equal(await poll(), null);
+  assert.equal((await status()).plan.remote, false);
+  assert.equal((await status()).plan.automatic, false);
+  assert.equal((await status()).pending, false);
+  assert.equal((await history()).length, 3);
+  await poll(10, capable);
+  assert.equal((await status()).canFeed, false);
+  await save(2, plan);
+  await action("stop", 3);
+  const stop = await poll(1, { pulse: null, on: true });
+  assert.equal(stop?.seconds, 0);
+  assert.equal((await status()).usedCount, 3);
 });
