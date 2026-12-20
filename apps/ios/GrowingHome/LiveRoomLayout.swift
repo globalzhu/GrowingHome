@@ -58,6 +58,11 @@ struct LiveTelemetry: View {
   // uses the short side so portrait and landscape sources have the same label.
   var shortResolution: String?
 
+  private var missingWater: some View {
+    Text("暂无水温").foregroundStyle(.white.opacity(0.8))
+      .accessibilityIdentifier("live.water.unavailable")
+  }
+
   var body: some View {
     HStack(spacing: narrow ? 5 : 8) {
       if playing {
@@ -69,15 +74,28 @@ struct LiveTelemetry: View {
       }
       if let water {
         TimelineView(.periodic(from: .now, by: 1)) { time in
-          if time.date.timeIntervalSince1970 - water.at / 1000 < 30 {
+          // Only a new probe timestamp resets the age, even if the value stays the same.
+          let age = time.date.timeIntervalSince1970 - water.at / 1000
+          if age >= -2, age < 30, water.celsius != 85 {
+            let seconds = max(0, Int(age))
             HStack(spacing: 2) {
               Image(systemName: "thermometer.medium").foregroundStyle(PetPalette.sun).accessibilityHidden(true)
               Text(String(format: "%.1f °C", water.celsius))
-                .accessibilityLabel(String(format: "水温 %.1f °C", water.celsius))
-                .accessibilityIdentifier("live.water")
+              Text(seconds == 0 ? "刚刚" : "\(seconds)秒前")
+                .font(.system(size: 11, weight: .medium, design: .rounded))
+                .foregroundStyle(.white.opacity(0.85)).padding(.leading, 2)
+                .frame(width: 40, alignment: .leading)
             }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(String(format: "水温 %.1f °C", water.celsius))
+            .accessibilityValue(seconds == 0 ? "刚刚采样" : "\(seconds) 秒前采样")
+            .accessibilityIdentifier("live.water")
+          } else {
+            missingWater
           }
         }
+      } else if playing {
+        missingWater
       }
       if let resolution {
         Text(shortResolution ?? resolution).foregroundStyle(.white.opacity(0.92))
@@ -85,7 +103,7 @@ struct LiveTelemetry: View {
       }
     }
     .font(.system(size: narrow ? 12 : 13, weight: .semibold, design: .rounded)).monospacedDigit()
-    .lineLimit(1).fixedSize().padding(.leading, playing ? 3 : 9).padding(.trailing, resolution == nil && water == nil ? 3 : 10)
+    .lineLimit(1).fixedSize().padding(.leading, playing ? 3 : 9).padding(.trailing, 10)
     .frame(height: 32).background(.black.opacity(0.52), in: Capsule())
   }
 }

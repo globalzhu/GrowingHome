@@ -645,6 +645,7 @@ import Vision
         let water = app.descendants(matching: .any)["live.water"].firstMatch
         XCTAssertTrue(water.waitForExistence(timeout: 10))
         XCTAssertTrue(water.label.contains("25.0") || (water.value as? String)?.contains("25.0") == true)
+        XCTAssertTrue((water.value as? String)?.hasSuffix("采样") == true, "Water sample age is missing")
         let live = app.staticTexts["live.status"].firstMatch
         XCTAssertTrue(live.waitForExistence(timeout: 6))
         XCTAssertEqual(live.label, "直播中")
