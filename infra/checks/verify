@@ -18,8 +18,8 @@ node_modules/.bin/tsx --test --test-concurrency="${GH_TEST_CONCURRENCY:-5}" test
 .tools/py312/bin/python -B infra/checks/ios-cloud-simulator.py
 # The legacy gateway and the Tuya power bridge import different packages
 # called growinghome. Keep their module caches separate.
-.tools/py312/bin/pytest -q GrowingHome-ECS/hub/tests edge/gateway --ignore=edge/gateway/test_unit_power.py
-.tools/py312/bin/pytest -q edge/gateway/test_unit_power.py
+.tools/py312/bin/pytest -q GrowingHome-ECS/hub/tests edge/gateway --ignore=edge/gateway/test_unit_power.py --ignore=edge/gateway/test_unit_feeder.py
+.tools/py312/bin/pytest -q edge/gateway/test_unit_power.py edge/gateway/test_unit_feeder.py
 (
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT

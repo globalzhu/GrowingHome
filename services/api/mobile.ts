@@ -6,6 +6,7 @@ import {
   mountKeeperFilms,
 } from "./pet-keeper";
 import { edgePoll, memberPower } from "./unit-power";
+import { feederReport, memberFeeder } from "./unit-feeder";
 import {startAnalysis, finishAnalysis, analyzeAssessment} from "./keeper-analysis";
 import { mobilePlan } from "./keeper-plan";
 import { mobileGrowth } from "./keeper-growth";
@@ -63,6 +64,10 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
       const { limit, after } = req.query;
       const now = env.now(),
         today = day(now + 8 * 3600000);
+      if (route === "POST /feeder-edge") {
+        res.json(await db.tx(sql => feederReport(sql, req.headers.authorization, req.body, env.now())));
+        return;
+      }
       if (route === "POST /power-edge") {
         res.json(await db.tx(sql => edgePoll(sql, req.headers.authorization, req.body, env.now())));
         return;
@@ -181,6 +186,7 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
           "GET /home",
           "GET /unit-power",
           "POST /unit-power/switch",
+          "POST /unit-power/feeder",
           "GET /search",
           "GET /keeper",
           "GET /keeper/plan",
@@ -254,6 +260,8 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
           return updateMobileNickname(sql, u.user_id, req.body);
         if (route === "POST /account/password")
           return updateMobilePassword(sql, u, req.body, now, env.secret);
+        if (route === "POST /unit-power/feeder")
+          return memberFeeder(sql, u.user_id, env.now(), req.body, req.query);
         if (route === "GET /unit-power" || route === "POST /unit-power/switch")
           return memberPower(sql, u.user_id, env.now(), route.startsWith("POST") ? req.body : undefined, req.query);
         if (route === "GET /search") return searchTrialCatalogue(sql, u.user_id, env.secret, req.query);

@@ -4,6 +4,7 @@ import os
 private final class FeedFixture: URLProtocol {
     static let firstPublished = OSAllocatedUnfairLock(initialState: true)
     static let guestReads = OSAllocatedUnfairLock(initialState: 0)
+    static let feederCalls = OSAllocatedUnfairLock(initialState: [String]())
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
@@ -23,6 +24,19 @@ private final class FeedFixture: URLProtocol {
             precondition(request.httpMethod == "POST")
             precondition(request.value(forHTTPHeaderField:"Origin") == PetService.origin)
             payload = "{\"token\":\"sample\",\"home\":" + home + "}"
+        case "/app/v1/unit-power/feeder":
+            precondition(request.httpMethod == "POST" && request.value(forHTTPHeaderField:"Authorization") == "Bearer sample")
+            precondition(url.query == "pet=one&channel=9e0b29ac-ef1c-464c-961f-aa61cf9679cc")
+            let stream = request.httpBodyStream ?? InputStream(data: request.httpBody!)
+            stream.open()
+            let body = try! JSONSerialization.jsonObject(with: stream) as! [String: Any]
+            stream.close()
+            precondition(Set(body.keys) == ["kit", "request", "revision", "kind"])
+            precondition(body["kit"] as? String == "0945ce15-44e0-434f-b81a-f1e2f13d3773" && body["revision"] as? Int == 7)
+            precondition(UUID(uuidString: body["request"] as! String) != nil)
+            let kind = body["kind"] as! String
+            let call = Self.feederCalls.withLock { $0.append(kind); return $0.count }
+            payload = call == 3 ? #"{"ok":false}"# : #"{"ok":true}"#
         case "/app/v1/unit-power", "/app/v1/unit-power/switch":
             precondition(request.value(forHTTPHeaderField:"Authorization") == "Bearer sample")
             let channel = "9e0b29ac-ef1c-464c-961f-aa61cf9679cc"
@@ -130,7 +144,63 @@ private final class ScaleFeedFixture: URLProtocol {
         let channel = "9e0b29ac-ef1c-464c-961f-aa61cf9679cc"
         let unit = try await service.powerUnit(pet: "one", channel: channel, token: "sample")!
         precondition(unit.observed == 1_797_212_812_345)
+        precondition(unit.feeder == nil, "Older room responses omit feeder telemetry")
         precondition(unit.outlets.map(\.available) == [false, false, true] && unit.latest?.waiting == true)
+        let monitored = try JSONDecoder().decode(PowerUnit.self, from: Data(#"""
+          {"kit":"k","name":"缸","observed":0,"feeder":{"observed":1797212812345,"on":true},
+           "outlets":[{"outlet":1,"label":"加热器","on":null,"canStart":false},
+                      {"outlet":2,"label":"氧气泵","on":null,"canStart":false},
+                      {"outlet":3,"label":"照明灯","on":null,"canStart":false}]}
+          """#.utf8))
+        let feeder = monitored.feeder!
+        let at = Date(timeIntervalSince1970: 1_797_212_812.345)
+        precondition(monitored.outlets.map(\.available) == [false, false, false])
+        precondition(feeder.power(at: at.addingTimeInterval(14.999)) == true)
+        precondition(feeder.power(at: at.addingTimeInterval(15)) == nil)
+        precondition(feeder.power(at: at.addingTimeInterval(-3)) == nil)
+        precondition(PowerUnit.Feeder(observed: feeder.observed, on: false).power(at: at) == false)
+        precondition(PowerUnit.Feeder(observed: feeder.observed, on: nil).power(at: at) == nil)
+        print("PASS: optional feeder telemetry is independent of outlet availability and expires at 15 seconds")
+        func power(_ changes: [String: Any] = [:], plan edits: [String: Any] = [:], on: Bool? = false) -> PowerUnit {
+            let plan: [String: Any] = ["seconds":1,"dailyLimit":3,"minGapMinutes":120,"weekdays":[1,3,5],
+                                       "times":["07:30"],"automatic":true,"remote":true]
+            let control: [String: Any] = ["plan":plan.merging(edits) { _, new in new },"pulse":1,"usedCount":1,
+                                          "revision":7,"canFeed":true,"pending":false,"review":false,"reason":"可投喂"]
+            let monitor: [String: Any] = ["observed":feeder.observed,"on":on as Any,"control":control.merging(changes) { _, new in new }]
+            let sample: [String: Any] = ["kit":"0945ce15-44e0-434f-b81a-f1e2f13d3773","name":"测试","outlets":[],"feeder":monitor]
+            return try! JSONDecoder().decode(PowerUnit.self, from: JSONSerialization.data(withJSONObject: sample))
+        }
+        let live = power()
+        let portion = live.portion(playing: true, at: at)!
+        precondition(portion.plan.seconds == 1 && portion.usedCount == 1 && portion.plan.dailyLimit == 3)
+        precondition(portion.manualLimit == nil && portion.plan.reservedCount == 0)
+        let reserved: [String: Any] = ["dailyLimit":6,"minGapMinutes":0,"reserveAutomatic":true,"times":["11:00","17:00"]]
+        let lastManual = power(["usedCount":5,"manualUsed":3,"manualLimit":4], plan:reserved)
+        let lastChoice = lastManual.portion(playing: true, at: at)!
+        precondition(lastChoice.manualUsed == 3 && lastChoice.manualLimit == 4 && lastChoice.plan.reservedCount == 2)
+        precondition(lastChoice.plan.minGapMinutes == 0)
+        let exhausted = power(["usedCount":4,"manualUsed":4,"manualLimit":4], plan:reserved)
+        precondition(exhausted.portion(playing: true, at: at) == nil && exhausted.feederTarget == portion.target)
+        precondition(power(plan:reserved).portion(playing: true, at: at) == nil)
+        precondition(power(["usedCount":5,"manualUsed":3,"manualLimit":3], plan:reserved).portion(playing: true, at: at) == nil)
+        print("PASS: reserved automatic slots stay separate from the four manual pulses, including zero-gap operation")
+        precondition(live.portion(playing: false, at: at) == nil && live.portion(playing: true, at: at.addingTimeInterval(15)) == nil)
+        precondition(monitored.feederTarget == nil && monitored.portion(playing: true, at: at) == nil)
+        precondition(power(["revision":8]).portion(playing: true, at: at) != portion)
+        for blocked in [power(on: true), power(on: nil), power(["canFeed":false]), power(["pending":true]),
+                        power(["review":true]), power(["pulse":2]), power(["pulse":NSNull()]), power(["plan":NSNull()]),
+                        power(["usedCount":3]), power(plan:["seconds":2]), power(plan:["remote":false])] {
+            precondition(blocked.portion(playing: true, at: at) == nil && blocked.feederTarget == portion.target)
+        }
+        for kind in [PowerUnit.Feeder.Action.feed, .stop] {
+            try await service.requestFeeder(kind, target: portion.target, request: UUID(), pet: "one", channel: channel, token: "sample")
+        }
+        do {
+            try await service.requestFeeder(.feed, target: portion.target, request: UUID(), pet: "one", channel: channel, token: "sample")
+            preconditionFailure("Negative acknowledgement must not be treated as an accepted request")
+        } catch PetService.Issue.api("RECEIPT") {}
+        precondition(FeedFixture.feederCalls.withLock { $0 } == ["feed", "stop", "feed"])
+        print("PASS: one-second feed eligibility, independent stop, scoped commands and no retry on ambiguous delivery")
         let receipt = try await service.switchOutlet(pet: "one", channel: channel, kit: unit.kit,
             outlet: 3, expected: false, request: unit.latest!.id, token: "sample")
         precondition(receipt.id == unit.latest?.id && receipt.status == "queued")

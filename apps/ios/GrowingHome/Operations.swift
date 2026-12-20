@@ -272,6 +272,8 @@ enum Operation {
     case kitList
     case kitChange
     case unitPowerRead
+    case unitPowerFeederPair
+    case unitPowerFeederAction
     case unitPowerSet
     case unitPowerPair
     case unitPowerAdopt
@@ -675,6 +677,8 @@ enum Operation {
         case .kitList: return ("GET", "/admin/v1/kits")
         case .kitChange: return ("POST", "/admin/v1/kits/events")
         case .unitPowerRead: return ("GET", "/admin/v1/unit-power/{id}")
+        case .unitPowerFeederPair: return ("POST", "/admin/v1/unit-power/{id}/feeder/pair")
+        case .unitPowerFeederAction: return ("POST", "/admin/v1/unit-power/{id}/feeder/action")
         case .unitPowerSet: return ("POST", "/admin/v1/unit-power/{id}/switch")
         case .unitPowerPair: return ("POST", "/admin/v1/unit-power/{id}/pair")
         case .unitPowerAdopt: return ("POST", "/admin/v1/unit-power/{id}/adopter")

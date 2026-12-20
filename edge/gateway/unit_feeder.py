@@ -1,0 +1,275 @@
+"""Report a Tuya feeder. Optional control is limited to OFF and one-second pulses."""
+import base64
+import fcntl
+import ipaddress
+import json
+import os
+import re
+import stat
+import sys
+import threading
+import time
+from datetime import datetime, timezone
+from urllib import error, parse, request
+
+from growinghome.devices.tuya import _connection, _read_dps, probe
+
+
+POLL_SECONDS = 5
+RETRY_SECONDS = (5, 10, 20, 30)
+NETWORKS = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
+COMMAND_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+# Tuya Wi-Fi switch DP19: one Base64-encoded node, first relay enabled,
+# followed by an unsigned big-endian duration. Do not guess other formats.
+INCHING = {base64.b64encode(bytes([1, 0, s])).decode("ascii"): s for s in range(1, 31)}
+
+
+class NoRedirect(request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def device_settings(cfg):
+    ip = ipaddress.IPv4Address(str(cfg["ip"]))
+    dp = cfg["dp"]
+    if (not any(ip in network for network in NETWORKS)
+            or not re.fullmatch(r"[A-Za-z0-9_-]{4,64}", cfg["device_id"])
+            or len(cfg["local_key"].encode("utf-8")) != 16
+            or str(cfg["version"]) not in ("3.1", "3.2", "3.3", "3.4", "3.5")
+            or type(dp) is not int or not 1 <= dp <= 255):
+        raise ValueError("Invalid Tuya pairing")
+    if type(cfg.get("control", False)) is not bool or (
+            cfg.get("control") and (dp != 1 or str(cfg["version"]) != "3.5")):
+        raise ValueError("Invalid feeder control configuration")
+    # The driver does not receive the cloud endpoint or its bearer token.
+    return {k: cfg[k] for k in ("device_id", "ip", "local_key", "version", "dp")}
+
+
+def pulse_seconds(raw):
+    if (raw.get("1") is not False or type(raw.get("7")) is not int or raw["7"] != 0
+            or raw.get("14") != "off" or raw.get("17") != "" or raw.get("18") != ""
+            or not isinstance(raw.get("19"), str)):
+        return None
+    return INCHING.get(raw["19"])
+
+
+def _unique(pairs):
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise ValueError("Duplicate field")
+    return data
+
+
+def _valid_command(cmd):
+    return (isinstance(cmd, dict) and set(cmd) == {"id", "kind", "seconds", "expires"}
+            and isinstance(cmd["id"], str) and COMMAND_ID.fullmatch(cmd["id"])
+            and cmd["kind"] in ("feed", "stop") and type(cmd["seconds"]) is int
+            and type(cmd["expires"]) is int)
+
+
+def reporter(cfg):
+    endpoint = cfg["endpoint"]
+    url = parse.urlsplit(endpoint)
+    if (re.search(r"[\x00-\x20\\?#\x7f]", endpoint) or url.scheme != "https"
+            or not url.hostname or url.username is not None or url.port == 0
+            or url.path != "/app/v1/feeder-edge"
+            or not re.fullmatch(r"[A-Za-z0-9_-]{43}", cfg["key"])
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", cfg["asset"])):
+        raise ValueError("Invalid feeder reporting configuration")
+    client = request.build_opener(NoRedirect)
+    headers = {"Content-Type": "application/json", "Origin": "https://" + url.netloc}
+
+    def send(on, pulse=None, receipt=None):
+        body = {"asset": cfg["asset"], "at": int(time.time() * 1000), "on": on}
+        if cfg.get("control") is True:
+            body.update(v=2, pulse=pulse)
+            if receipt:
+                body["receipt"] = receipt
+        req = request.Request(endpoint, json.dumps(body).encode(), headers, method="POST")
+        req.add_unredirected_header("Authorization", "Bearer " + cfg["key"])
+        try:
+            with client.open(req, timeout=5) as response:
+                raw = response.read(1025)
+                if response.status != 200 or len(raw) > 1024:
+                    raise ValueError("Invalid feeder response")
+        except error.HTTPError as exc:
+            exc.close()
+            raise
+        ack = json.loads(raw, object_pairs_hook=_unique)
+        if not isinstance(ack, dict) or ack.get("ok") is not True:
+            raise ValueError("Feeder report was not acknowledged")
+        if set(ack) == {"ok"}:
+            return None
+        if cfg.get("control") is True and set(ack) == {"ok", "command"} and _valid_command(ack["command"]):
+            return ack["command"]
+        raise ValueError("Unexpected feeder reply")
+
+    return send
+
+
+def _private_file(stream):
+    info = os.fstat(stream.fileno())
+    return (stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+            and stat.S_IMODE(info.st_mode) == 0o600)
+
+
+def reserve(journal, ident):
+    """Record an accepted start before any output, including across restarts."""
+    fd = os.open(journal, os.O_CREAT | os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    with os.fdopen(fd, "a+", encoding="ascii") as stream:
+        if not _private_file(stream):
+            return False
+        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        stream.seek(0)
+        for line in stream:
+            if not line.endswith("\n") or not COMMAND_ID.fullmatch(line[:-1]) or line[:-1] == ident:
+                return False
+        stream.write(ident + "\n")
+        stream.flush()
+        os.fsync(fd)
+        return True
+
+
+def _fresh(cmd):
+    # ECS issues commands with an 8 s lifetime; allow at most 2 s clock skew.
+    now = int(time.time() * 1000)
+    return now < cmd["expires"] <= now + 10_000
+
+
+def shut_off(device):
+    """Always attempt an independent read, even after a lost OFF write."""
+    sent = False
+    try:
+        with _connection(device, feeder=True) as relay:
+            sent = relay.set_status(False, switch=1, nowait=True) is None
+    except Exception:
+        pass
+    try:
+        return probe(device).get("1") is False and sent
+    except Exception:
+        return False
+
+
+def execute(device, cmd, pulse, journal):
+    if not _valid_command(cmd) or not _fresh(cmd):
+        return "blocked"
+    if cmd["kind"] == "stop":
+        if cmd["seconds"] != 0:
+            return "blocked"
+        return "off" if shut_off(device) else "unknown"
+    if cmd["seconds"] != 1 or pulse != 1 or journal is None:
+        return "blocked"
+
+    closed = None
+    lock = threading.Lock()
+
+    def cutout():
+        nonlocal closed
+        with lock:
+            if closed is None:
+                closed = shut_off(device)
+
+    timer = threading.Timer(1, cutout)
+    started = observed = False
+    try:
+        if not reserve(journal, cmd["id"]):
+            return "unknown"
+        # Read and start on the SAME authenticated session. The feeder driver
+        # requires SDK send-retry limit zero. No configuration DP is written.
+        with _connection(dict(device, timeout_s=0.4), feeder=True) as relay:
+            relay.set_socketPersistent(True)
+            if pulse_seconds(_read_dps(relay)) != 1 or not _fresh(cmd):
+                return "blocked"
+            timer.start()
+            started = True
+            sent = relay.set_status(True, switch=1, nowait=True) is None
+        if sent and probe(dict(device, timeout_s=0.4)).get("1") is True:
+            observed = True
+            timer.join()
+    except Exception:
+        return "unknown"
+    finally:
+        if started:
+            # The timer can stop the relay even while readback is pending.
+            # A failure bypasses the wait and turns it off immediately.
+            timer.cancel()
+            cutout()
+    return "off" if observed and closed else "unknown"
+
+
+def _log(message):
+    print(datetime.now(timezone.utc).isoformat(timespec="seconds"), message, file=sys.stderr, flush=True)
+
+
+def run(cfg, journal=None):
+    device = device_settings(cfg)
+    send = reporter(cfg)
+    failures = 0
+    last_issue = None
+    next_log = 0
+    reported = False
+    receipt = None
+    while True:
+        issue = "设备读取失败"
+        try:
+            # A switch reading gives no evidence of the quantity dispensed.
+            raw = probe(device)
+            on = raw.get(str(device["dp"]))
+            if type(on) is not bool:
+                raise ValueError("Missing boolean feeder switch")
+            issue = "云端上报失败"
+            if cfg.get("control"):
+                pulse = pulse_seconds(raw)
+                cmd = send(on, pulse, receipt)
+                receipt = None
+                if cmd:
+                    issue = "指令执行结果待核对"
+                    receipt = {"id": cmd["id"], "status": "unknown"}
+                    receipt["status"] = execute(device, cmd, pulse, journal)
+            else:
+                send(on)
+        except Exception:
+            # Never include a driver or HTTP exception, pairing data or raw payload.
+            delay = RETRY_SECONDS[min(failures, len(RETRY_SECONDS) - 1)]
+            failures += 1
+            now = time.monotonic()
+            if last_issue != issue or now >= next_log:
+                _log(f"喂食器{issue}，连续失败 {failures} 次，{delay} 秒后重新采集")
+                next_log = now + 300
+                last_issue = issue
+        else:
+            if failures:
+                _log(f"喂食器采集已恢复，此前连续失败 {failures} 次")
+            elif not reported:
+                _log("喂食器首次上报成功")
+            reported = True
+            delay = 0.25 if receipt else POLL_SECONDS
+            failures = 0
+            last_issue = None
+        # The next cycle always starts with a fresh reading, never a replay.
+        time.sleep(delay)
+
+
+def main(path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, encoding="utf-8") as pairing:
+            if not _private_file(pairing):
+                raise SystemExit("喂食器配对文件须归当前用户所有且权限为 0600")
+            try:
+                fcntl.flock(pairing, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise SystemExit("该配对文件已有喂食器采集进程运行") from None
+            cfg = json.load(pairing, object_pairs_hook=_unique)
+            if cfg.get("control") is True:
+                run(cfg, os.fspath(path) + ".commands")
+            else:
+                run(cfg)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        raise SystemExit("无法读取喂食器配对配置，请核对文件和接入参数") from None
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        raise SystemExit("请提供喂食器配对文件路径")
+    main(sys.argv[1])

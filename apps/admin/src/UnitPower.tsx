@@ -1,12 +1,32 @@
 import React, { useEffect, useState } from "react";
 import type { z } from "zod";
-import type { outletStatus } from "../../../packages/contracts/unit-power";
+import type {
+  feederStatus,
+  outletStatus,
+} from "../../../packages/contracts/unit-power";
 import type { Desk } from "./SupportCommon";
+import { UnitFeeder } from "./UnitFeeder";
 
 type Unit = z.infer<typeof outletStatus>;
+type Feeder = z.infer<typeof feederStatus>;
+type Reading = {
+  unit: Unit | null;
+  feeder: Feeder | null;
+};
+
 export function UnitPower({ desk, unit }: { desk: Desk; unit: string }) {
   const [open, setOpen] = useState(false);
-  const [data, setData] = useState<Unit | null>();
+  const [snapshot, setSnapshot] = useState<{
+    id: string;
+    reading: Reading | null;
+    stopTarget?: Feeder;
+  }>();
+  const [cycle, setCycle] = useState(0);
+  const reading = snapshot?.id === unit ? snapshot.reading : undefined;
+  const data = reading?.unit;
+  const feeder =
+    reading?.feeder ??
+    (snapshot?.id === unit ? snapshot.stopTarget : undefined);
   const [message, setMessage] = useState("");
   const [members, setMembers] = useState<{ id: string; nickname: string }[]>(
     [],
@@ -33,16 +53,32 @@ export function UnitPower({ desk, unit }: { desk: Desk; unit: string }) {
     if (!open) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
+    let timeout: ReturnType<typeof setTimeout>;
+    function fail() {
+      if (!active) return;
+      setSnapshot((old) => {
+        const last =
+          old?.id === unit ? (old.reading?.feeder ?? old.stopTarget) : null;
+        return {
+          id: unit,
+          reading: null,
+          stopTarget: last ? { ...last, on: null } : undefined,
+        };
+      });
+    }
     async function refresh() {
+      timeout = setTimeout(fail, 6000);
       try {
-        const r = await desk.api("unitPowerRead", undefined, unit);
-        if (active) setData(r.unit);
+        const reading: Reading = await desk.api(
+          "unitPowerRead",
+          undefined,
+          unit,
+        );
+        if (active) setSnapshot({ id: unit, reading });
       } catch {
-        if (active) {
-          setData(undefined);
-          setMessage("状态读取失败");
-        }
+        fail();
       } finally {
+        clearTimeout(timeout);
         if (active) timer = setTimeout(refresh, 2500);
       }
     }
@@ -50,8 +86,9 @@ export function UnitPower({ desk, unit }: { desk: Desk; unit: string }) {
     return () => {
       active = false;
       clearTimeout(timer);
+      clearTimeout(timeout);
     };
-  }, [open, unit, desk.reload]);
+  }, [open, unit, desk.reload, cycle]);
   async function toggle(o: Unit["outlets"][number]) {
     if (o.on === null || busy) return;
     setBusy(true);
@@ -75,17 +112,32 @@ export function UnitPower({ desk, unit }: { desk: Desk; unit: string }) {
   }
   return (
     <section>
-      <button onClick={() => setOpen(!open)} aria-expanded={open}>
+      <button
+        onClick={() => {
+          setSnapshot(undefined);
+          setOpen(!open);
+        }}
+        aria-expanded={open}
+      >
         设备开关
       </button>
       {open && (
         <div>
+          {feeder && (
+            <UnitFeeder
+              key={unit + feeder.asset}
+              desk={desk}
+              unit={unit}
+              feeder={feeder}
+              refresh={() => setCycle((n) => n + 1)}
+            />
+          )}
           {data ? (
             <>
               <fieldset>
                 <legend>设备操作授权</legend>
                 <small>
-                  设备操作人可控制本单元的插排。已有认养人时，变更关爱计划仍需认养人同意。
+                  设备操作人可控制本单元的插排、紧急关停喂食器，并可在允许远程喂食时申请投喂。已有认养人时，变更关爱计划仍需认养人同意。
                 </small>
                 <label>
                   查找成员{" "}
@@ -125,9 +177,8 @@ export function UnitPower({ desk, unit }: { desk: Desk; unit: string }) {
                         { previous: data.adopter, adopter: selection || null },
                         unit,
                       );
-                      setData(
-                        (await desk.api("unitPowerRead", undefined, unit)).unit,
-                      );
+                      setSnapshot(undefined);
+                      setCycle((n) => n + 1);
                       select(undefined);
                       setMessage("设备授权已保存");
                     } catch {
@@ -168,8 +219,10 @@ export function UnitPower({ desk, unit }: { desk: Desk; unit: string }) {
                 </p>
               )}
             </>
+          ) : reading === null ? (
+            <p role="status">设备状态读取失败</p>
           ) : (
-            <p>{data === null ? "此单元尚未配对排插" : "正在读取插孔状态"}</p>
+            <p>{data === null ? "此单元尚未配对排插" : "正在读取设备状态"}</p>
           )}
           {message && <p role="status">{message}</p>}
         </div>

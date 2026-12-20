@@ -271,6 +271,8 @@ export const operations = {
   kitList: {"method":"GET","path":"/admin/v1/kits"},
   kitChange: {"method":"POST","path":"/admin/v1/kits/events"},
   unitPowerRead: {"method":"GET","path":"/admin/v1/unit-power/{id}"},
+  unitPowerFeederPair: {"method":"POST","path":"/admin/v1/unit-power/{id}/feeder/pair"},
+  unitPowerFeederAction: {"method":"POST","path":"/admin/v1/unit-power/{id}/feeder/action"},
   unitPowerSet: {"method":"POST","path":"/admin/v1/unit-power/{id}/switch"},
   unitPowerPair: {"method":"POST","path":"/admin/v1/unit-power/{id}/pair"},
   unitPowerAdopt: {"method":"POST","path":"/admin/v1/unit-power/{id}/adopter"},

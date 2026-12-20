@@ -1,0 +1,502 @@
+import { z } from "zod";
+import {
+  feederAction,
+  feederPlan,
+  feederSample,
+  memberFeederAction,
+} from "../../packages/contracts/unit-power";
+import { DAY, deny, log, ok, sha, uuid } from "./base";
+import type { SQL } from "./db";
+import { activeProfiles } from "./trial-people";
+import { publishedUnitCamera } from "./unit-live";
+
+type Plan = z.infer<typeof feederPlan>;
+type Sample = Extract<z.infer<typeof feederSample>, { v: 2 }>;
+type Action = z.infer<typeof feederAction>;
+type Room = { pet: string; channel: string };
+type Reply = {
+  ok: boolean;
+  command?: {
+    id: string;
+    kind: "feed" | "stop";
+    seconds: 0 | 1;
+    expires: number;
+  };
+};
+export type Monitor = {
+  kit_id: string;
+  asset: string;
+  device: string;
+  kit_part: boolean;
+  revision: number;
+  review: boolean;
+  plan: Plan | null;
+  approval: string | null;
+  enabled_ms: number | null;
+  waiting_slot: number | null;
+  observed_ms: number;
+  received_ms: number;
+  pulse: number | null;
+  switch_on: boolean | null;
+};
+type Run = {
+  id: string;
+  kind: "feed" | "stop";
+  actor: string;
+  room: Room | null;
+  revision: number;
+  status:
+    "sent" | "queued" | "expired" | "cancelled" | "off" | "blocked" | "unknown";
+  expires_ms: number;
+};
+type Installation = { selected: boolean; scope: string };
+const minute = 60000,
+  zone = 8 * 3600000;
+export const freshMs = 15000;
+const startDay = (now: number) => Math.floor((now + zone) / DAY) * DAY - zone;
+const weekday = (now: number) => new Date(now + zone).getUTCDay() || 7;
+const timeOfDay = (now: number) =>
+  new Date(now + zone).toISOString().slice(11, 16);
+const dayEnd = (now: number) => startDay(now) + DAY;
+const enabled = (p: Plan | null) => !!(p?.automatic || p?.remote);
+const paused = (plan: Plan | null) =>
+  plan && { ...plan, automatic: false, remote: false };
+export const current = (f: Monitor, now: number) =>
+  Number(f.observed_ms) > now - freshMs && Number(f.observed_ms) <= now + 2000;
+
+function checkPlan(plan: Plan) {
+  const { times, weekdays } = plan;
+  if (
+    new Set(weekdays).size !== weekdays.length ||
+    new Set(times).size !== times.length ||
+    (plan.automatic && (!times.length || times.length > plan.dailyLimit))
+  )
+    deny(422, "FEEDER_PLAN");
+  if (!plan.automatic) return;
+  const slots = weekdays
+    .flatMap((d) =>
+      times.map((t) => {
+        const [h, m] = t.split(":").map(Number);
+        return (d - 1) * 1440 + h * 60 + m;
+      }),
+    )
+    .sort((a, b) => a - b);
+  if (
+    slots.some(
+      (t, i) => (slots[i + 1] ?? slots[0] + 7 * 1440) - t < plan.minGapMinutes,
+    )
+  )
+    deny(422, "FEEDER_GAP");
+}
+
+async function active(sql: SQL, kit: string) {
+  const [r] = await sql<Run>(
+    "select * from gh_feeder_runs where kit_id=$1 and status in ('queued','sent')",
+    [kit],
+  );
+  return r;
+}
+function overdue(r: Run, now: number) {
+  return Number(r.expires_ms) + (r.status === "sent" ? freshMs : 0) <= now;
+}
+async function finish(sql: SQL, id: string, status: Run["status"]) {
+  await sql(
+    "update gh_feeder_runs set status=$2 where id=$1 and status in ('queued','sent')",
+    [id, status],
+  );
+}
+async function configure(
+  sql: SQL,
+  f: Monitor,
+  plan: Plan | null,
+  approval: string | null,
+  review: boolean,
+  now: number,
+) {
+  await sql(
+    "update gh_feeder_runs set status='cancelled' where kit_id=$1 and kind='feed' and status='queued'",
+    [f.kit_id],
+  );
+  await sql(
+    `update gh_unit_feeder set revision=revision+1,plan=$2,approval=$3,enabled_ms=$4,review=$5,waiting_slot=null where kit_id=$1`,
+    [
+      f.kit_id,
+      plan && JSON.stringify(plan),
+      approval,
+      approval ? now : null,
+      review,
+    ],
+  );
+}
+function describe(r: Run, now: number) {
+  const kind = r.kind === "feed" ? "喂食" : "关停";
+  const status =
+    (r.status === "queued" || r.status === "sent") && overdue(r, now)
+      ? r.status === "sent"
+        ? "unknown"
+        : "expired"
+      : r.status;
+  if (status === "off")
+    return r.kind === "feed"
+      ? "喂食器已回读关闭，出粮情况待现场确认"
+      : "已回读关闭";
+  return (
+    kind +
+    {
+      queued: "请求等待送达",
+      sent: "指令已发送，等待回读",
+      expired: "请求已过期，未发送",
+      cancelled: "请求已取消",
+      blocked: "指令被设备拦截，需现场核实",
+      unknown: "结果待现场核实",
+    }[status]
+  );
+}
+
+// Use delivery time in Beijing for both manual and scheduled commands. Keep
+// the strictest daily ceiling already charged and every prior cooldown.
+async function usage(sql: SQL, kit: string, now: number) {
+  const [u] = await sql(
+    `select
+    count(*) filter(where sent_ms>=$2)::int used,
+    count(*) filter(where sent_ms>=$2 and actor<>'automatic')::int manual,
+    min(daily_limit) filter(where sent_ms>=$2) ceiling,
+    max(sent_ms)::float8 last_ms,
+    max(sent_ms + gap_minutes*60000)::float8 until_ms
+    from gh_feeder_runs where kit_id=$1 and kind='feed' and sent_ms>=$3`,
+    [kit, startDay(now), now - DAY],
+  );
+  return u;
+}
+
+function earliest(p: Plan, quota: Awaited<ReturnType<typeof usage>>) {
+  return Math.max(
+    quota.until_ms ?? 0,
+    (quota.last_ms ?? 0) + p.minGapMinutes * minute,
+  );
+}
+
+// A missed automatic slot does not become an extra manual portion.
+function manualLimit(p: Plan | null, quota: Awaited<ReturnType<typeof usage>>) {
+  if (!p) return 0;
+  const reserved = p.reserveAutomatic && p.automatic ? p.times.length : 0;
+  return Math.max(
+    0,
+    Math.min(p.dailyLimit, quota.ceiling ?? p.dailyLimit) - reserved,
+  );
+}
+
+function reason(
+  f: Monitor,
+  scope: string,
+  now: number,
+  quota: Awaited<ReturnType<typeof usage>>,
+  auto = false,
+) {
+  const p = f.plan;
+  if (f.review) return "请管理员核实现场";
+  if (!current(f, now)) return "喂食器暂无新读数";
+  if (f.switch_on !== false) return "喂食器尚未确认关闭";
+  if (f.pulse !== 1) return "尚未确认设备支持安全的 1 秒点动";
+  if (!p || !(auto ? p.automatic : p.remote)) return "未开启远程喂食";
+  if (f.approval !== scope || p.seconds !== 1)
+    return "设备或授权有变，请管理员重新确认";
+  if (!p.weekdays.includes(weekday(now))) return "今天未安排喂食";
+  if (quota.used >= Math.min(quota.ceiling ?? p.dailyLimit, p.dailyLimit))
+    return "已达今日次数上限";
+  if (!auto && quota.manual >= manualLimit(p, quota))
+    return "已达今日手动喂食上限，定时餐额度已预留";
+  if (dayEnd(now) - now <= 2000) return "即将跨日，请稍后重新核对";
+  if (!auto && now < earliest(p, quota)) return "尚未到最短喂食间隔";
+  return null;
+}
+
+export async function control(
+  sql: SQL,
+  f: Monitor,
+  scope: string,
+  now: number,
+) {
+  const [latest] = await sql<Run>(
+    `select * from gh_feeder_runs where kit_id=$1 order by created_ms desc,
+    case when status in ('queued','sent') then 1 else 0 end desc limit 1`,
+    [f.kit_id],
+  );
+  const r = await active(sql, f.kit_id);
+  const pending = Boolean(r && !overdue(r, now));
+  const review = f.review || Boolean(r?.status === "sent" && !pending);
+  const quota = await usage(sql, f.kit_id, now);
+  const why = review
+    ? "请管理员核实现场"
+    : pending
+      ? "等待设备回执"
+      : reason(f, scope, now, quota);
+  return {
+    revision: f.revision,
+    pulse: current(f, now) ? f.pulse : null,
+    plan: review ? paused(f.plan) : f.plan,
+    usedCount: quota.used,
+    manualUsed: quota.manual,
+    manualLimit: manualLimit(f.plan, quota),
+    canFeed: !why,
+    reason: why ?? "可申请喂食 1 秒",
+    pending,
+    review,
+    latest: latest ? describe(latest, now) : null,
+  };
+}
+
+async function allowed(sql: SQL, kit: string, uid: string, room: Room) {
+  const [grant] = await sql(
+    `select 1 from gh_unit_power p join (${activeProfiles}) m on m.id=p.adopter
+    join (${publishedUnitCamera}) l on l.kit_id=p.kit_id
+    where m.user_id=$2 and l.channel=$3 and p.kit_id=$4`,
+    [room.pet, uid, room.channel, kit],
+  );
+  return Boolean(grant);
+}
+
+async function queue(
+  sql: SQL,
+  f: Monitor,
+  id: string,
+  kind: "feed" | "stop",
+  actor: string,
+  room: Room | null,
+  now: number,
+  slot: number | null = null,
+) {
+  const expiry =
+    kind === "stop"
+      ? now + 12000
+      : Math.min(
+          now + 12000,
+          dayEnd(now) - 1000,
+          slot ? slot + minute : Infinity,
+        );
+  await sql(
+    `insert into gh_feeder_runs(id,kit_id,revision,kind,actor,room,created_ms,expires_ms,status,slot_ms,daily_limit,gap_minutes)
+    values($1,$2,$3,$4,$5,$6,$7,$8,'queued',$9,$10,$11)`,
+    [
+      id,
+      f.kit_id,
+      f.revision,
+      kind,
+      actor,
+      room && JSON.stringify(room),
+      now,
+      expiry,
+      slot,
+      kind === "feed" ? f.plan!.dailyLimit : null,
+      kind === "feed" ? f.plan!.minGapMinutes : null,
+    ],
+  );
+}
+
+export async function act(
+  sql: SQL,
+  f: Monitor,
+  installed: Installation,
+  now: number,
+  a: Action,
+  member?: { uid: string; room: Room },
+) {
+  const kit = f.kit_id;
+  if (member) {
+    memberFeederAction.parse({ ...a, kit });
+    if (!(await allowed(sql, kit, member.uid, member.room)))
+      deny(403, "FORBIDDEN");
+  }
+  const actor = member ? "member:" + member.uid : "admin";
+  const fingerprint = sha(JSON.stringify([kit, actor, member?.room, a]));
+  const [previous] = await sql(
+    "select fingerprint from gh_feeder_actions where request=$1",
+    [a.request],
+  );
+  if (previous) {
+    if (previous.fingerprint !== fingerprint) deny(409, "CONFLICT");
+    return ok;
+  }
+  if (a.kind !== "stop" && a.revision !== f.revision) deny(409, "FEEDER_STALE");
+  const r = await active(sql, kit);
+  const pending = r && !overdue(r, now);
+  const uncertain = r?.status === "sent" && !pending;
+  const review = f.review || uncertain;
+  if (r && !pending) await finish(sql, r.id, uncertain ? "unknown" : "expired");
+  if (a.kind === "save") {
+    checkPlan(a.plan);
+    const enable = enabled(a.plan);
+    if (
+      enable &&
+      (!a.confirmed ||
+        review ||
+        pending ||
+        !current(f, now) ||
+        f.switch_on !== false ||
+        f.pulse !== 1)
+    )
+      deny(409, "FEEDER_UNSAFE");
+    await configure(
+      sql,
+      f,
+      a.plan,
+      enable ? installed.scope : null,
+      review,
+      now,
+    );
+  } else if (a.kind === "pause") {
+    await configure(sql, f, paused(f.plan), null, review, now);
+  } else if (a.kind === "review") {
+    if (!review || pending || !current(f, now) || f.switch_on !== false)
+      deny(409, "FEEDER_UNSAFE");
+    await configure(sql, f, paused(f.plan), null, false, now);
+  } else if (a.kind === "stop") {
+    // A dispatched pulse may already have delivered food. Never refund it.
+    if (pending && r.kind === "feed")
+      await finish(sql, r.id, r.status === "sent" ? "unknown" : "cancelled");
+    await configure(
+      sql,
+      f,
+      paused(f.plan),
+      null,
+      review || Boolean(pending && r.kind === "feed" && r.status === "sent"),
+      now,
+    );
+    if (!pending || r.kind !== "stop")
+      await queue(sql, f, a.request, "stop", actor, null, now);
+  } else {
+    if (
+      review ||
+      pending ||
+      reason(f, installed.scope, now, await usage(sql, kit, now))
+    )
+      deny(409, "FEEDER_BLOCKED");
+    await queue(sql, f, a.request, "feed", actor, member?.room ?? null, now);
+  }
+  await sql(
+    "insert into gh_feeder_actions(request,kit_id,actor,kind,fingerprint,created_ms) values($1,$2,$3,$4,$5,$6)",
+    [a.request, kit, actor, a.kind, fingerprint, now],
+  );
+  await log(sql, actor, "unit_feeder_" + a.kind, kit, a, now);
+  return ok;
+}
+
+async function send(sql: SQL, r: Run, now: number): Promise<Reply> {
+  const expires = Math.min(now + 8000, Number(r.expires_ms));
+  const sent = await sql(
+    `update gh_feeder_runs set status='sent',sent_ms=$2,expires_ms=$3
+    where id=$1 and status='queued' and expires_ms>$2 returning id`,
+    [r.id, now, expires],
+  );
+  if (!sent.length) return ok;
+  return {
+    ok: true,
+    command: {
+      id: r.id,
+      kind: r.kind,
+      seconds: r.kind === "feed" ? 1 : 0,
+      expires,
+    },
+  };
+}
+
+// Each response is committed before transmission. A sent command is never
+// returned again, even if the response or its receipt is lost.
+export async function dispatch(
+  sql: SQL,
+  f: Monitor,
+  scope: string,
+  now: number,
+  sample: Sample | null,
+): Promise<Reply> {
+  const kit = f.kit_id;
+  const r = await active(sql, kit);
+  const alert = async () => {
+    if (!f.review || enabled(f.plan))
+      await configure(sql, f, paused(f.plan), null, true, now);
+    return ok;
+  };
+  if (r && overdue(r, now)) {
+    await finish(sql, r.id, r.status === "sent" ? "unknown" : "expired");
+    if (r.status === "sent" || f.switch_on) return alert();
+    return ok;
+  }
+  if (r?.status === "sent") {
+    if (sample?.receipt?.id === r.id) {
+      const status = f.switch_on ? "unknown" : sample.receipt.status;
+      await finish(sql, r.id, status);
+      if (status !== "off") return alert();
+    } else if (f.switch_on && now > Number(r.expires_ms) + 1000) {
+      await finish(sql, r.id, "unknown");
+      return alert();
+    } else return ok;
+  }
+  if (r?.kind === "stop" && r.status === "queued")
+    return sample ? send(sql, r, now) : ok;
+  if (f.switch_on) return alert();
+  if (enabled(f.plan) && (f.approval !== scope || f.pulse !== 1)) {
+    await configure(sql, f, paused(f.plan), null, f.review, now);
+    return ok;
+  }
+  if (!sample || f.review) return ok;
+  // The first live poll crossing a scheduled minute can arm it. When
+  // a manual pulse overlaps a reserved meal, wait for its OFF receipt
+  // and a subsequent fresh poll within that same minute.
+  const slot = Math.floor(now / minute) * minute;
+  const due =
+    f.plan?.automatic &&
+    Number(f.enabled_ms) < slot &&
+    (Number(f.received_ms) < slot || Number(f.waiting_slot) === slot) &&
+    Number(f.received_ms) > now - freshMs &&
+    now - sample.at <= 8000 &&
+    f.plan.times.includes(timeOfDay(now));
+  const keepSlot = () =>
+    sql("update gh_unit_feeder set waiting_slot=$2 where kit_id=$1", [
+      kit,
+      slot,
+    ]);
+  if (r?.kind === "feed" && r.status === "queued") {
+    if (
+      r.revision !== f.revision ||
+      now - sample.at > 8000 ||
+      (r.room &&
+        !(await allowed(sql, kit, r.actor.slice("member:".length), r.room))) ||
+      reason(f, scope, now, await usage(sql, kit, now))
+    ) {
+      await finish(sql, r.id, "cancelled");
+      return ok;
+    }
+    if (due && f.plan?.reserveAutomatic) await keepSlot();
+    return send(sql, r, now);
+  }
+  if (due && f.plan?.automatic) {
+    if (r) {
+      if (
+        f.plan.reserveAutomatic &&
+        r.kind === "feed" &&
+        r.actor !== "automatic"
+      )
+        await keepSlot();
+      return ok;
+    }
+    const quota = await usage(sql, kit, now);
+    if (reason(f, scope, now, quota, true)) return ok;
+    const ready = earliest(f.plan, quota);
+    if (now < ready) {
+      if (ready < slot + minute) await keepSlot();
+      return ok;
+    }
+    if (
+      (
+        await sql(
+          "select 1 from gh_feeder_runs where kit_id=$1 and slot_ms=$2",
+          [kit, slot],
+        )
+      ).length
+    )
+      return ok;
+    await queue(sql, f, uuid(), "feed", "automatic", null, now, slot);
+    return send(sql, await active(sql, kit), now);
+  }
+  return ok;
+}

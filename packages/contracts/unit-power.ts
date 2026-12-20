@@ -13,6 +13,81 @@ const assets = z.tuple([
   z.string().min(1),
 ]);
 const receipt = z.object({ id: z.uuid(), status: z.string() });
+const device = z.string().regex(/^[a-zA-Z0-9_-]{4,64}$/);
+const asset = z
+  .string()
+  .min(1)
+  .max(100)
+  .regex(/^[a-zA-Z0-9_-]+$/);
+const reading = z.strictObject({
+  asset,
+  at: z.int().positive(),
+  on: z.boolean(),
+});
+const seconds = z.int().min(1).max(30);
+const revision = z.int().nonnegative();
+export const feederSample = z.union([
+  reading,
+  reading.extend({
+    v: z.literal(2),
+    pulse: seconds.nullable(),
+    receipt: z
+      .strictObject({
+        id: z.uuid(),
+        status: z.enum(["off", "unknown", "blocked"]),
+      })
+      .optional(),
+  }),
+]);
+export const feederPlan = z.strictObject({
+  seconds: z.literal(1),
+  dailyLimit: z.int().min(1).max(12),
+  minGapMinutes: z.int().min(0).max(1440),
+  weekdays: z.array(z.int().min(1).max(7)).min(1).max(7),
+  times: z.array(z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)).max(12),
+  automatic: z.boolean(),
+  remote: z.boolean(),
+  reserveAutomatic: z.boolean().optional(),
+});
+export const feederControl = z.object({
+  revision,
+  pulse: seconds.nullable(),
+  plan: feederPlan.nullable(),
+  usedCount: z.int().nonnegative(),
+  manualUsed: z.int().nonnegative(),
+  manualLimit: z.int().nonnegative(),
+  canFeed: z.boolean(),
+  reason: z.string(),
+  pending: z.boolean(),
+  review: z.boolean(),
+  latest: z.string().nullable(),
+});
+// Swift encodes UUIDs in uppercase. The edge journal and command IDs use
+// the canonical lowercase spelling for both mobile and admin requests.
+const request = { request: z.uuid().toLowerCase(), revision };
+export const feederAction = z.union([
+  z.strictObject({
+    ...request,
+    kind: z.literal("save"),
+    plan: feederPlan,
+    confirmed: z.boolean(),
+  }),
+  z.strictObject({
+    ...request,
+    kind: z.enum(["feed", "stop", "pause", "review"]),
+  }),
+]);
+export const memberFeederAction = z.strictObject({
+  ...request,
+  kit: z.uuid(),
+  kind: z.enum(["feed", "stop"]),
+});
+export const feederStatus = z.object({
+  asset,
+  observed: z.int().nonnegative(),
+  on: z.boolean().nullable(),
+  control: feederControl,
+});
 export const outletStatus = z.object({
   kit: z.string(),
   name: z.string(),
@@ -36,7 +111,24 @@ export function powerRoutes(route: typeof import("./registry").route) {
       base,
       "staff",
       z.strictObject({}),
-      z.object({ unit: outletStatus.nullable() }),
+      z.object({
+        unit: outletStatus.nullable(),
+        feeder: feederStatus.nullable(),
+      }),
+    ),
+    unitPowerFeederPair: route(
+      "post",
+      base + "/feeder/pair",
+      "staff",
+      z.strictObject({ asset, device }),
+      z.object({ key: z.string() }),
+    ),
+    unitPowerFeederAction: route(
+      "post",
+      base + "/feeder/action",
+      "staff",
+      feederAction,
+      z.strictObject({ ok: z.literal(true) }),
     ),
     unitPowerSet: route("post", base + "/switch", "staff", setOutlet, receipt),
     unitPowerPair: route(
@@ -45,7 +137,7 @@ export function powerRoutes(route: typeof import("./registry").route) {
       "staff",
       z.strictObject({
         strip: z.string().min(1),
-        device: z.string().regex(/^[a-zA-Z0-9_-]{4,64}$/),
+        device,
         assets,
       }),
       z.object({ key: z.string() }),

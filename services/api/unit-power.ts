@@ -5,6 +5,7 @@ import type { SQL, Row } from "./db";
 import { activeProfiles } from "./trial-people";
 import { publishedUnitCamera } from "./unit-live";
 import { runDue, settleRuns, suspend } from "./keeper-routine";
+import { adminFeeder, feederStatus, pairFeeder } from "./unit-feeder";
 
 export const labels = ["加热器", "氧气泵", "照明灯"];
 const plans = ["GH-039", "GH-027", "GH-044", "GH-045"];
@@ -121,10 +122,23 @@ export async function powerAdmin(op: string, c: Context) {
   if (!op.startsWith("unitPower")) return;
   if (c.staff?.actor !== "admin") deny(403, "FORBIDDEN");
   const kit = c.params.id;
+  if (op === "unitPowerFeederAction") return adminFeeder(c);
+  if (op === "unitPowerFeederPair") return pairFeeder(c);
   const [p] = await c.sql(units + " where p.kit_id=$1", [kit]);
   if (op === "unitPowerRead")
-    return { unit: p ? await status(c.sql, p, c.now) : null };
+    return {
+      unit: p ? await status(c.sql, p, c.now) : null,
+      feeder: await feederStatus(c.sql, kit, c.now),
+    };
   if (op === "unitPowerPair") {
+    if (
+      (
+        await c.sql("select 1 from gh_unit_feeder where device=$1", [
+          c.body.device,
+        ])
+      ).length
+    )
+      deny(409, "ALREADY_PAIRED");
     const [k] = await c.sql("select data from gh_unit_kits where id=$1", [kit]);
     if (
       !k ||
@@ -232,7 +246,20 @@ export async function memberPower(
   if (body === undefined)
     return {
       ...(room && { channel: room.channel }),
-      units: await Promise.all(rows.map((p) => status(sql, p, now))),
+      units: await Promise.all(
+        rows.map(async (p) => {
+          const unit = await status(sql, p, now);
+          // Only expose telemetry to the operator in this published room.
+          // Never include the physical asset or Tuya identifier on mobile.
+          const feeder = room && (await feederStatus(sql, p.kit_id, now));
+          return {
+            ...unit,
+            ...(feeder && {
+              feeder: { observed: feeder.observed, on: feeder.on, control: feeder.control },
+            }),
+          };
+        }),
+      ),
     };
   const { kit, ...command } = setOutlet.extend({ kit: z.uuid() }).parse(body);
   const p = rows.find((row) => row.kit_id === kit);

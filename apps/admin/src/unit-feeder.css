@@ -1,0 +1,55 @@
+.kit-card.unit-feeder {
+  display: grid;
+  gap: 10px;
+  margin: 12px 0;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.unit-feeder .feed-row,
+.unit-feeder label,
+.unit-feeder .feed-time {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.unit-feeder .feed-row:first-child small {
+  margin-left: auto;
+}
+.unit-feeder .feed-settings {
+  display: grid;
+  gap: 14px;
+  background: #eff6f1;
+  border-radius: 10px;
+  padding: 16px;
+}
+.unit-feeder .feed-settings input[type="number"] {
+  width: 90px;
+}
+.unit-feeder .feed-settings input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+}
+.unit-feeder .feed-settings label,
+.unit-feeder .feed-time {
+  gap: 6px;
+}
+.unit-feeder .feed-time {
+  flex-wrap: nowrap;
+}
+.unit-feeder .feed-time input {
+  width: 128px;
+}
+.unit-feeder .feed-prompt {
+  padding: 12px;
+  color: #704a22;
+  background: #fff5e2;
+  border-radius: 8px;
+}
+.unit-feeder button.feed-stop {
+  background: #a1392a;
+  color: white;
+}
+.unit-feeder button.feed-stop:hover {
+  background: #822b1e;
+}

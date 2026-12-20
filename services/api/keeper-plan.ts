@@ -487,7 +487,7 @@ function agenda(
     {
       time: s.mealAt,
       title: "喂养与进食观察",
-      detail: food + " 未接入投喂器，需人工完成。",
+      detail: food + " 此处仅安排观察，不触发投喂。定时喂食以喂食器的独立计划为准。",
       mode: "人工",
     },
     {

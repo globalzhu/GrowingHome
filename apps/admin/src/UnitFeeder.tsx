@@ -1,0 +1,475 @@
+import React, { useEffect, useRef, useState } from "react";
+import type { z } from "zod";
+import type {
+  feederAction,
+  feederPlan,
+  feederStatus,
+} from "../../../packages/contracts/unit-power";
+import type { Desk } from "./SupportCommon";
+import "./unit-feeder.css";
+
+type Feeder = z.infer<typeof feederStatus>;
+type Plan = z.infer<typeof feederPlan>;
+type Action = z.infer<typeof feederAction>;
+type Choice = Action["kind"];
+const dayNames = ["一", "二", "三", "四", "五", "六", "日"];
+const clock = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hourCycle: "h23",
+});
+const initial: Plan = {
+  seconds: 1,
+  dailyLimit: 1,
+  minGapMinutes: 0,
+  weekdays: [1, 2, 3, 4, 5, 6, 7],
+  times: [],
+  automatic: false,
+  remote: false,
+  reserveAutomatic: true,
+};
+
+function days(plan: Plan) {
+  return plan.weekdays.length === 7
+    ? "每天"
+    : "周" + plan.weekdays.map((d) => dayNames[d - 1]).join("、");
+}
+
+function Editor({
+  feeder,
+  ready,
+  busy,
+  save,
+  cancel,
+}: {
+  feeder: Feeder;
+  ready: boolean;
+  busy: boolean;
+  save: (action: Action) => void;
+  cancel: () => void;
+}) {
+  const control = feeder.control;
+  const [version] = useState(control.revision);
+  const [draft, setDraft] = useState(control.plan ?? initial);
+  const [confirmed, setConfirmed] = useState(false);
+  const active = draft.remote || draft.automatic;
+  const update = (patch: Partial<Plan>) => {
+    setConfirmed(false);
+    setDraft((current) => ({ ...current, ...patch }));
+  };
+  const times = [...draft.times].sort();
+  const slots = draft.weekdays
+    .flatMap((d) =>
+      times.map((t) => {
+        const [h, m] = t.split(":").map(Number);
+        return (d - 1) * 1440 + h * 60 + m;
+      }),
+    )
+    .sort((a, b) => a - b);
+  const issue =
+    version !== control.revision
+      ? "设置已变化。请取消后重新编辑。"
+      : !draft.weekdays.length
+        ? "至少选一个喂食日。"
+        : draft.automatic && !times.length
+          ? "请添加自动投喂时间。"
+          : times.includes("")
+            ? "请填写时刻或移除空行。"
+            : times.length > draft.dailyLimit
+              ? "每天的计划餐数不能超过每日上限。"
+              : new Set(times).size !== times.length
+                ? "请移除重复的投喂时间。"
+                : slots.some(
+                      (t, i) =>
+                        (slots[i + 1] ?? slots[0] + 10080) - t <
+                        draft.minGapMinutes,
+                    )
+                  ? "相邻两餐小于最短间隔，请检查跨日时刻。"
+                  : active && !ready
+                    ? "请先核实设备已关、上电默认关闭、点动为 1 秒，且没有待核实的记录。"
+                    : "";
+  return (
+    <form
+      className="feed-settings"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (issue || busy || (active && !confirmed)) return;
+        save({
+          request: crypto.randomUUID(),
+          revision: version,
+          kind: "save",
+          plan: { ...draft, times },
+          confirmed,
+        });
+      }}
+    >
+      <div className="feed-row">
+        <label>
+          <input
+            type="checkbox"
+            checked={draft.remote}
+            onChange={(e) => update({ remote: e.target.checked })}
+          />
+          允许远程喂食
+        </label>
+        <label>
+          <input
+            type="checkbox"
+            checked={draft.automatic}
+            onChange={(e) => update({ automatic: e.target.checked })}
+          />
+          自动喂食
+        </label>
+        {draft.automatic && (
+          <label>
+            <input
+              type="checkbox"
+              checked={!!draft.reserveAutomatic}
+              onChange={(e) => update({ reserveAutomatic: e.target.checked })}
+            />
+            为每餐预留 1 次
+          </label>
+        )}
+        <label>
+          每天最多{" "}
+          <input
+            required
+            type="number"
+            min={1}
+            max={12}
+            value={draft.dailyLimit || ""}
+            onChange={(e) => update({ dailyLimit: Number(e.target.value) })}
+          />{" "}
+          次
+        </label>
+        <label>
+          最短间隔{" "}
+          <input
+            required
+            type="number"
+            min={0}
+            max={1440}
+            value={draft.minGapMinutes}
+            onChange={(e) => update({ minGapMinutes: Number(e.target.value) })}
+          />{" "}
+          分钟（0 表示关停确认后可再喂）
+        </label>
+      </div>
+      <div className="feed-row" role="group" aria-label="允许喂食的星期">
+        喂食日
+        {dayNames.map((day, index) => {
+          const d = index + 1,
+            selected = draft.weekdays.includes(d);
+          return (
+            <button
+              type="button"
+              key={day}
+              aria-pressed={selected}
+              onClick={() =>
+                update({
+                  weekdays: selected
+                    ? draft.weekdays.filter((n) => n !== d)
+                    : [...draft.weekdays, d].sort(),
+                })
+              }
+            >
+              周{day}
+            </button>
+          );
+        })}
+      </div>
+      <div className="feed-row">
+        自动投喂时间（北京）
+        {draft.times.map((t, i) => (
+          <span className="feed-time" key={i}>
+            <input
+              aria-label={`第${i + 1}餐时间`}
+              type="time"
+              required
+              value={t}
+              onChange={(e) =>
+                update({
+                  times: draft.times.map((s, j) =>
+                    i === j ? e.target.value : s,
+                  ),
+                })
+              }
+            />
+            <button
+              type="button"
+              aria-label={`移除第${i + 1}餐`}
+              onClick={() =>
+                update({ times: draft.times.filter((_, j) => j !== i) })
+              }
+            >
+              ×
+            </button>
+          </span>
+        ))}
+        <button
+          type="button"
+          disabled={draft.times.length >= 12}
+          onClick={() => update({ times: [...draft.times, ""] })}
+        >
+          ＋ 添加时刻
+        </button>
+      </div>
+      <small>
+        {draft.automatic && draft.reserveAutomatic
+          ? `每天手动最多 ${Math.max(0, draft.dailyLimit - times.length)} 次，定时预留 ${times.length} 次。错过的定时餐不转为手动额度。`
+          : "手动和自动共用每日次数。"}
+        错过的餐次不会补投。修改设置不会清除已用次数。
+      </small>
+      {active && (
+        <label>
+          <input
+            type="checkbox"
+            checked={confirmed}
+            disabled={!ready}
+            onChange={(e) => setConfirmed(e.target.checked)}
+          />
+          我已核对设备点动为 1 秒、喂食日和次数，并确认涂鸦与机身没有重复定时。
+        </label>
+      )}
+      {issue && <p role="status">{issue}</p>}
+      <div className="feed-row">
+        <button
+          type="submit"
+          disabled={busy || !!issue || (active && !confirmed)}
+        >
+          {active ? "保存并启用" : "保存并暂停"}
+        </button>
+        <button type="button" onClick={cancel}>
+          取消
+        </button>
+      </div>
+    </form>
+  );
+}
+
+export function UnitFeeder({
+  desk,
+  unit,
+  feeder,
+  refresh,
+}: {
+  desk: Desk;
+  unit: string;
+  feeder: Feeder;
+  refresh: () => void;
+}) {
+  const { observed, control: c } = feeder;
+  const { plan } = c;
+  const [expiredAt, expire] = useState(0);
+  useEffect(() => {
+    const t = setTimeout(
+      () => expire(observed),
+      Math.max(0, observed + 15000 - Date.now()),
+    );
+    return () => clearTimeout(t);
+  }, [observed]);
+  const [prompt, setPrompt] = useState<{
+    kind: "feed" | "review";
+    revision: number;
+    count: number;
+  }>();
+  const [editing, edit] = useState(false);
+  const [notice, tell] = useState("");
+  const [busy, setBusy] = useState<Choice>();
+  const sending = useRef<Action | undefined>(undefined);
+  const on =
+    observed <= expiredAt ||
+    Date.now() - observed >= 15000 ||
+    observed > Date.now() + 2000
+      ? null
+      : feeder.on;
+  const ready = on === false && c.pulse === 1 && !c.pending && !c.review;
+  const canFeed = ready && c.canFeed;
+  const simple = (kind: Exclude<Choice, "save">): Action => ({
+    kind,
+    revision: c.revision,
+    request: crypto.randomUUID(),
+  });
+  async function act(action: Action) {
+    if (
+      sending.current &&
+      (action.kind !== "stop" || sending.current.kind === "stop")
+    )
+      return;
+    if (action.kind === "feed" && (!canFeed || Date.now() >= observed + 15000))
+      return;
+    sending.current = action;
+    setBusy(action.kind);
+    setPrompt(undefined);
+    tell("");
+    try {
+      await desk.api("unitPowerFeederAction", action, unit);
+      if (sending.current !== action) return;
+      edit(false);
+      tell(
+        {
+          feed: "请求已提交，请核对关停回执和实际出粮。",
+          stop: "已请求关停并暂停喂食。未确认关停时，请立即在现场或涂鸦关停。",
+          pause: "已暂停手动和自动喂食。",
+          save: "设置已保存。",
+          review: "已记录现场复核，原占用次数保留。",
+        }[action.kind],
+      );
+    } catch {
+      if (sending.current === action)
+        tell(
+          action.kind === "stop"
+            ? "未确认关停，请立即在现场或涂鸦关停。"
+            : action.kind === "feed"
+              ? "投喂结果不明，请核对现场和记录，不要重复操作。"
+              : "操作未确认，请核对当前状态和设置。",
+        );
+    } finally {
+      if (sending.current === action) {
+        sending.current = undefined;
+        setBusy(undefined);
+        refresh();
+      }
+    }
+  }
+  const canConfirm =
+    prompt &&
+    prompt.revision === c.revision &&
+    prompt.count === c.usedCount &&
+    (prompt.kind === "feed" ? canFeed : c.review && on === false && !c.pending);
+  return (
+    <section className="kit-card unit-feeder" aria-label="自动喂食器">
+      <div className="feed-row">
+        <strong>自动喂食器</strong>
+        <span
+          className="eq-status"
+          data-tone={on === false ? undefined : "warn"}
+        >
+          {on === null ? "暂无读数" : on ? "已通电，请核实关停" : "已关闭"}
+        </span>
+        <span>
+          {c.pulse === 1 && on !== null ? "设备点动 1 秒" : "1 秒点动待核实"}
+        </span>
+        <small>
+          {feeder.asset}{" "}
+          {observed > 0 && " · 上报 " + clock.format(observed) + "（北京时间）"}
+        </small>
+      </div>
+      <div className="feed-row">
+        <b>
+          今日已占用 {c.usedCount}
+          {plan ? " / " + plan.dailyLimit : ""} 次
+        </b>
+        <span>{plan?.remote ? "远程已启用" : "远程已暂停"}</span>
+        {plan?.automatic && plan.reserveAutomatic && (
+          <span>
+            手动已用 {c.manualUsed} / {c.manualLimit} 次 · 定时预留{" "}
+            {plan.times.length} 次
+          </span>
+        )}
+        <span>
+          {plan?.automatic
+            ? "自动 · " + days(plan) + " " + plan.times.join("、")
+            : "自动已暂停"}
+        </span>
+        {plan && (
+          <span>
+            {plan.minGapMinutes
+              ? `间隔至少 ${plan.minGapMinutes} 分钟`
+              : "确认关停后可再喂"}
+          </span>
+        )}
+      </div>
+      <small>
+        每次通电 1
+        秒，实际克数未测。请核对出粮和现场喂食，涂鸦或手工喂食不会自动计入。
+      </small>
+      {c.latest && <p>最近记录 · {c.latest}</p>}
+      <div className="feed-row">
+        <button
+          disabled={!canFeed || !!busy || editing || !!prompt}
+          onClick={() =>
+            setPrompt({
+              kind: "feed",
+              revision: c.revision,
+              count: c.usedCount,
+            })
+          }
+        >
+          喂食 1 秒
+        </button>
+        <button
+          className="feed-stop"
+          disabled={busy === "stop"}
+          onClick={() => act(simple("stop"))}
+        >
+          紧急关停并暂停
+        </button>
+        <button
+          disabled={!!busy || (!plan?.automatic && !plan?.remote)}
+          onClick={() => act(simple("pause"))}
+        >
+          暂停喂食
+        </button>
+        <button
+          disabled={!!busy || editing || !!prompt}
+          onClick={() => {
+            edit(true);
+            tell("");
+          }}
+        >
+          喂食设置
+        </button>
+        {c.review && (
+          <button
+            disabled={!!busy || on !== false || c.pending || !!prompt}
+            onClick={() =>
+              setPrompt({
+                kind: "review",
+                revision: c.revision,
+                count: c.usedCount,
+              })
+            }
+          >
+            现场复核
+          </button>
+        )}
+      </div>
+      {!canFeed && (
+        <small>
+          {on === null ? "读数已过期或设备离线，请先核对现场状态。" : c.reason}
+        </small>
+      )}
+      {prompt && (
+        <div className="feed-row feed-prompt">
+          {prompt.kind === "feed"
+            ? plan?.automatic && plan.reserveAutomatic
+              ? "确认通电 1 秒？这会占用今天 1 次手动额度，定时餐另有预留。"
+              : "确认通电 1 秒？这会占用今天 1 次额度，可能跳过后续定时餐。"
+            : "确认已在现场核实关停和实际出粮？今天已占用的次数会保留。"}
+          <button
+            disabled={!canConfirm || !!busy}
+            onClick={() => act(simple(prompt.kind))}
+          >
+            {prompt.kind === "feed" ? "确认喂食" : "已现场核实"}
+          </button>
+          <button onClick={() => setPrompt(undefined)}>取消</button>
+        </div>
+      )}
+      {editing && (
+        <Editor
+          feeder={feeder}
+          ready={ready}
+          busy={!!busy}
+          save={act}
+          cancel={() => edit(false)}
+        />
+      )}
+      {notice && <p role="status">{notice}</p>}
+    </section>
+  );
+}

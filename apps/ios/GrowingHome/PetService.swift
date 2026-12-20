@@ -139,6 +139,47 @@ struct PetChannel: Codable, Identifiable {
 }
 
 struct PowerUnit: Decodable {
+  struct Feeder: Decodable {
+    enum Action: String, Codable { case feed, stop }
+    struct Plan: Decodable, Equatable {
+      let seconds, dailyLimit, minGapMinutes: Int
+      let weekdays: [Int]
+      let times: [String]
+      let automatic, remote: Bool
+      let reserveAutomatic: Bool?
+      var reservedCount: Int { automatic && reserveAutomatic == true ? times.count : 0 }
+    }
+    struct Control: Decodable {
+      let revision: Int
+      let pulse: Int?
+      let plan: Plan?
+      let usedCount: Int
+      let manualUsed, manualLimit: Int?
+      let canFeed, pending, review: Bool
+      let reason: String
+      let latest: String?
+    }
+    struct Target: Equatable {
+      let kit: String
+      let revision: Int
+    }
+    struct Portion: Equatable {
+      let target: Target
+      let plan: Plan
+      let usedCount: Int
+      let manualUsed, manualLimit: Int?
+    }
+    let observed: Double
+    let on: Bool?
+    var control: Control? = nil
+
+    // The feeder reports separately from the strip. Expire it even if a poll stalls.
+    var expires: Date { Date(timeIntervalSince1970: observed / 1000 + 15) }
+    func power(at date: Date) -> Bool? {
+      guard observed > 0, date < expires, observed / 1000 <= date.timeIntervalSince1970 + 2 else { return nil }
+      return on
+    }
+  }
   struct Outlet: Decodable, Equatable {
     let outlet: Int
     let label: String
@@ -156,6 +197,27 @@ struct PowerUnit: Decodable {
   var observed: Double? = nil
   let outlets: [Outlet]
   let latest: Receipt?
+  let feeder: Feeder?
+
+  var feederTarget: Feeder.Target? {
+    feeder?.control.map { .init(kit: kit, revision: $0.revision) }
+  }
+
+  // Only a fresh, authorized read may enable a new pulse. Stop is independent.
+  func portion(playing: Bool, at date: Date) -> Feeder.Portion? {
+    guard playing, let feeder, feeder.power(at: date) == false,
+          let target = feederTarget, let control = feeder.control, control.canFeed,
+          !control.pending, !control.review, control.pulse == 1,
+          let plan = control.plan, plan.remote, plan.seconds == 1,
+          control.usedCount >= 0, control.usedCount < plan.dailyLimit else { return nil }
+    if let used = control.manualUsed, let limit = control.manualLimit {
+      guard used >= 0, used < limit, used < plan.dailyLimit - plan.reservedCount else { return nil }
+    } else if plan.reservedCount > 0 {
+      return nil
+    }
+    return .init(target: target, plan: plan, usedCount: control.usedCount,
+                 manualUsed: control.manualUsed, manualLimit: control.manualLimit)
+  }
 }
 
 struct LiveGuest: Identifiable, Decodable, Equatable {
@@ -632,6 +694,20 @@ final class PetService: NSObject, URLSessionTaskDelegate {
     // Never show an older server's account-wide device list in a single live room.
     guard response.channel == channel, response.units.count <= 1 else { throw Issue.api("ROOM_CHANGED") }
     return response.units.first
+  }
+  func requestFeeder(_ kind: PowerUnit.Feeder.Action, target: PowerUnit.Feeder.Target, request: UUID,
+                     pet: String, channel: String, token: String) async throws {
+    struct Command: Encodable {
+      let kit: String
+      let request: UUID
+      let revision: Int
+      let kind: PowerUnit.Feeder.Action
+    }
+    struct Accepted: Decodable { let ok: Bool }
+    let path = try "unit-power/feeder" + powerScope(pet: pet, channel: channel)
+    let command = Command(kit: target.kit, request: request, revision: target.revision, kind: kind)
+    let data = try await send(path, token: token, encoded: JSONEncoder().encode(command))
+    guard try JSONDecoder().decode(Accepted.self, from: data).ok else { throw Issue.api("RECEIPT") }
   }
   func switchOutlet(pet: String, channel: String, kit: String, outlet: Int, expected: Bool,
                     request: UUID, token: String) async throws -> PowerUnit.Receipt {

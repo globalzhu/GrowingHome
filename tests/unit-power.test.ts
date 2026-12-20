@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { garden } from "./companion-fixture";
 import { uuid } from "../services/api/base";
 import { edgePoll, memberPower } from "../services/api/unit-power";
+import { feederReport, memberFeeder } from "../services/api/unit-feeder";
 
 test("unit adoption, outlet interlock, freshness and single delivery", async (t) => {
   const f = await garden(t);
@@ -102,9 +103,44 @@ test("unit adoption, outlet interlock, freshness and single delivery", async (t)
       return result;
     });
   assert.equal((await poll([false, false, false])).command, null);
+  const asset = "GH-040-0001";
+  await f.rows("insert into equipment_assets values($1,'GH-040',$2)", [
+    asset,
+    JSON.stringify({
+      state: "installed",
+      inventory: { in_stock: true, condition: "unchecked" },
+      location: name + " · 涂鸦喂食器 · usb-fixture",
+    }),
+  ]);
+  const feeder = await f.api("admin", "unitPowerFeederPair", kit, {
+    asset,
+    device: "usb-fixture",
+  });
+  await f.db.tx((sql) =>
+    feederReport(
+      sql,
+      "Bearer " + feeder.key,
+      { asset, at: f.now, on: true },
+      f.now,
+    ),
+  );
   const mine = await read("a");
+  assert.equal(mine.units[0].feeder?.control.canFeed, false);
+  assert.deepEqual(Object.keys(mine.units[0].feeder!).sort(), [
+    "control",
+    "observed",
+    "on",
+  ]);
+  assert.equal(mine.units[0].feeder?.observed, f.now);
+  assert.equal(mine.units[0].feeder?.on, true);
+  assert.equal((await read("a", {})).units[0].feeder, undefined);
+  assert.equal(mine.units[0].outlets.length, 3);
+  await assert.rejects(act("a", 4));
   assert.equal(mine.channel, room.channel);
-  assert.deepEqual(mine.units.map((unit) => unit.kit), [kit]);
+  assert.deepEqual(
+    mine.units.map((unit) => unit.kit),
+    [kit],
+  );
   assert.deepEqual((await read("b")).units, []);
   assert.deepEqual((await read("a", { ...room, pet: "guppy" })).units, []);
   const wrong = { ...room, channel: uuid() };
@@ -129,6 +165,7 @@ test("unit adoption, outlet interlock, freshness and single delivery", async (t)
   });
   f.advance(16000);
   assert.equal((await read("a")).units[0].outlets[2].on, null);
+  assert.equal((await read("a")).units[0].feeder?.on, null);
   await assert.rejects(act("a", 2), /POWER_STALE/);
   await poll([false, false, true]);
   await f.rows("update gh_unit_live set enabled=false where kit_id=$1", [kit]);
@@ -136,12 +173,86 @@ test("unit adoption, outlet interlock, freshness and single delivery", async (t)
   await assert.rejects(act("a", 2), /FORBIDDEN/);
   assert.equal((await read("a", {})).units[0].kit, kit);
   await f.rows("update gh_unit_live set enabled=true where kit_id=$1", [kit]);
+  const feederPoll = async (fields: object = {}) => {
+    f.advance(1100);
+    const result = await f.db.tx((sql) =>
+      feederReport(
+        sql,
+        "Bearer " + feeder.key,
+        { asset, at: f.now, v: 2, pulse: 1, on: false, ...fields },
+        f.now,
+      ),
+    );
+    return "command" in result ? result.command : null;
+  };
+  const action = (
+    uid: string,
+    kind: string,
+    scope: Record<string, string> = room,
+    revision = 3,
+    id: string = uuid(),
+  ) =>
+    f.db.tx((sql) =>
+      memberFeeder(
+        sql,
+        uid,
+        f.now,
+        { kit, kind, request: id, revision },
+        scope,
+      ),
+    );
+  const admin = (kind: string, revision: number, fields: object = {}) =>
+    f.api("admin", "unitPowerFeederAction", kit, {
+      request: uuid(),
+      kind,
+      revision,
+      ...fields,
+    });
+  await feederPoll();
+  await admin("review", 1);
+  const plan = {
+    seconds: 1,
+    weekdays: [1, 2, 3, 4, 5, 6, 7],
+    times: [],
+    dailyLimit: 2,
+    minGapMinutes: 15,
+    automatic: false,
+    remote: true,
+  };
+  await admin("save", 2, { plan, confirmed: true });
+  await assert.rejects(action("b", "feed"), /FORBIDDEN/);
+  await assert.rejects(action("a", "feed", wrong), /FORBIDDEN/);
+  await assert.rejects(action("a", "stop", {}));
+  await assert.rejects(action("a", "save"));
+  await action("a", "feed");
+  await f.rows("update gh_unit_live set enabled=false where kit_id=$1", [kit]);
+  assert.equal(await feederPoll(), null);
+  await f.rows("update gh_unit_live set enabled=true where kit_id=$1", [kit]);
+  const swiftRequest = uuid().toUpperCase();
+  await action("a", "feed", room, 3, swiftRequest);
+  await action("a", "feed", room, 3, swiftRequest.toLowerCase());
+  const portion = await feederPoll();
+  assert.equal(portion?.seconds, 1);
+  assert.equal(portion?.id, swiftRequest.toLowerCase());
+  await feederPoll({ receipt: { id: portion!.id, status: "off" } });
+  await action("a", "stop", room, 0);
+  const stop = await feederPoll();
+  assert.equal(stop?.kind, "stop");
+  await feederPoll({ receipt: { id: stop!.id, status: "off" } });
+  await assert.rejects(action("a", "feed", room, 4), /FEEDER_BLOCKED/);
+  f.advance(16 * 60000);
+  await feederPoll();
+  await admin("save", 4, { plan, confirmed: true });
+  await action("a", "feed", room, 5);
+  await poll([false, false, true]);
   await act("a", 2);
   await f.api("admin", "unitPowerAdopt", kit, {
     previous: profile,
     adopter: null,
   });
   assert.deepEqual((await read("a")).units, []);
+  assert.equal(await feederPoll(), null);
+  await assert.rejects(action("a", "stop", room, 5), /FORBIDDEN/);
   assert.equal((await poll([false, false, true])).command, null);
   f.advance(16000);
   assert.equal(
