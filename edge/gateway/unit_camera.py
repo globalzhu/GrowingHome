@@ -137,38 +137,54 @@ def next_segment(playlist, last):
 
 
 class AdaptiveVideo:
-    """Two capture profiles. Only switch between closed, independently decodable segments."""
+    """Step down on congestion. Reopen the encoder only at a closed segment boundary."""
     def __init__(self, config):
-        self.primary = self.current = config
-        self.fallback = dict(config, max_video_width=min(1280, int(config.get("max_video_width", 1280))),
-                             max_video_kbps=min(1300, int(config.get("max_video_kbps", 1600))))
+        width = int(config.get("max_video_width", 1280))
+        kbps = int(config.get("max_video_kbps", 1600))
+        backup = dict(config)
         if config.get("fallback_stream"):
             camera = parse.urlsplit(config.get("rtsp", ""))
             if config["fallback_stream"] != "stream2" or camera.path != "/stream1":
                 raise ValueError("Expected stream2 fallback from /stream1")
-            self.fallback["rtsp"] = camera._replace(path="/stream2").geturl()
-        self.cooldown = 300
+            backup["rtsp"] = camera._replace(path="/stream2").geturl()
+        self.profiles = [config]
+        previous = dict(config, max_video_width=width, max_video_kbps=kbps)
+        for limit, rate in ((1280, 1300), (854, 560), (640, 280)):
+            candidate = dict(backup, max_video_width=min(width, limit), max_video_kbps=min(kbps, rate))
+            if candidate != previous:
+                self.profiles.append(candidate)
+                previous = candidate
+        self.level = 0
+        # A failed attempt to resume 2K must not keep a recovered uplink at 360p.
+        self.cooldowns = [300 if i == 0 else 90 for i in range(len(self.profiles) - 1)]
         self.reset()
+
+    @property
+    def current(self):
+        return self.profiles[self.level]
 
     def reset(self):
         self.pressure = 0
         self.failures = 0
         self.lag = 0.0
         self.stable = None
+        self.load = None
 
-    def lower(self, reason):
-        if self.current == self.fallback:
+    def lower(self, reason, *, outage=False):
+        level = len(self.profiles) - 1 if outage else self.level + 1
+        if not self.level < level < len(self.profiles):
             return False
-        self.current = self.fallback
+        self.level = level
         self.reset()
-        print(f"video fallback: {reason}; recovery after {self.cooldown}s stable",
+        print(f"video fallback: {reason}; limit={self.current['max_video_kbps']}k",
               file=sys.stderr, flush=True)
         return True
 
     def error(self):
         self.stable = None
         self.failures += 1
-        return self.failures >= 3 and self.lower("repeated upload errors")
+        # During an outage, avoid repeatedly restarting the RTSP connection.
+        return self.failures >= 2 and self.lower("repeated upload errors", outage=True)
 
     def ack(self, now, seconds, upload, gap, skipped):
         # A slow encoder can fall behind even when every PUT is fast. Compare
@@ -178,20 +194,29 @@ class AdaptiveVideo:
         cost = 2 if skipped else 1 if slow or self.failures else -1
         self.pressure = max(0, self.pressure + cost)
         self.failures = 0
-        if self.current is self.primary and self.pressure >= 4:
-            return self.lower("sustained capture or upload delay")
-        if cost > 0 or self.lag > 1:
+        if self.pressure >= 4 and self.lower("sustained capture or upload delay"):
+            return True
+        # A stable low rate need not imply spare bandwidth. Estimate the PUT
+        # time at the next ceiling, smoothing occasional network jitter.
+        ratio = upload / seconds
+        self.load = ratio if self.load is None else .8 * self.load + .2 * ratio
+        headroom = True
+        if self.level:
+            next_rate = int(self.profiles[self.level - 1].get("max_video_kbps", 1600))
+            headroom = self.load * next_rate < .75 * self.current["max_video_kbps"]
+        if cost > 0 or self.lag > 1 or not headroom:
             self.stable = None
         elif self.stable is None:
             self.stable = now
-        elif self.current is self.primary:
+        elif not self.level:
             if now - self.stable >= 600:
-                self.cooldown = 300
-        elif now - self.stable >= self.cooldown:
-            self.current = self.primary
-            self.cooldown = min(1800, self.cooldown * 2)
+                for i in range(len(self.cooldowns)):
+                    self.cooldowns[i] = 300 if i == 0 else 90
+        elif now - self.stable >= self.cooldowns[self.level - 1]:
+            self.level -= 1
+            self.cooldowns[self.level] = min(1800, self.cooldowns[self.level] * 2)
             self.reset()
-            print("video stable; resuming primary", file=sys.stderr, flush=True)
+            print(f"video stable; limit={self.current.get('max_video_kbps', 1600)}k", file=sys.stderr, flush=True)
             return True
         return False
 
@@ -275,7 +300,9 @@ def relay(config, fixture=None, adaptive=None):
                     if adaptive and adaptive.error():
                         return True
                     time.sleep(retry_delay)
-                    retry_delay = min(8 if adaptive else 2, retry_delay * 2)
+                    # A PUT may already have spent five seconds timing out.
+                    # Sleep for at most one extra segment before checking again.
+                    retry_delay = min(2, retry_delay * 2)
                     continue
                 retry_delay = .25
                 now = time.monotonic()
@@ -326,7 +353,7 @@ def serve(config, fixture=None):
         if relay(adaptive.current if adaptive else config, fixture, adaptive):
             backoff = 2
             continue
-        if adaptive and adaptive.lower("source interrupted"):
+        if adaptive and not adaptive.level and adaptive.lower("source interrupted"):
             continue
         if time.monotonic() - started >= 45:
             backoff = 2

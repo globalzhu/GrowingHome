@@ -57,9 +57,12 @@ class Capture(unittest.TestCase):
         self.assertFalse(policy.ack(322, 2, .4, 2, 0))
         self.assertTrue(policy.ack(622, 2, .4, 2, 0))
         self.assertIs(policy.current, MAIN)
-        self.assertEqual(policy.cooldown, 600)
+        self.assertEqual(policy.cooldowns[0], 600)
         # Repeated PUT failures restart the main RTSP source at most once.
-        self.assertEqual([policy.error() for _ in range(10)].count(True), 1)
+        self.assertFalse(policy.error())
+        self.assertTrue(policy.error())
+        self.assertFalse(any(policy.error() for _ in range(10)))
+        self.assertEqual(policy.current["max_video_kbps"], 280)
         self.assertFalse(policy.lower("still offline"))
         with self.assertRaises(ValueError):
             camera.AdaptiveVideo(dict(MAIN, fallback_stream="rtsp://other.invalid/stream2"))
@@ -67,7 +70,37 @@ class Capture(unittest.TestCase):
     def test_encoder_lag_with_fast_uploads_and_no_skips(self):
         policy = camera.AdaptiveVideo(MAIN)
         self.assertTrue(any(policy.ack(i * 2.75, 2, .08, 2.75, 0) for i in range(12)))
-        self.assertIs(policy.current, policy.fallback)
+        self.assertEqual(policy.current["max_video_width"], 1280)
+
+    def test_congested_720p_falls_further_and_only_recovers_with_headroom(self):
+        policy = camera.AdaptiveVideo(MAIN)
+        # Two-second chunks, a slow uplink even on the camera's backup stream.
+        for expected in (1300, 560, 280):
+            for i in range(4):
+                self.assertEqual(policy.ack(i * 3, 2, 2.9, 3, 0), i == 3)
+            self.assertEqual(policy.current["max_video_kbps"], expected)
+            self.assertTrue(policy.current["rtsp"].endswith("/stream2"))
+        # Usable for this profile alone: do not oscillate back to 480p.
+        for i in range(360):
+            self.assertFalse(policy.ack(10 + i * 2, 2, 1.35, 2, 0))
+        self.assertEqual(policy.current["max_video_width"], 640)
+        restored = []
+        for i in range(300):
+            if policy.ack(730 + i * 2, 2, .24, 2, 0):
+                restored.append(policy.current["max_video_width"])
+        self.assertEqual(restored, [854, 1280, 2304])
+        self.assertIs(policy.current, MAIN)
+
+    def test_low_manual_ceilings_never_upscale_or_reopen_identical_profiles(self):
+        limited = dict(CONFIG, max_video_width=640, max_video_kbps=480)
+        policy = camera.AdaptiveVideo(limited)
+        self.assertEqual(len(policy.profiles), 2)
+        self.assertTrue(policy.lower("limited"))
+        self.assertEqual(policy.current["max_video_width"], 640)
+        self.assertFalse(policy.lower("minimum"))
+        smallest = camera.AdaptiveVideo(dict(limited, max_video_kbps=128))
+        self.assertFalse(smallest.lower("minimum"))
+        self.assertFalse(any(smallest.ack(i, 2, 3, 3, 0) for i in range(10)))
 
     @patch("unit_camera.time")
     @patch("unit_camera.relay")
@@ -120,6 +153,26 @@ class Capture(unittest.TestCase):
     @patch("unit_camera.SegmentUpload")
     @patch("unit_camera.subprocess.Popen")
     @patch("unit_camera.time")
+    def test_minimum_profile_retries_within_one_segment(self, clock, proc, upload):
+        policy = camera.AdaptiveVideo(MAIN)
+        policy.lower("outage", outage=True)
+        clock.monotonic.return_value = 0
+        proc.return_value.poll.side_effect = [None] * 6 + [0]
+
+        def publish(*args, cwd, **kwargs):
+            Path(cwd, "part-1.ts").write_bytes(b"fixture")
+            Path(cwd, "live.m3u8").write_text(playlist(1))
+            return proc.return_value
+
+        proc.side_effect = publish
+        upload.return_value.put.side_effect = OSError("offline")
+        camera.relay(policy.current, "local.mp4", policy)
+        self.assertEqual([c.args[0] for c in clock.sleep.call_args_list], [.25, .5, 1, 2, 2, 2])
+        self.assertEqual(upload.return_value.put.call_count, 6)
+
+    @patch("unit_camera.SegmentUpload")
+    @patch("unit_camera.subprocess.Popen")
+    @patch("unit_camera.time")
     def test_stuck_encoder_is_reaped(self, clock, proc, upload):
         clock.monotonic.side_effect = [0, 1, 21]
         proc.return_value.poll.side_effect = [None, None, 0]
@@ -135,6 +188,8 @@ class Capture(unittest.TestCase):
             ("640x360", "15000/1001", 6, "640x360", 30, False, {}),
             ("1920x1080", "30", 2, "1280x720", 40, False, {}),
             ("2304x1296", "15", 4, "2304x1296", 30, True, MAIN),
+            ("1280x720", "15", 4, "854x480", 30, True, camera.AdaptiveVideo(MAIN).profiles[2]),
+            ("1280x720", "15", 4, "640x360", 30, True, camera.AdaptiveVideo(MAIN).profiles[3]),
             ("2304x1296", "20", 2, "2304x1296", 40, False, dict(MAIN, max_video_kbps=5200)),
             ("1920x1440", "15", 2, "1728x1296", 30, False, MAIN),
         ):
