@@ -1011,6 +1011,10 @@ import Vision
         XCTAssertTrue(app.staticTexts["live.status"].firstMatch.waitForExistence(timeout: 30))
         tapInViewport(app.buttons["live.enter"])
         tapInViewport(app.buttons["live.more"])
+        // A first-launch system prompt may consume the first tap.
+        if !app.buttons["live.power"].waitForExistence(timeout: 4), app.buttons["live.more"].isHittable {
+            tapInViewport(app.buttons["live.more"])
+        }
         tapInViewport(app.buttons["live.power"])
         let plan = app.buttons["live.power.plan"]
         XCTAssertTrue(plan.waitForExistence(timeout: 8))
@@ -1020,10 +1024,23 @@ import Vision
         XCTAssertTrue(edit.waitForExistence(timeout: 8))
         capture("smart-overview")
         tapInViewport(edit)
+        for name in ["feed", "light", "bask", "oxygen"] {
+            let control = app.switches["keeper.smart." + name].firstMatch
+            XCTAssertTrue(control.waitForExistence(timeout: 5))
+            XCTAssertEqual(control.value as? String, "1")
+        }
+        let oxygen = app.switches["keeper.smart.oxygen"].firstMatch
+        // Drag the switch thumb, not the SwiftUI label spanning the row.
+        let thumb = oxygen.coordinate(withNormalizedOffset: CGVector(dx: 0.96, dy: 0.5))
+        thumb.press(forDuration: 0.25, thenDragTo: thumb.withOffset(CGVector(dx: -38, dy: 0)),
+                    withVelocity: .slow, thenHoldForDuration: 0.2)
+        expectValue(oxygen, "0")
+        capture("smart-modes")
         func reveal(_ element: XCUIElement) {
             for _ in 0..<5 {
-                if element.isHittable { return }
-                app.swipeUp()
+                if element.exists && element.isHittable { return }
+                point(0.45, 0.78).press(forDuration: 0.12, thenDragTo: point(0.45, 0.40),
+                    withVelocity: .slow, thenHoldForDuration: 0.15)
             }
             XCTAssertTrue(element.isHittable)
         }

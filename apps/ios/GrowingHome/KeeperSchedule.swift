@@ -97,11 +97,14 @@ struct CareDaylight: View {
 
 struct CareAgenda: View {
   let plan: KeeperPlan
+  private var automated: Bool { plan.painted != nil || plan.smart != nil }
+  private var items: [KeeperPlan.Item] { automated ? plan.tasks.filter { $0.mode != "人工" } : plan.tasks }
   @State private var expanded = Set<String>()
   @Environment(\.dynamicTypeSize) private var type
 
   private func symbol(_ title: String) -> String {
     if title.contains("氧") { return "bubbles.and.sparkles.fill" }
+    if title.contains("晒背灯") { return "sun.max.fill" }
     if title.contains("开启照明") || title.contains("打开") || title.contains("开灯") { return "sun.max.fill" }
     if title.contains("关闭") || title.contains("关灯") { return "moon.stars.fill" }
     if title.contains("环境") { return "thermometer.medium" }
@@ -137,15 +140,19 @@ struct CareAgenda: View {
   }
 
   var body: some View {
+    let tasks = items
     VStack(alignment: .leading, spacing: 0) {
       HStack {
-        CareHeading("每日安排", "calendar")
+        CareHeading(automated ? "当前自动安排" : "每日安排", "calendar")
         Spacer()
         Text("北京时间").font(.caption).foregroundStyle(PetPalette.secondary)
       }.padding(.bottom, 6)
-      ForEach(plan.tasks.indices, id: \.self) { index in
+      if automated && tasks.isEmpty {
+        Text("暂无自动任务").font(.subheadline).foregroundStyle(PetPalette.secondary)
+      }
+      ForEach(tasks.indices, id: \.self) { index in
         if index > 0 { Divider() }
-        row(plan.tasks[index])
+        row(tasks[index])
       }
       if !plan.note.isEmpty {
         Label(plan.note, systemImage: "note.text").font(.footnote).foregroundStyle(PetPalette.secondary)

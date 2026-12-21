@@ -242,8 +242,36 @@
 .support dialog:has(.care-smart) {
   width: min(780px, calc(100% - 28px));
 }
+.care-switches {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(232px, 100%), 1fr));
+  align-items: start;
+  gap: 10px;
+}
+.care-switches > div {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--equip-line);
+}
 .care-smart .care-edit {
-  grid-template-columns: repeat(auto-fit, minmax(min(198px, 100%), 1fr));
+  gap: 6px;
+}
+.support .care-smart .care-edit input {
+  padding: 6px;
+  font-size: 15px;
+}
+.care-mode {
+  display: flex;
+  gap: 3px;
+}
+.support .care-mode button {
+  padding: 5px 10px;
+  min-height: 34px;
+}
+.care-modes {
+  margin-top: 12px;
 }
 .support .care-smart textarea {
   min-height: 62px;

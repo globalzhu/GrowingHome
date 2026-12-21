@@ -144,7 +144,8 @@ struct CareReview: View {
       if let smart = pending.smart {
         Text(smart.summary(pending.draft)).font(.subheadline).monospacedDigit()
         if !pending.note.isEmpty { Text(pending.note).font(.footnote) }
-        Text(plan.smartImpact(smart, start: pending.automatic)).font(.footnote).foregroundStyle(PetPalette.warning)
+        Text(plan.smartImpact(smart, start: pending.automatic, legacy: !smart.explicitModes))
+          .font(.footnote).foregroundStyle(PetPalette.warning)
       } else {
         CareProposal(plan: plan, proposal: pending.draft)
       }
@@ -167,6 +168,7 @@ struct CareReview: View {
 
 extension KeeperPlan.Pending {
   var impact: String {
-    automatic ? "全部同意后，设备条件满足时自动执行新计划。" : "全部同意后只更新计划，自动执行将暂停。"
+    if automatic && smart?.automatic == false { return "全部同意后，四项设备都将切换为手动。" }
+    return automatic ? "全部同意后，设备条件满足时自动执行新计划。" : "全部同意后只更新计划，自动执行将暂停。"
   }
 }

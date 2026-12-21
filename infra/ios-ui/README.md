@@ -78,4 +78,4 @@ GH_TRIAL_LOCAL_PORT=4191 GH_UI_FIXTURE_FILE="$PWD/.tools/mobile-ui-fixture-4191/
 
 `testUnitCameraPlayback` 核对首页水印后登录，点预览进入直播间，展开设备面板，检查加热保护、取消氧气泵操作、开启照明灯并等待回读。收起面板时直播继续播放，返回后仍在原预览卡。服务端断言最终只有照明灯改变状态。
 
-在上述独立验收模拟器上运行 `GH_CAMERA_SIM="$SIM_UDID" FFMPEG="$FFMPEG" node --import tsx infra/checks/unit-camera.ts --ios --smart`，使用内存库、模拟排插和半秒喂食器。验收从直播间设备进入东锦智能计划、修改星期并保存四份时刻，确认未授权执行时不会发出开关指令。
+在上述独立验收模拟器上运行 `GH_CAMERA_SIM="$SIM_UDID" FFMPEG="$FFMPEG" node --import tsx infra/checks/unit-camera.ts --ios --smart`，使用内存库、模拟排插和半秒喂食器。验收从直播间设备进入东锦智能计划，核对四项自动推荐，切换氧气泵为手动，修改投喂星期并保存四份时刻。核实保存的模式及未启用状态，确认没有开关指令。

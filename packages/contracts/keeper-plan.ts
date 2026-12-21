@@ -19,6 +19,15 @@ const smart = z.strictObject({
   weekdays: z.array(z.int().min(1).max(7)).min(1).max(7),
   extraTimes: z.array(time).max(3),
   feed: z.boolean(),
+  // Missing on the first version of a combined plan, which always controlled
+  // all three outlets. Keep the distinction when reading existing consents.
+  devices: z
+    .strictObject({
+      light: z.boolean(),
+      bask: z.boolean(),
+      oxygen: z.boolean(),
+    })
+    .optional(),
 });
 export const storedSchedule = keeperSchedule.extend({
   smart: smart.optional(),
@@ -40,6 +49,7 @@ const painted = z.object({
       linked: z.boolean(),
       active: z.boolean(),
       automatic: z.boolean(),
+      remote: z.boolean().optional(),
       dailyLimit: count,
       minGapMinutes: count,
       seconds: optionalNumber,
@@ -103,6 +113,7 @@ export const keeperPlanEdit = z.discriminatedUnion("action", [
   z.strictObject({
     action: z.enum(["approve", "reject", "withdraw"]),
     smartToken: text.length(64).optional(),
+    modesConfirmed: z.boolean().optional(),
     ...edit,
     id: z.uuid(),
   }),

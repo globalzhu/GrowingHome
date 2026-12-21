@@ -37,13 +37,21 @@ private final class FeedFixture: URLProtocol {
                 let body = jsonBody(request)
                 precondition(body["channel"] as? String == room && body["pet"] as? String == "one")
                 precondition(body["kit"] as? String == "k" && body["revision"] as? Int == 3)
-                precondition(body["action"] as? String == "smart" && body["smartToken"] as? String == "devices")
-                precondition(body["approvalToken"] as? String == "plan" && body["mealAt"] as? String == "10:00")
-                precondition(body["confirmed"] as? Bool == true && body["start"] as? Bool == true)
-                let smart = body["smart"] as! [String: Any]
-                precondition(Set(smart.keys) == ["feed","baskOn","baskOff","weekdays","extraTimes"])
-                precondition(smart["extraTimes"] as? [String] == ["12:00","14:00","16:00"])
-                precondition(smart["weekdays"] as? [Int] == [1,2,3,4,5,6,7] && smart["feed"] as? Bool == true)
+                precondition(body["smartToken"] as? String == "devices")
+                if body["action"] as? String == "approve" {
+                    precondition(body["id"] as? String == "proposal" && body["modesConfirmed"] as? Bool == true)
+                } else {
+                    precondition(body["action"] as? String == "smart")
+                    precondition(body["approvalToken"] as? String == "plan" && body["mealAt"] as? String == "10:00")
+                    precondition(body["confirmed"] as? Bool == true && body["start"] as? Bool == true)
+                    let smart = body["smart"] as! [String: Any]
+                    precondition(Set(smart.keys) == ["feed","baskOn","baskOff","weekdays","extraTimes","devices"])
+                    let devices = smart["devices"] as! [String: Bool]
+                    let automatic = smart["feed"] as! Bool
+                    precondition(devices == ["light":automatic, "bask":automatic, "oxygen":automatic])
+                    precondition(smart["extraTimes"] as? [String] == ["12:00","14:00","16:00"])
+                    precondition(smart["weekdays"] as? [Int] == [1,2,3,4,5,6,7])
+                }
                 payload = #"{"plan":null}"#
             } else {
                 precondition(url.query == "pet=one&channel=" + room)
@@ -206,8 +214,39 @@ private final class ScaleFeedFixture: URLProtocol {
         let single = try JSONDecoder().decode(KeeperPlan.Smart.self, from: Data(
             #"{"feed":true,"baskOn":"09:00","baskOff":"19:00","weekdays":[1]}"#.utf8))
         precondition(single.extraTimes.isEmpty && single.portions == 1)
+        precondition(!single.explicitModes && single.devices.light && single.devices.bask && single.devices.oxygen)
         _ = try await service.changePlan(pet: "one", token: "sample", plan: care,
             edit: .smart(clock, preset.smart, start: true), channel: channel)
+        var modes = preset.smart
+        var custom = clock
+        custom.mealAt = "08:30"
+        precondition(modes.issue(custom) != nil)
+        modes.devices.bask = false
+        precondition(modes.issue(custom) == nil)
+        custom.mealAt = "07:00"
+        precondition(modes.issue(custom) != nil)
+        modes.devices.light = false
+        custom.lightOff = "08:01"
+        precondition(modes.issue(custom) == nil)
+        modes.devices.bask = true
+        precondition(modes.issue(custom) != nil)
+        modes.devices.bask = false
+        modes.devices.oxygen = false
+        modes.feed = false
+        precondition(!modes.automatic && !modes.summary(custom).contains(":"))
+        custom.mealAt = "10:00"
+        _ = try await service.changePlan(pet: "one", token: "sample", plan: care,
+            edit: .smart(custom, modes, start: true), channel: channel)
+        let proposal = try JSONDecoder().decode(KeeperPlan.Pending.self, from: Data(#"""
+            {"id":"proposal","at":0,"approved":0,"required":1,"canApprove":true,"canWithdraw":false,
+             "automatic":true,"lightOn":"08:00","lightOff":"20:00","mealAt":"10:00","oxygenAt":"06:00",
+             "note":"","reason":"","smart":{"devices":{"light":true,"bask":false,"oxygen":true},
+             "feed":false,"baskOn":"09:00","baskOff":"19:00","weekdays":[1]}}
+            """#.utf8))
+        precondition(proposal.smart!.explicitModes && proposal.smart!.devices.bask == false)
+        _ = try await service.changePlan(pet: "one", token: "sample", plan: care,
+            edit: .approve(proposal), channel: channel)
+        print("PASS: independent modes hide manual times and bind proposal confirmation to all four choices")
         print("PASS: owner plan scopes four calibrated pulses to a room, enforces daylight and minimum intervals")
         let unit = try await service.powerUnit(pet: "one", channel: channel, token: "sample")!
         precondition(unit.observed == 1_797_212_812_345)

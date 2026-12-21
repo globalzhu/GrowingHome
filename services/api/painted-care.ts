@@ -40,6 +40,7 @@ export function paintedRoutine(data: Row, hold: boolean, split = false) {
         weekdays: split || young ? [1, 2, 3, 4, 5, 6, 7] : [1, 3, 5],
         extraTimes: split ? ["12:00", "14:00", "16:00"] : [],
         feed: !hold && (young || adult),
+        devices: { light: true, bask: true, oxygen: true },
       },
     } satisfies KeeperSchedule,
     lightReason:
@@ -47,7 +48,7 @@ export function paintedRoutine(data: Row, hold: boolean, split = false) {
     baskReason:
       "东锦会上岸晒背调节体温。白天提供能完全离水的干晒台和阴凉退路，实测台温，另核对灯具是否提供 UVB。",
     oxygenReason:
-      "东锦需要浮出水面呼吸。氧气泵帮助水体换气，清晨检查，关闭时才开启。没有溶氧读数，夜间不自动停泵。",
+      "氧气泵帮助水体换气。自动模式下，清晨读取开关状态，关闭时才开启。没有溶氧读数，夜间不自动停泵。",
     feedReason:
       (hold
         ? "近两天同缸有拒食记录，暂缓自动投喂，请逐只复核。"
@@ -57,8 +58,8 @@ export function paintedRoutine(data: Row, hold: boolean, split = false) {
             ? "健康幼龟通常每天进食，建议每天一次。"
             : adult
               ? "成龟通常每隔两三天进食，建议周一、三、五各一次。"
-              : "成长阶段待核实，先安排人工观察。健康幼龟可每天喂，成龟通常每隔两三天喂。") +
-      "安排在白天活动、升温后，逐只观察摄食并清理残饵。仅适用于正常进食、未冬眠的龟。",
+              : "成长阶段未确认，默认关闭自动投喂。") +
+      "白天升温后更适合进食，仅适用于正常摄食、未冬眠的龟。",
   };
 }
 

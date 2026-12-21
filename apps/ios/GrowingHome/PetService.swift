@@ -577,6 +577,14 @@ struct KeeperPlan: Decodable {
     }
   }
   struct Smart: Codable, Equatable {
+    private enum CodingKeys: String, CodingKey { case devices, baskOn, baskOff, weekdays, extraTimes, feed }
+    struct Devices: Codable, Equatable {
+      var light = true
+      var bask = true
+      var oxygen = true
+    }
+    var devices: Devices
+    let explicitModes: Bool
     var baskOn, baskOff: String
     var weekdays: [Int]
     var extraTimes: [String]
@@ -584,6 +592,10 @@ struct KeeperPlan: Decodable {
 
     init(from decoder: Decoder) throws {
       let data = try decoder.container(keyedBy: CodingKeys.self)
+      // Existing smart plans scheduled all three outlets. Always encode
+      // the full choice when submitting, including an all-manual plan.
+      devices = try data.decodeIfPresent(Devices.self, forKey: .devices) ?? Devices()
+      explicitModes = data.contains(.devices)
       baskOn = try data.decode(String.self, forKey: .baskOn)
       baskOff = try data.decode(String.self, forKey: .baskOff)
       weekdays = try data.decode([Int].self, forKey: .weekdays)
@@ -591,9 +603,10 @@ struct KeeperPlan: Decodable {
       feed = try data.decode(Bool.self, forKey: .feed)
     }
     var portions: Int { 1 + extraTimes.count }
+    var automatic: Bool { devices.light || devices.bask || devices.oxygen || feed }
     func times(_ draft: Draft) -> [String] { [draft.mealAt] + extraTimes }
     func mealLabel(_ draft: Draft) -> String {
-      guard feed else { return "仅观察 · " + draft.mealAt }
+      guard feed else { return "手动" }
       return Self.dayLabel(weekdays) + " " + times(draft).joined(separator: "、")
     }
     static let days = ["一", "二", "三", "四", "五", "六", "日"]
@@ -603,19 +616,28 @@ struct KeeperPlan: Decodable {
       return "周" + days.sorted().compactMap { (1...7).contains($0) ? Self.days[$0 - 1] : nil }.joined(separator: "、")
     }
     func issue(_ draft: Draft, feeder: Painted.Feeder? = nil) -> String? {
-      guard draft.validTimes, let on = Draft.minutes(draft.lightOn), let off = Draft.minutes(draft.lightOff),
-            off - on >= 600 else { return "请在 06:00–22:00 之间安排 10–12 小时照明。" }
-      guard let start = Draft.minutes(baskOn), let end = Draft.minutes(baskOff),
-            on <= start, end <= off, end - start >= 60 else { return "请在照明时段内安排至少 1 小时晒背。" }
+      guard let on = Draft.minutes(draft.lightOn), let off = Draft.minutes(draft.lightOff),
+            let start = Draft.minutes(baskOn), let end = Draft.minutes(baskOff),
+            let oxygen = Draft.minutes(draft.oxygenAt),
+            [on, off, start, end, oxygen].allSatisfy({ (360...1320).contains($0) }) else {
+        return "设备时刻限 06:00–22:00。"
+      }
+      if devices.light && !(600...720).contains(off - on) { return "请安排 10–12 小时照明。" }
+      if devices.bask && end - start < 60 { return "请安排至少 1 小时晒背。" }
+      if devices.bask && devices.light && (start < on || end > off) { return "请把晒背安排在照明时段内。" }
       if feed {
         let limit = feeder?.portionLimit ?? 4
         let gap = max(60, feeder?.minGapMinutes ?? 60)
         guard portions <= limit else { return "该喂食器每天最多允许投喂 \(limit) 次。" }
         var previous: Int?
         for time in times(draft) {
-          guard let minute = Draft.minutes(time), minute >= start, minute < end else {
+          guard let minute = Draft.minutes(time), (360...1320).contains(minute) else {
+            return "投喂时刻限 06:00–22:00。"
+          }
+          if devices.bask && !(start..<end).contains(minute) {
             return "请把每次投喂安排在晒背灯开启后、关闭前。"
           }
+          if devices.light && !(on..<off).contains(minute) { return "请把每次投喂安排在照明时段内。" }
           if let previous, minute - previous < gap {
             return "请按先后顺序安排投喂，至少间隔 \(gap) 分钟。"
           }
@@ -627,9 +649,11 @@ struct KeeperPlan: Decodable {
       return nil
     }
     func summary(_ draft: Draft) -> String {
-      let food = feed ? mealLabel(draft) + " 投喂" : "\(draft.mealAt) 观察进食，不联动喂食器"
-      return "照明 \(draft.lightOn)–\(draft.lightOff) · 晒背 \(baskOn)–\(baskOff)\n"
-        + "\(draft.oxygenAt) 检查并按需开启氧气泵，夜间不停氧\n" + food
+      let meal = feed ? "自动 · " + mealLabel(draft) : "手动"
+      let light = devices.light ? "自动 · \(draft.lightOn)–\(draft.lightOff)" : "手动"
+      let bask = devices.bask ? "自动 · \(baskOn)–\(baskOff)" : "手动"
+      let oxygen = devices.oxygen ? "自动 · \(draft.oxygenAt) 按需开启" : "手动"
+      return "喂食器 \(meal)\n照明灯 \(light)\n晒背灯 \(bask)\n氧气泵 \(oxygen)"
     }
   }
   struct Painted: Decodable {
@@ -642,6 +666,7 @@ struct KeeperPlan: Decodable {
     }
     struct Feeder: Decodable {
       let ready, linked, active, automatic: Bool
+      let remote: Bool?
       let dailyLimit, minGapMinutes: Int?
       let reason: String
       let seconds: Double?
@@ -721,7 +746,8 @@ struct KeeperPlan: Decodable {
   }
   func startIssue(_ settings: Smart) -> String? {
     guard canEnable else { return "你可以调整并保存计划，启用设备还需管理员授权。" }
-    guard ready, online, painted?.baskReady == true else { return "请先核对插排和晒背灯安装情况，等待读数更新。" }
+    guard ready, online else { return "插排暂未就绪，请等待读数更新。" }
+    if settings.devices.bask && painted?.baskReady != true { return "晒背灯暂未就绪，请核对安装和读数。" }
     guard settings.feed else { return nil }
     guard painted?.hold == false else { return "近两天有拒食记录，暂缓自动投喂。请先核对个体情况。" }
     guard let feeder = painted?.feeder else { return "请管理员先配置并校准喂食器。" }
@@ -936,9 +962,9 @@ final class PetService: NSObject, URLSessionTaskDelegate {
       var assessmentAt: Double?
       var channel, smartToken: String?
       var smart: KeeperPlan.Smart?
-      var start, confirmed: Bool?
+      var start, confirmed, modesConfirmed: Bool?
       mutating func save(_ draft: KeeperPlan.Draft, token: String?) throws {
-        guard draft.validTimes, draft.note.utf16.count <= 180 else { throw Issue.api("INPUT") }
+        guard smart != nil || draft.validTimes, draft.note.utf16.count <= 180 else { throw Issue.api("INPUT") }
         action = "save"; approvalToken = token
         lightOn = draft.lightOn; lightOff = draft.lightOff
         mealAt = draft.mealAt; oxygenAt = draft.oxygenAt; note = draft.note
@@ -950,8 +976,9 @@ final class PetService: NSObject, URLSessionTaskDelegate {
     case .smart(let draft, let smart, let start):
       guard let painted = plan.painted, painted.canEdit, plan.pending == nil, plan.approvalToken != nil,
             smart.issue(draft, feeder: painted.feeder) == nil, !start || plan.startIssue(smart) == nil else { throw Issue.api("INPUT") }
+      body.smart = smart
       try body.save(draft, token: plan.approvalToken)
-      body.action = "smart"; body.smart = smart; body.smartToken = painted.token
+      body.action = "smart"; body.smartToken = painted.token
       body.start = start; body.confirmed = start
     case .save(let draft):
       try body.save(draft, token: plan.approvalToken)
@@ -970,6 +997,7 @@ final class PetService: NSObject, URLSessionTaskDelegate {
       if pending.smart != nil {
         guard let painted = plan.painted else { throw Issue.api("CONFLICT") }
         body.smartToken = painted.token
+        if pending.smart?.explicitModes == true { body.modesConfirmed = true }
       }
     case .reject(let pending): body.action = "reject"; body.id = pending.id
     case .withdraw(let pending): body.action = "withdraw"; body.id = pending.id

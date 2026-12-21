@@ -12,6 +12,7 @@ import { DAY, deny, log, uuid, type Context } from "./base";
 import type { Row, SQL } from "./db";
 import { keeperArchive, type KeeperArchive } from "./keeper-archive";
 import {
+  anyAutomatic,
   context,
   binding,
   planEvent,
@@ -139,7 +140,7 @@ function cause(ctx: Access) {
     canReview,
     pending,
   } = ctx;
-  if (!r.strip) return "尚未绑定插排，当前仅安排人工照护。";
+  if (!r.strip) return "尚未绑定插排，暂不能自动执行。";
   if (r.kit_data.phase === "paused") return "单元已暂停，请管理员核对后恢复。";
   if (r.kit_data.unit.purpose === "bench") return "测试单元不能自动执行。";
   if (!checked)
@@ -149,16 +150,18 @@ function cause(ctx: Access) {
       ? "暂未收到新读数，恢复后不补发过期指令。"
       : "等候插排回报三路最新读数。";
   if (enabled && ctx.schedule.smart && ctx.painted) {
-    if (!ctx.painted.baskReady)
+    if (ctx.schedule.smart.devices?.bask !== false && !ctx.painted.baskReady)
       return "晒背灯暂无有效读数，请现场核对灯具通断。";
     if (
       ctx.schedule.smart.feed &&
       (!ctx.painted.feeder?.active || ctx.painted.hold)
     )
-      return "灯泵按计划执行，联动投喂已暂停。请核对喂食器和进食记录。";
+      return "自动投喂已暂停，请核对喂食器和进食记录。";
   }
   if (enabled) return "按北京时间执行，人工操作优先。";
   if (pending) return "新安排等待认养人同意，当前计划保持不变。";
+  if (!anyAutomatic(ctx.schedule))
+    return "四项均已选手动，智能计划没有自动任务。";
   if (!canEnable) return "启用设备需管理员或获设备授权的成员确认。";
   if (!reviewers.length)
     return "暂无认养人，确认保存后自动执行。请先核对插孔。";
@@ -171,19 +174,32 @@ function cause(ctx: Access) {
 }
 
 function scheduleText(s: KeeperSchedule, wet: boolean) {
-  return (
-    "照明 " +
-    s.lightOn +
-    "–" +
-    s.lightOff +
-    (wet ? "，打氧泵 " + s.oxygenAt : "") +
-    (s.smart ? "，晒背 " + s.smart.baskOn + "–" + s.smart.baskOff : "") +
-    (s.smart?.feed
-      ? "，喂食器 " + feedingDays(s.smart.weekdays) + " "
-      : "，喂养观察 ") +
-    (s.smart?.feed ? [s.mealAt, ...s.smart.extraTimes].join("、") : s.mealAt) +
-    "。"
-  );
+  const modes = s.smart?.devices;
+  const parts = [
+    modes?.light === false
+      ? "照明手动"
+      : "照明 " + s.lightOn + "–" + s.lightOff,
+  ];
+  if (wet)
+    parts.push(modes?.oxygen === false ? "打氧泵手动" : "打氧泵 " + s.oxygenAt);
+  if (s.smart) {
+    parts.push(
+      modes?.bask === false
+        ? "晒背手动"
+        : "晒背 " + s.smart.baskOn + "–" + s.smart.baskOff,
+    );
+    parts.push(
+      s.smart.feed
+        ? "喂食器 " +
+            feedingDays(s.smart.weekdays) +
+            " " +
+            [s.mealAt, ...s.smart.extraTimes].join("、")
+        : modes
+          ? "喂食器手动"
+          : "喂食器未联动",
+    );
+  }
+  return parts.join("，") + "。";
 }
 const identity = (v: Viewer) => (v.admin ? "admin" : v.profile!);
 const withdrawable = (v: Viewer, p: Row) => v.admin || p.author === identity(v);
@@ -203,6 +219,9 @@ async function applyPlan(
     kit = r.id;
   const schedule = data ?? standard(r.kit_data);
   const fingerprint = binding(r, schedule);
+  // A confirmed all-manual change still has to stop prior timers. It leaves
+  // no running schedule and must never grant future automatic execution.
+  const runningBy = anyAutomatic(schedule) ? automaticBy : null;
   if (automaticBy && automaticBy !== "admin" && automaticBy !== r.operator)
     deny(409, "CONFLICT");
   if (automaticBy && (!ctx.checked || r.kit_data.unit.purpose === "bench"))
@@ -219,9 +238,9 @@ async function applyPlan(
     [
       kit,
       data ? JSON.stringify(data) : null,
-      automaticBy,
-      automaticBy ? now : null,
-      automaticBy ? fingerprint : null,
+      runningBy,
+      runningBy ? now : null,
+      runningBy ? fingerprint : null,
       now,
       ctx.revision,
       rationale,
@@ -231,7 +250,12 @@ async function applyPlan(
   if (!updated.length) deny(409, "CONFLICT");
   if (schedule.smart || ctx.schedule.smart) {
     const meal = automaticBy && schedule.smart?.feed;
-    if (automaticBy && !ctx.painted?.baskReady) deny(409, "POWER_STALE");
+    if (
+      automaticBy &&
+      schedule.smart?.devices?.bask !== false &&
+      !ctx.painted?.baskReady
+    )
+      deny(409, "POWER_STALE");
     if (meal && !ctx.painted?.feeder?.ready) deny(409, "FEEDER_UNSAFE");
     await syncSmartFeeder(
       sql,
@@ -245,13 +269,19 @@ async function applyPlan(
             weekdays: schedule.smart.weekdays,
             feederRevision: ctx.painted!.feeder!.revision,
           }
-        : null,
+        : automaticBy && schedule.smart?.devices
+          ? "manual"
+          : null,
     );
   }
   await sql("delete from gh_keeper_proposals where kit_id=$1", [kit]);
   const detail =
     scheduleText(schedule, unitFacts(r.kit_data, schedule).wet) +
-    (automaticBy ? "从下一项开始执行。" : "自动执行已暂停。");
+    (runningBy
+      ? "从下一项开始执行。"
+      : automaticBy
+        ? "已切换为全手动。"
+        : "自动执行已暂停。");
   await planEvent(sql, kit, now, title, detail);
   await log(
     sql,
@@ -328,7 +358,8 @@ async function editPlan(
     if (
       edit.action === "approve" &&
       p.data.smart &&
-      edit.smartToken !== p.binding
+      (edit.smartToken !== p.binding ||
+        (p.data.smart.devices && !edit.modesConfirmed))
     )
       deny(409, "CONFLICT");
     await log(
@@ -406,8 +437,15 @@ async function editPlan(
       ...fields
     } = edit;
     if (smartToken !== ctx.painted?.token) deny(409, "CONFLICT");
+    if (ctx.schedule.smart?.devices && !fields.smart.devices)
+      deny(409, "CONFLICT");
     if (start && !confirmed) deny(422, "INPUT");
-    if (start && !ctx.painted.baskReady) deny(409, "POWER_STALE");
+    if (
+      start &&
+      (!ready ||
+        (fields.smart.devices?.bask !== false && !ctx.painted.baskReady))
+    )
+      deny(409, "POWER_STALE");
     if (start && fields.smart.feed && !ctx.painted.feeder?.ready)
       deny(409, "FEEDER_UNSAFE");
     data = validateTiming(storedSchedule.parse(fields));
@@ -417,7 +455,9 @@ async function editPlan(
         ? "启用后替换原定时，关闭远程手喂，所选日期每天投喂 " +
           (1 + fields.smart.extraTimes.length) +
           " 次。"
-        : "不接管独立喂食计划，已关联的投喂会暂停。");
+        : fields.smart.devices && start
+          ? "喂食器切换为手动，停止原定时投喂。"
+          : "不接管独立喂食计划，已关联的投喂会暂停。");
   } else if (edit.action === "save") {
     const { action, approvalToken, assessmentAt, revision, ...fields } = edit;
     data = validateTiming(keeperSchedule.parse(fields));
@@ -492,7 +532,7 @@ async function editPlan(
     now,
     smart
       ? edit.start
-        ? "启用智能饲养计划"
+        ? "应用智能饲养设置"
         : "保存智能饲养计划"
       : enable
         ? "启用自动执行"
@@ -514,10 +554,16 @@ function agenda(
   enabled: boolean,
   painted: Access["painted"],
 ) {
-  const { species, age, turtle, fish, young, adult, wet } = unitFacts(
-    r.kit_data,
-    s,
-  );
+  const {
+    species,
+    age,
+    turtle,
+    fish,
+    young,
+    adult,
+    wet,
+    painted: eastern,
+  } = unitFacts(r.kit_data, s);
   const basis = [
     species + " · " + age + " · 同单元共享一份计划",
     r.schedule
@@ -569,18 +615,19 @@ function agenda(
   const routine = s.smart
     ? (painted ?? paintedRoutine(r.kit_data, !!refused.length))
     : null;
-  if (routine)
-    basis.push(
-      routine.lightReason,
-      routine.baskReason,
-      routine.oxygenReason,
-      routine.feedReason,
-    );
-  else basis.push(food);
-  if (wet && !routine)
-    basis.push(
-      "未接入溶氧监测，打氧泵到点只检查并按需开启，不在夜间自动停氧。",
-    );
+  if (routine && s.smart) {
+    const modes = s.smart.devices;
+    if (modes?.light !== false) basis.push(routine.lightReason);
+    if (modes?.bask !== false) basis.push(routine.baskReason);
+    if (modes?.oxygen !== false) basis.push(routine.oxygenReason);
+    if (s.smart.feed) basis.push(routine.feedReason);
+  } else if (!eastern) {
+    basis.push(food);
+    if (wet)
+      basis.push(
+        "未接入溶氧监测，打氧泵到点只检查并按需开启，不在夜间自动停氧。",
+      );
+  }
   const tasks = slots(r.kit_data, s).map((t) => ({
     time: t.time,
     title: t.title,
@@ -596,39 +643,52 @@ function agenda(
             ? "仅控制照明插孔，请确认灯具适合本单元。"
             : "仅关闭照明，其他插孔保持原状。",
   }));
-  tasks.push(
-    ...(s.smart?.feed
-      ? [s.mealAt, ...s.smart.extraTimes].map((time) => ({
-          time,
-          title: "喂食器 · " + feedingDays(s.smart!.weekdays),
-          detail: "关停回执不代表已出粮，请逐只观察进食，及时清理残饵。",
-          mode: !enabled
-            ? "待启用"
-            : !painted
-              ? "按计划"
-              : painted.feeder?.active && !painted.hold
-                ? "设备自动"
-                : "未联动",
-        }))
-      : [
-          {
-            time: s.mealAt,
-            title: "喂养与进食观察",
-            detail:
-              food +
-              " 此处仅安排观察，不触发投喂。定时喂食以喂食器的独立计划为准。",
-            mode: "人工",
-          },
-        ]),
-    {
-      time: "16:00",
-      title: wet ? "水温与环境巡查" : "环境巡查",
-      detail: wet
-        ? "确认温度、过滤和供氧设备实际运行。加温器只看开关状态，不自动调温。"
-        : "核对温湿度与活动状态，加温器不自动调温。",
-      mode: "人工",
-    },
-  );
+  const feeder = painted?.feeder;
+  if (feeder?.automatic && !feeder.linked) {
+    // Merely opening or saving a recommendation never replaces an independent
+    // timer. List the times that can actually run, separately from the draft.
+    for (const time of feeder.times)
+      tasks.push({
+        time,
+        title: "喂食器 · " + feedingDays(feeder.weekdays),
+        detail: "由独立喂食器定时投喂，错过不补喂。实际执行结果见投喂记录。",
+        mode: "设备自动",
+      });
+  } else if (s.smart?.feed) {
+    for (const time of [s.mealAt, ...s.smart.extraTimes])
+      tasks.push({
+        time,
+        title: "喂食器 · " + feedingDays(s.smart.weekdays),
+        detail: "自动投喂一份，错过不补喂。实际执行结果见投喂记录。",
+        mode: !enabled
+          ? "待启用"
+          : !painted
+            ? "按计划"
+            : feeder?.active && !painted.hold
+              ? "设备自动"
+              : "未联动",
+      });
+  } else if (!eastern && !s.smart) {
+    // Preserve the existing care diary for unrelated species.
+    tasks.push(
+      {
+        time: s.mealAt,
+        title: "喂养与进食观察",
+        detail:
+          food +
+          " 此处仅安排观察，不触发投喂。定时喂食以喂食器的独立计划为准。",
+        mode: "人工",
+      },
+      {
+        time: "16:00",
+        title: wet ? "水温与环境巡查" : "环境巡查",
+        detail: wet
+          ? "确认温度、过滤和供氧设备实际运行。加温器只看开关状态，不自动调温。"
+          : "核对温湿度与活动状态，加温器不自动调温。",
+        mode: "人工",
+      },
+    );
+  }
   tasks.sort((a, b) => a.time.localeCompare(b.time));
   return { basis, tasks, species, age };
 }

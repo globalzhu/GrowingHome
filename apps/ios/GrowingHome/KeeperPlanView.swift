@@ -119,7 +119,7 @@ struct KeeperPlanView: View {
       }, adopt: { confirm(.adopt($0), plan) }).disabled(busy).id("health")
       if !plan.suggestions.isEmpty { suggestions(plan).disabled(busy) }
     }
-    if room == nil || plan.smart != nil || plan.enabled { CareAgenda(plan: plan) }
+    CareAgenda(plan: plan)
     history(plan)
   }
 
@@ -138,9 +138,9 @@ struct KeeperPlanView: View {
             .font(.subheadline).foregroundStyle(PetPalette.secondary)
         }
       }
-      CareDaylight(draft: plan.draft)
+      if plan.smart?.devices.light != false { CareDaylight(draft: plan.draft) }
       HStack {
-        Text("每日光照 · 北京时间").font(.caption).foregroundStyle(PetPalette.secondary)
+        Text(plan.smart?.devices.light == false ? "手动照明" : "每日光照 · 北京时间").font(.caption).foregroundStyle(PetPalette.secondary)
         Spacer(minLength: 4)
         if plan.smart == nil && plan.pending == nil && (plan.canEdit || plan.canSuggest) {
           Button {
@@ -238,7 +238,8 @@ struct KeeperPlanView: View {
     case .adopt(let assessment): return assessment.recommendation.suggestion(pump: plan.hasPump) + "\n" + plan.saveImpact
     case .approve(let pending):
       if let smart = pending.smart {
-        return smart.summary(pending.draft) + "\n" + pending.impact + "\n" + plan.smartImpact(smart, start: pending.automatic)
+        let impact = plan.smartImpact(smart, start: pending.automatic, legacy: !smart.explicitModes)
+        return [smart.summary(pending.draft), pending.impact, impact].joined(separator: "\n")
       }
       return pending.draft.suggestion(pump: plan.hasPump) + "\n" + pending.impact
     case .reject, .withdraw: return "将结束本次申请，原有计划保持不变。"
@@ -303,6 +304,10 @@ struct KeeperPlanView: View {
       }
       plan = updated
       switch edit {
+      case .approve(let pending) where pending.automatic && pending.smart?.automatic == false:
+        notice = updated.pending != nil ? "等待其他认养人同意，原计划继续有效。" : "已切换为全手动，定时喂食已停止。"
+      case .smart(_, let smart, true) where !smart.automatic:
+        notice = updated.pending != nil ? "等待其他认养人同意，原计划继续有效。" : "已切换为全手动，定时喂食已停止。"
       case .save, .adopt, .reset, .approve, .smart:
         notice = updated.pending != nil ? "等待其他认养人同意，原计划继续有效。" :
           updated.enabled ? "计划已更新，自动执行已开启。" : "计划已保存，自动执行已暂停。"

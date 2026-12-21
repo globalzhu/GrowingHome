@@ -131,14 +131,14 @@ export async function syncSmartFeeder(
   kit: string,
   now: number,
   keeperRevision: number,
-  desired: KeeperMeal | null,
+  desired: KeeperMeal | "manual" | null,
 ) {
   const [f] = await sql<Monitor>(
     "select * from gh_unit_feeder where kit_id=$1",
     [kit],
   );
   if (!f) {
-    if (desired) deny(409, "FEEDER_UNSAFE");
+    if (desired && desired !== "manual") deny(409, "FEEDER_UNSAFE");
     return;
   }
   const installed = desired && (await installation(sql, f));

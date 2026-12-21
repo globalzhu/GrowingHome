@@ -1,22 +1,34 @@
 import SwiftUI
 
 extension KeeperPlan {
-  // Reviewers see the same device consequences as the author, including
-  // whether an existing schedule will be replaced or left independent.
-  func smartImpact(_ settings: Smart, start: Bool) -> String {
+  var manualFeedImpact: String {
+    let allowed = painted?.feeder?.remote
+    let grant = allowed == true ? "手喂沿用原授权。" :
+      allowed == false ? "当前未授权远程手喂。" : "手喂仍需原有授权。"
+    return "应用后停止喂食器定时，包括独立定时。" + grant
+  }
+
+  // Approvals must describe the actual proposal. Older plans did not
+  // take over an independent schedule when the feeder was left unselected.
+  func smartImpact(_ settings: Smart, start: Bool, legacy: Bool = false) -> String {
     let feeder = painted?.feeder
-    if !start {
-      let total = settings.feed ? feeder.map { $0.dailyTarget(settings.portions) + "。\n" } ?? "" : ""
-      return total + "生效后暂停设备联动，灯具保持当前状态，请核对关灯安排。"
-        + (feeder?.linked == true ? "关联投喂也会暂停。" : "独立喂食计划不变。")
-    }
-    let lamps = "启用前请核对 S3 照明、S4 晒背及本地过热关断保护。加热棒不参与。"
-    guard settings.feed else {
-      return lamps + (feeder?.linked == true ? "关联投喂将暂停。" : "独立喂食计划不变。")
-    }
-    let old = feeder?.automatic == true ? "将替换原定时安排（\(feeder?.schedule ?? "")）。" : ""
     let total = feeder?.dailyTarget(settings.portions) ?? "投喂时长待核实"
-    return lamps + "\n" + old + total + "。全缸分食，关闭远程手喂。"
+    if !start {
+      let stopped = feeder?.linked == true ? "关联投喂会暂停。" : "独立定时喂食不变。"
+      let text = "只保存设置并暂停智能计划，灯和泵保持当前状态。" + stopped
+      return settings.feed ? total + "。\n" + text : text
+    }
+    var lines = ["仅自动项目按时执行，灯和泵不会立即切换。加热棒保持原状。"]
+    if settings.devices.bask { lines.append("启用晒背灯前请确认本地过热关断保护。") }
+    if settings.feed {
+      if let feeder, feeder.automatic { lines.append("将替换原定时安排（" + feeder.schedule + "）。") }
+      lines.append(total + "。全缸分食，关闭远程手喂。")
+    } else if legacy {
+      lines.append(feeder?.linked == true ? "关联投喂将暂停。" : "独立喂食计划不变。")
+    } else {
+      lines.append(manualFeedImpact)
+    }
+    return lines.joined(separator: "\n")
   }
 }
 
@@ -28,24 +40,29 @@ struct KeeperSmartOverview: View {
   private var draft: KeeperPlan.Draft { plan.smart == nil ? painted.recommended.draft(note: plan.note) : plan.draft }
   private var settings: KeeperPlan.Smart { plan.smart ?? painted.recommended.smart }
   private var running: Bool { plan.smart != nil && plan.enabled }
+  private var independent: Bool { painted.feeder?.automatic == true && painted.feeder?.linked == false }
   private var status: String {
     if plan.smart == nil { return "推荐作息" }
+    if !settings.automatic { return independent ? "仅保存" : "全手动" }
     if !running { return "已暂停" }
-    if !plan.ready || !painted.baskReady { return "等待设备" }
+    if !plan.ready || (settings.devices.bask && !painted.baskReady) { return "等待设备" }
     if settings.feed && (painted.hold || painted.feeder?.active != true) { return "投喂未联动" }
     return "已启用"
   }
 
-  private func line(_ symbol: String, _ name: String, _ value: String, _ reason: String) -> some View {
+  private func line(_ symbol: String, _ name: String, _ automatic: Bool, _ value: String, _ reason: String) -> some View {
     HStack(alignment: .top, spacing: 10) {
       Image(systemName: symbol).font(.subheadline.bold()).foregroundStyle(PetPalette.accent)
         .frame(width: 34, height: 34).background(PetPalette.bar, in: Circle()).accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 5) {
         CareRow {
           Text(name).font(.subheadline.bold())
-          Text(value).font(.subheadline.weight(.semibold)).monospacedDigit().foregroundStyle(PetPalette.leafInk)
+          CareBadge(title: automatic ? "自动" : "手动", color: automatic ? PetPalette.positive : PetPalette.secondary)
+          if automatic { Text(value).font(.subheadline.weight(.semibold)).monospacedDigit() }
         }
-        Text(reason).font(.footnote).foregroundStyle(PetPalette.secondary)
+        if automatic {
+          Text(reason).font(.footnote).foregroundStyle(PetPalette.secondary)
+        }
       }
     }.fixedSize(horizontal: false, vertical: true).accessibilityElement(children: .combine)
   }
@@ -61,16 +78,22 @@ struct KeeperSmartOverview: View {
           Spacer(minLength: 2)
           CareBadge(title: status, color: running ? PetPalette.positive : PetPalette.accent)
         }
-        CareDaylight(draft: draft)
+        if settings.devices.light { CareDaylight(draft: draft) }
         if plan.smart == nil {
-          Text(plan.enabled ? "以下是东锦推荐作息。确认变更前，原计划继续执行。" : "按东锦的日间活动习性拟定，尚未启用。")
+          Text("推荐作息尚未应用。现有定时不变，详见下方「当前自动安排」。")
             .font(.footnote).foregroundStyle(PetPalette.secondary)
-        } else if !plan.ready || !painted.baskReady {
-          Text("请核对插排与晒背灯的安装和读数。").font(.footnote).foregroundStyle(PetPalette.warning)
+        } else {
+          if independent {
+            Text("独立定时喂食仍在执行。应用所选模式后将替换或停止原定时。")
+              .font(.footnote).foregroundStyle(PetPalette.warning)
+          }
+          if running && (!plan.ready || (settings.devices.bask && !painted.baskReady)) {
+            Text(plan.reason).font(.footnote).foregroundStyle(PetPalette.warning)
+          }
         }
         if painted.canEdit && plan.pending == nil {
           Button(action: edit) {
-            Label(plan.smart == nil ? "调整并采用推荐计划" : plan.enabled ? "调整计划" : "调整或启用计划",
+            Label("设置自动与手动",
                   systemImage: "slider.horizontal.3").frame(maxWidth: .infinity)
           }.buttonStyle(PetActionStyle()).accessibilityIdentifier("keeper.smart.edit")
         }
@@ -83,22 +106,25 @@ struct KeeperSmartOverview: View {
           startPoint: .topLeading, endPoint: .bottomTrailing), in: .rect(cornerRadius: 20))
 
       VStack(alignment: .leading, spacing: 12) {
-        CareHeading("为什么这样安排", "sparkles")
-        line("lightbulb.fill", "照明灯", "\(draft.lightOn)–\(draft.lightOff)", painted.lightReason)
-        Divider()
-        line("sun.max.fill", "晒背灯", "\(settings.baskOn)–\(settings.baskOff)", painted.baskReason)
-        Divider()
-        line("bubbles.and.sparkles", "氧气泵", "\(draft.oxygenAt) 检查并按需开启", painted.oxygenReason)
-        Divider()
-        line("fork.knife", "喂食器", settings.mealLabel(draft), painted.feedReason)
-        if let feeder = painted.feeder {
-          if settings.feed { Text(feeder.dailyTarget(settings.portions)).font(.footnote.bold()) }
-          Text((feeder.linked ? "关联投喂" : "独立喂食器") + " · " + feeder.schedule).font(.footnote.bold())
-          Text(feeder.reason).font(.footnote).foregroundStyle(feeder.ready ? PetPalette.secondary : PetPalette.warning)
-        } else {
-          Text("喂食器尚未配置，请联系管理员。").font(.footnote).foregroundStyle(PetPalette.warning)
+        CareHeading(plan.smart == nil ? "推荐方案与理由" : "已保存的设备模式", "sparkles")
+        line("fork.knife", "喂食器", settings.feed, settings.mealLabel(draft), painted.feedReason)
+        if settings.feed {
+          if let feeder = painted.feeder {
+            Text(feeder.dailyTarget(settings.portions)).font(.footnote.bold()).foregroundStyle(PetPalette.leafInk)
+            if !feeder.ready || (running && !feeder.active) {
+              Text(feeder.reason).font(.footnote).foregroundStyle(PetPalette.warning)
+            }
+          } else {
+            Text("喂食器尚未配置，请联系管理员。").font(.footnote).foregroundStyle(PetPalette.warning)
+          }
         }
-        Label("加热棒不参与计划，氧气泵不自动关闭。", systemImage: "shield.checkered")
+        Divider()
+        line("lightbulb.fill", "照明灯", settings.devices.light, "\(draft.lightOn)–\(draft.lightOff)", painted.lightReason)
+        Divider()
+        line("sun.max.fill", "晒背灯", settings.devices.bask, "\(settings.baskOn)–\(settings.baskOff)", painted.baskReason)
+        Divider()
+        line("bubbles.and.sparkles", "氧气泵", settings.devices.oxygen, "\(draft.oxygenAt) 按需开启", painted.oxygenReason)
+        Label("加热棒不参与计划。手动项目不生成任务。", systemImage: "shield.checkered")
           .font(.footnote.weight(.medium)).foregroundStyle(PetPalette.leafInk)
       }.frame(maxWidth: .infinity, alignment: .leading).petPanel()
     }
@@ -129,10 +155,10 @@ struct KeeperSmartEditor: View {
     return settings.issue(draft, feeder: painted.feeder)
   }
   private var mayStart: Bool {
-    issue == nil && plan.startIssue(settings) == nil && lampChecked && (!settings.feed || mealChecked)
+    issue == nil && plan.startIssue(settings) == nil && (!settings.devices.bask || lampChecked) && (!settings.feed || mealChecked)
   }
-  private var saveLabel: String { plan.enabled ? "保存并暂停执行" : "仅保存计划" }
-  private var startLabel: String { plan.enabled && plan.smart != nil ? "保存并继续执行" : "保存并启用" }
+  private var saveLabel: String { "仅保存并暂停智能计划" }
+  private var startLabel: String { settings.automatic ? "应用所选模式" : "全部改为手动" }
   private var confirmMessage: String {
     var lines = [plan.unit + " · 北京时间", settings.summary(draft), plan.smartImpact(settings, start: start)]
     if plan.requiresConsent { lines.append("需所有认养人同意后生效。") }
@@ -155,8 +181,9 @@ struct KeeperSmartEditor: View {
               lampChecked = false; mealChecked = false
             }.buttonStyle(.bordered).accessibilityIdentifier("keeper.smart.reset")
           }
-          timing
-          feeding
+          modes
+          if settings.feed { feeding }
+          if settings.devices.light || settings.devices.bask || settings.devices.oxygen { timing }
           actions
         }.padding(16).disabled(sending)
       }
@@ -164,7 +191,7 @@ struct KeeperSmartEditor: View {
       .navigationTitle("调整智能饲养计划").navigationBarTitleDisplayMode(.inline)
       .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(sending) } }
       .confirmationDialog(start ? startLabel : saveLabel, isPresented: $confirming, titleVisibility: .visible) {
-        Button(start ? "确认启用" : "确认保存") { commit() }
+        Button(start ? "确认应用" : "确认保存") { commit() }
         Button("再看看", role: .cancel) {}
       } message: {
         Text(confirmMessage)
@@ -172,19 +199,59 @@ struct KeeperSmartEditor: View {
     }.interactiveDismissDisabled(sending).tint(PetPalette.accent).foregroundStyle(PetPalette.text)
   }
 
+  private func mode(_ title: String, _ icon: String, _ value: Binding<Bool>, _ id: String) -> some View {
+    Toggle(isOn: value) {
+      HStack(spacing: 10) {
+        Image(systemName: icon).frame(width: 22).foregroundStyle(PetPalette.accent).accessibilityHidden(true)
+        Text(title).font(.body.weight(.medium))
+        Spacer(minLength: 0)
+        Text(value.wrappedValue ? "自动" : "手动").font(.subheadline.bold())
+          .foregroundStyle(value.wrappedValue ? PetPalette.positive : PetPalette.secondary)
+      }
+    }.frame(minHeight: 44).tint(PetPalette.positive).accessibilityIdentifier("keeper.smart." + id)
+  }
+
+  private var modes: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      CareHeading("设备模式", "switch.2")
+      mode("喂食器", "fork.knife", $settings.feed, "feed")
+        .onChange(of: settings.feed) {
+          mealChecked = false
+          if !settings.feed && settings.weekdays.isEmpty { settings.weekdays = painted.recommended.smart.weekdays }
+        }
+      Divider()
+      mode("照明灯", "lightbulb.fill", $settings.devices.light, "light")
+      Divider()
+      mode("晒背灯", "sun.max.fill", $settings.devices.bask, "bask")
+        .onChange(of: settings.devices.bask) { lampChecked = false }
+      Divider()
+      mode("氧气泵", "bubbles.and.sparkles", $settings.devices.oxygen, "oxygen")
+      Text("自动项目按时执行，手动项目不生成任务。加热棒保持原状。").font(.footnote).foregroundStyle(PetPalette.secondary)
+      if !settings.feed { Text(plan.manualFeedImpact).font(.footnote).foregroundStyle(PetPalette.warning) }
+    }.petPanel()
+  }
+
   private var timing: some View {
     VStack(alignment: .leading, spacing: 10) {
-      CareHeading("照明与晒背", "sun.max.fill")
-      CareDaylight(draft: draft)
-      careTime("打开照明灯", $draft.lightOn, icon: "lightbulb.fill", id: "on")
-      careTime("关闭照明灯", $draft.lightOff, icon: "moon.fill", id: "off")
-      Text("每天照明 10–12 小时，晒背时段应在照明时段内。").font(.footnote).foregroundStyle(PetPalette.secondary)
-      Divider()
-      careTime("打开晒背灯", $settings.baskOn, icon: "sunrise.fill", id: "baskOn")
-      careTime("关闭晒背灯", $settings.baskOff, icon: "sunset.fill", id: "baskOff")
-      Divider()
-      careTime("检查氧气泵", $draft.oxygenAt, icon: "bubbles.and.sparkles", id: "oxygen")
-      Text("已关闭时才会开启，夜间不自动停氧。加热棒保持原状。").font(.footnote).foregroundStyle(PetPalette.secondary)
+      CareHeading("灯泵定时", "clock")
+      if settings.devices.light {
+        CareDaylight(draft: draft)
+        careTime("打开照明灯", $draft.lightOn, icon: "lightbulb.fill", id: "on")
+        careTime("关闭照明灯", $draft.lightOff, icon: "moon.fill", id: "off")
+        Text("每天照明 10–12 小时。").font(.footnote).foregroundStyle(PetPalette.secondary)
+      }
+      if settings.devices.bask {
+        if settings.devices.light { Divider() }
+        careTime("打开晒背灯", $settings.baskOn, icon: "sunrise.fill", id: "baskOn")
+        careTime("关闭晒背灯", $settings.baskOff, icon: "sunset.fill", id: "baskOff")
+        Text(settings.devices.light ? "在照明时段内安排至少 1 小时晒背。" : "每天至少安排 1 小时晒背。")
+          .font(.footnote).foregroundStyle(PetPalette.secondary)
+      }
+      if settings.devices.oxygen {
+        if settings.devices.light || settings.devices.bask { Divider() }
+        careTime("自动开启氧气泵", $draft.oxygenAt, icon: "bubbles.and.sparkles", id: "oxygen")
+        Text("已关闭时才会开启，夜间不自动停氧。").font(.footnote).foregroundStyle(PetPalette.secondary)
+      }
     }.petPanel()
   }
 
@@ -231,40 +298,30 @@ struct KeeperSmartEditor: View {
 
   private var feeding: some View {
     VStack(alignment: .leading, spacing: 10) {
-      Toggle("联动喂食器", isOn: $settings.feed).font(.headline).accessibilityIdentifier("keeper.smart.feed")
-        .onChange(of: settings.feed) {
-          mealChecked = false
-          if !settings.feed && settings.weekdays.isEmpty { settings.weekdays = painted.recommended.smart.weekdays }
+      CareHeading("自动喂食", "fork.knife")
+      portions
+      Text("投喂日").font(.subheadline.bold())
+      LazyVGrid(columns: Array(repeating: .init(.flexible(), spacing: 3), count: type.isAccessibilitySize ? 3 : 7), spacing: 4) {
+        ForEach(1...7, id: \.self) { day in
+          let selected = settings.weekdays.contains(day)
+          let label = KeeperPlan.Smart.days[day - 1]
+          Button {
+            if selected { settings.weekdays.removeAll { $0 == day } }
+            else { settings.weekdays.append(day); settings.weekdays.sort() }
+          } label: {
+            Text(label).font(.subheadline.bold()).frame(maxWidth: .infinity, minHeight: 44)
+              .foregroundStyle(selected ? PetPalette.surface : PetPalette.secondary)
+              .background(selected ? PetPalette.accent : PetPalette.canvas, in: .rect(cornerRadius: 10))
+          }.buttonStyle(.plain).accessibilityLabel("周" + label)
+            .accessibilityAddTraits(selected ? .isSelected : []).accessibilityIdentifier("keeper.smart.day.\(day)")
         }
-      if settings.feed {
-        portions
-        Text("投喂日").font(.subheadline.bold())
-        LazyVGrid(columns: Array(repeating: .init(.flexible(), spacing: 3), count: type.isAccessibilitySize ? 3 : 7), spacing: 4) {
-          ForEach(1...7, id: \.self) { day in
-            let selected = settings.weekdays.contains(day)
-            let label = KeeperPlan.Smart.days[day - 1]
-            Button {
-              if selected { settings.weekdays.removeAll { $0 == day } }
-              else { settings.weekdays.append(day); settings.weekdays.sort() }
-            } label: {
-              Text(label).font(.subheadline.bold()).frame(maxWidth: .infinity, minHeight: 44)
-                .foregroundStyle(selected ? PetPalette.surface : PetPalette.secondary)
-                .background(selected ? PetPalette.accent : PetPalette.canvas, in: .rect(cornerRadius: 10))
-            }.buttonStyle(.plain).accessibilityLabel("周" + label)
-              .accessibilityAddTraits(selected ? .isSelected : []).accessibilityIdentifier("keeper.smart.day.\(day)")
-          }
-        }
-        Text(painted.feedReason).font(.footnote).foregroundStyle(PetPalette.secondary)
-        if let feeder = painted.feeder {
-          Text("当前 · " + feeder.schedule + (feeder.duration.map { " · 目标 " + $0 } ?? "")).font(.footnote.bold())
-        }
-        Text("启用后将替换原投喂安排，关闭远程手喂。请勿额外加餐。")
-          .font(.footnote).foregroundStyle(PetPalette.warning)
-      } else {
-        careTime("观察进食", $draft.mealAt, icon: "fork.knife", id: "meal")
-        Text(painted.feeder?.linked == true ? "本计划生效后，关联投喂会暂停。" : "只提醒观察进食。已有独立喂食计划不变。")
-          .font(.footnote).foregroundStyle(PetPalette.secondary)
       }
+      Text(painted.feedReason).font(.footnote).foregroundStyle(PetPalette.secondary)
+      if let feeder = painted.feeder {
+        Text("当前 · " + feeder.schedule + (feeder.duration.map { " · 目标 " + $0 } ?? "")).font(.footnote.bold())
+      }
+      Text("启用后将替换原投喂安排，关闭远程手喂。请勿额外加餐。")
+        .font(.footnote).foregroundStyle(PetPalette.warning)
     }.petPanel()
   }
 
@@ -274,10 +331,12 @@ struct KeeperSmartEditor: View {
       if let issue { Text(issue).font(.footnote.bold()).foregroundStyle(PetPalette.danger) }
       if let reason = plan.startIssue(settings) {
         Label(reason, systemImage: "exclamationmark.circle").font(.footnote).foregroundStyle(PetPalette.warning)
-      } else {
+      } else if settings.devices.bask || settings.feed {
         VStack(alignment: .leading, spacing: 12) {
-          Toggle("已核对晒台温度、灯具位置和本地过热关断保护", isOn: $lampChecked)
-            .accessibilityIdentifier("keeper.smart.lampCheck")
+          if settings.devices.bask {
+            Toggle("已核对晒台温度、灯具位置和本地过热关断保护", isOn: $lampChecked)
+              .accessibilityIdentifier("keeper.smart.lampCheck")
+          }
           if settings.feed, let duration = painted.feeder?.duration {
             Toggle("已称量每次 \(duration)、每天 \(settings.portions) 份的总量，适合本缸", isOn: $mealChecked)
               .accessibilityIdentifier("keeper.smart.mealCheck")
@@ -292,7 +351,7 @@ struct KeeperSmartEditor: View {
       Button { start = false; confirming = true } label: {
         Text(saveLabel).frame(maxWidth: .infinity, minHeight: 36)
       }.buttonStyle(.bordered).disabled(issue != nil).accessibilityIdentifier("keeper.smart.save")
-      Text("暂停不会立即关灯。请现场确认关灯安排。").font(.footnote).foregroundStyle(PetPalette.secondary)
+      Text("仅保存会暂停智能计划，独立定时喂食不变。灯和泵保持当前状态。").font(.footnote).foregroundStyle(PetPalette.secondary)
       if sending { ProgressView("正在提交…") }
     }
   }

@@ -518,8 +518,10 @@ async function checkCamera() {
       assert.equal(saved.enabled_by, null);
       assert.deepEqual([saved.data.mealAt, ...saved.data.smart.extraTimes], ["10:00","12:00","14:00","16:00"]);
       assert.deepEqual(saved.data.smart.weekdays, [1,2,3,4,5,6]);
+      assert.deepEqual(saved.data.smart.devices, {light:true,bask:true,oxygen:false});
+      assert.equal(saved.data.smart.feed, true);
       assert.equal(switchAttempts, 0);
-      console.log("PASS adopter opened the room plan, edited four daily portions and saved without arming hardware");
+      console.log("PASS adopter chose manual oxygen, kept automatic feeding and lamps, edited the weekdays and saved without arming hardware");
     } finally {
       assert.deepEqual((await power.close()).requests, []);
     }

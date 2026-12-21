@@ -29284,6 +29284,26 @@
                                         },
                                         "feed": {
                                           "type": "boolean"
+                                        },
+                                        "devices": {
+                                          "type": "object",
+                                          "properties": {
+                                            "light": {
+                                              "type": "boolean"
+                                            },
+                                            "bask": {
+                                              "type": "boolean"
+                                            },
+                                            "oxygen": {
+                                              "type": "boolean"
+                                            }
+                                          },
+                                          "required": [
+                                            "light",
+                                            "bask",
+                                            "oxygen"
+                                          ],
+                                          "additionalProperties": false
                                         }
                                       },
                                       "required": [
@@ -29406,6 +29426,26 @@
                                 },
                                 "feed": {
                                   "type": "boolean"
+                                },
+                                "devices": {
+                                  "type": "object",
+                                  "properties": {
+                                    "light": {
+                                      "type": "boolean"
+                                    },
+                                    "bask": {
+                                      "type": "boolean"
+                                    },
+                                    "oxygen": {
+                                      "type": "boolean"
+                                    }
+                                  },
+                                  "required": [
+                                    "light",
+                                    "bask",
+                                    "oxygen"
+                                  ],
+                                  "additionalProperties": false
                                 }
                               },
                               "required": [
@@ -29481,6 +29521,26 @@
                                         },
                                         "feed": {
                                           "type": "boolean"
+                                        },
+                                        "devices": {
+                                          "type": "object",
+                                          "properties": {
+                                            "light": {
+                                              "type": "boolean"
+                                            },
+                                            "bask": {
+                                              "type": "boolean"
+                                            },
+                                            "oxygen": {
+                                              "type": "boolean"
+                                            }
+                                          },
+                                          "required": [
+                                            "light",
+                                            "bask",
+                                            "oxygen"
+                                          ],
+                                          "additionalProperties": false
                                         }
                                       },
                                       "required": [
@@ -29540,6 +29600,9 @@
                                           "type": "boolean"
                                         },
                                         "automatic": {
+                                          "type": "boolean"
+                                        },
+                                        "remote": {
                                           "type": "boolean"
                                         },
                                         "dailyLimit": {
@@ -30232,6 +30295,26 @@
                                         },
                                         "feed": {
                                           "type": "boolean"
+                                        },
+                                        "devices": {
+                                          "type": "object",
+                                          "properties": {
+                                            "light": {
+                                              "type": "boolean"
+                                            },
+                                            "bask": {
+                                              "type": "boolean"
+                                            },
+                                            "oxygen": {
+                                              "type": "boolean"
+                                            }
+                                          },
+                                          "required": [
+                                            "light",
+                                            "bask",
+                                            "oxygen"
+                                          ],
+                                          "additionalProperties": false
                                         }
                                       },
                                       "required": [
@@ -30354,6 +30437,26 @@
                                 },
                                 "feed": {
                                   "type": "boolean"
+                                },
+                                "devices": {
+                                  "type": "object",
+                                  "properties": {
+                                    "light": {
+                                      "type": "boolean"
+                                    },
+                                    "bask": {
+                                      "type": "boolean"
+                                    },
+                                    "oxygen": {
+                                      "type": "boolean"
+                                    }
+                                  },
+                                  "required": [
+                                    "light",
+                                    "bask",
+                                    "oxygen"
+                                  ],
+                                  "additionalProperties": false
                                 }
                               },
                               "required": [
@@ -30429,6 +30532,26 @@
                                         },
                                         "feed": {
                                           "type": "boolean"
+                                        },
+                                        "devices": {
+                                          "type": "object",
+                                          "properties": {
+                                            "light": {
+                                              "type": "boolean"
+                                            },
+                                            "bask": {
+                                              "type": "boolean"
+                                            },
+                                            "oxygen": {
+                                              "type": "boolean"
+                                            }
+                                          },
+                                          "required": [
+                                            "light",
+                                            "bask",
+                                            "oxygen"
+                                          ],
+                                          "additionalProperties": false
                                         }
                                       },
                                       "required": [
@@ -30488,6 +30611,9 @@
                                           "type": "boolean"
                                         },
                                         "automatic": {
+                                          "type": "boolean"
+                                        },
+                                        "remote": {
                                           "type": "boolean"
                                         },
                                         "dailyLimit": {
@@ -30997,6 +31123,26 @@
                           },
                           "feed": {
                             "type": "boolean"
+                          },
+                          "devices": {
+                            "type": "object",
+                            "properties": {
+                              "light": {
+                                "type": "boolean"
+                              },
+                              "bask": {
+                                "type": "boolean"
+                              },
+                              "oxygen": {
+                                "type": "boolean"
+                              }
+                            },
+                            "required": [
+                              "light",
+                              "bask",
+                              "oxygen"
+                            ],
+                            "additionalProperties": false
                           }
                         },
                         "required": [
@@ -31177,6 +31323,9 @@
                         "type": "string",
                         "minLength": 64,
                         "maxLength": 64
+                      },
+                      "modesConfirmed": {
+                        "type": "boolean"
                       },
                       "revision": {
                         "type": "integer",
@@ -31503,6 +31652,26 @@
                                         },
                                         "feed": {
                                           "type": "boolean"
+                                        },
+                                        "devices": {
+                                          "type": "object",
+                                          "properties": {
+                                            "light": {
+                                              "type": "boolean"
+                                            },
+                                            "bask": {
+                                              "type": "boolean"
+                                            },
+                                            "oxygen": {
+                                              "type": "boolean"
+                                            }
+                                          },
+                                          "required": [
+                                            "light",
+                                            "bask",
+                                            "oxygen"
+                                          ],
+                                          "additionalProperties": false
                                         }
                                       },
                                       "required": [
@@ -31625,6 +31794,26 @@
                                 },
                                 "feed": {
                                   "type": "boolean"
+                                },
+                                "devices": {
+                                  "type": "object",
+                                  "properties": {
+                                    "light": {
+                                      "type": "boolean"
+                                    },
+                                    "bask": {
+                                      "type": "boolean"
+                                    },
+                                    "oxygen": {
+                                      "type": "boolean"
+                                    }
+                                  },
+                                  "required": [
+                                    "light",
+                                    "bask",
+                                    "oxygen"
+                                  ],
+                                  "additionalProperties": false
                                 }
                               },
                               "required": [
@@ -31700,6 +31889,26 @@
                                         },
                                         "feed": {
                                           "type": "boolean"
+                                        },
+                                        "devices": {
+                                          "type": "object",
+                                          "properties": {
+                                            "light": {
+                                              "type": "boolean"
+                                            },
+                                            "bask": {
+                                              "type": "boolean"
+                                            },
+                                            "oxygen": {
+                                              "type": "boolean"
+                                            }
+                                          },
+                                          "required": [
+                                            "light",
+                                            "bask",
+                                            "oxygen"
+                                          ],
+                                          "additionalProperties": false
                                         }
                                       },
                                       "required": [
@@ -31759,6 +31968,9 @@
                                           "type": "boolean"
                                         },
                                         "automatic": {
+                                          "type": "boolean"
+                                        },
+                                        "remote": {
                                           "type": "boolean"
                                         },
                                         "dailyLimit": {

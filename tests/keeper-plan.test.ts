@@ -9,7 +9,13 @@ import { mobilePlan } from "../services/api/keeper-plan";
 import { mobileGrowth } from "../services/api/keeper-growth";
 import { mountMobile } from "../services/api/mobile";
 import { recordObservation } from "../services/api/pet-keeper";
-import { standard, slots, unitFacts } from "../services/api/keeper-routine";
+import {
+  binding,
+  standard,
+  slots,
+  unitFacts,
+  validateTiming,
+} from "../services/api/keeper-routine";
 import { paintedRoutine } from "../services/api/painted-care";
 
 test("recognizing 东锦 preserves legacy hours and outlets until adopted", () => {
@@ -873,8 +879,27 @@ test("adult group: four small portions replace two independent timers; only S2, 
   assert.equal(old.enabled, false);
   assert.equal(old.smart, undefined);
   assert.deepEqual(old.painted?.feeder?.times, independent.times);
+  assert.deepEqual(
+    old.tasks
+      .filter((item) => item.title.startsWith("喂食器"))
+      .map((item) => [item.time, item.mode]),
+    [
+      ["11:00", "设备自动"],
+      ["17:00", "设备自动"],
+    ],
+  );
+  assert(
+    !old.tasks.some(
+      (item) => item.mode === "人工" || /观察|巡查/.test(item.title),
+    ),
+  );
   assert.equal((await view("b"))?.painted, undefined);
   const edit = await draft();
+  assert.deepEqual(edit.smart.devices, {
+    light: true,
+    bask: true,
+    oxygen: true,
+  });
   assert.deepEqual(edit.smart.weekdays, independent.weekdays);
   assert.deepEqual(
     [edit.mealAt, ...edit.smart.extraTimes],
@@ -904,6 +929,8 @@ test("adult group: four small portions replace two independent timers; only S2, 
   assert.equal(plan.enabled, true);
   assert.equal(plan.painted?.feeder?.active, true);
   assert.equal(plan.painted?.feeder?.minGapMinutes, 60);
+  assert.equal(plan.tasks.length, 9);
+  assert(plan.tasks.every((item) => item.mode === "设备自动"));
   assert.equal(
     plan.tasks.filter((t) => t.title.startsWith("喂食器")).length,
     4,
@@ -980,7 +1007,15 @@ test("smart approvals bind the full plan, forbid an old-client vote and reject c
   );
   const approve = { action: "approve", revision: p.revision, id: p.pending.id };
   await assert.rejects(view("a", approve), /CONFLICT/);
-  const approved = await view("a", { ...approve, smartToken: p.painted.token });
+  await assert.rejects(
+    view("a", { ...approve, smartToken: p.painted.token }),
+    /CONFLICT/,
+  );
+  const approved = await view("a", {
+    ...approve,
+    smartToken: p.painted.token,
+    modesConfirmed: true,
+  });
   assert.ok(approved?.enabled && approved.painted?.feeder?.active);
   const change = await draft();
   await f.api("admin", "unitPowerFeederAction", kit, {
@@ -1047,4 +1082,156 @@ test("a tank member's refusal blocks the linked dispenser but not the lamp sched
   assert.equal((await report()).command, undefined);
   assert.equal((await view())?.painted?.feeder?.active, false);
   assert.equal((await view())?.enabled, true);
+});
+
+test("all 16 mode combinations bind consent and only generate automatic outlet slots", () => {
+  const data = { unit: { species: "东部锦龟", age: "成年" } };
+  const { recommended } = paintedRoutine(data, false, true);
+  const fingerprints = new Set<string>();
+  for (let n = 0; n < 16; n++) {
+    const devices = { light: !!(n & 1), bask: !!(n & 2), oxygen: !!(n & 4) };
+    const s = {
+      ...recommended,
+      smart: { ...recommended.smart, devices, feed: !!(n & 8) },
+    };
+    validateTiming(s);
+    fingerprints.add(binding({}, s));
+    const outlets = slots(data, s)
+      .map((x) => x.outlet)
+      .sort();
+    assert.deepEqual(outlets, [
+      ...(devices.oxygen ? [2] : []),
+      ...(devices.light ? [3, 3] : []),
+      ...(devices.bask ? [4, 4] : []),
+    ]);
+  }
+  assert.equal(fingerprints.size, 16);
+  const devices = { light: false, bask: false, oxygen: false };
+  const feedOnly = {
+    ...recommended,
+    lightOn: "15:00",
+    lightOff: "15:01",
+    smart: { ...recommended.smart, baskOn: "20:00", baskOff: "06:00", devices },
+  };
+  validateTiming(feedOnly);
+  assert.throws(() =>
+    validateTiming({
+      ...feedOnly,
+      smart: { ...feedOnly.smart, devices: { ...devices, light: true } },
+    }),
+  );
+  assert.throws(() =>
+    validateTiming({
+      ...feedOnly,
+      smart: { ...feedOnly.smart, devices: { ...devices, bask: true } },
+    }),
+  );
+  const { devices: ignored, ...legacy } = recommended.smart;
+  assert.deepEqual(
+    slots(data, { ...recommended, smart: legacy }),
+    slots(data, recommended),
+  );
+});
+
+test("feed-only runs with manual lamps and pump, and all-manual stops timers after explicit approval only", async (t) => {
+  const { f, kit, draft, view, at, poll, report } = await paintedFixture(t);
+  const devices = { light: false, bask: false, oxygen: false };
+  const edit = await draft();
+  await poll([true, false, false]);
+  const feeding = await view("a", {
+    ...edit,
+    smart: { ...edit.smart, devices },
+  });
+  assert(feeding?.enabled);
+  assert.equal(feeding.painted?.baskReady, false);
+  assert.deepEqual(
+    feeding.tasks.map((x) => x.time),
+    ["10:00", "12:00", "14:00", "16:00"],
+  );
+  const { devices: omitted, ...legacy } = edit.smart;
+  await assert.rejects(
+    view("a", { ...(await draft()), smart: legacy }),
+    /CONFLICT/,
+  );
+  for (const time of ["06:00", "08:00", "09:00"]) {
+    at(time);
+    assert.equal((await poll([true, false, false, false])).command, null);
+  }
+  at("10:00");
+  f.advance(-5000);
+  await report();
+  f.advance(5000);
+  const run = (await report()).command!;
+  assert.equal(run.seconds, 0.5);
+  f.advance(700);
+  await report(run.id);
+  await poll([true, false, false, false]);
+  const change = await draft();
+  const { plan: p } = await f.api("admin", "keeperPlanEdit", kit, {
+    ...change,
+    smart: { ...change.smart, devices, feed: false },
+  });
+  assert(p.pending.automatic && p.painted.feeder.active);
+  assert.equal(p.tasks.length, 4);
+  const approve = {
+    action: "approve",
+    id: p.pending.id,
+    revision: p.revision,
+    smartToken: p.painted.token,
+  };
+  await assert.rejects(view("a", approve), /CONFLICT/);
+  const manual = await view("a", { ...approve, modesConfirmed: true });
+  assert.equal(manual?.enabled, false);
+  assert.deepEqual(manual?.tasks, []);
+  assert.equal(manual?.painted?.feeder?.automatic, false);
+  assert.equal(manual?.painted?.feeder?.remote, true);
+  at("12:00");
+  assert.equal((await report()).command, undefined);
+  assert.deepEqual(await f.rows("select * from gh_unit_switch_requests"), []);
+});
+
+test("saving a draft preserves independent timings, applying pump only disables those timings and leaves S1/S3/S4 alone", async (t) => {
+  const { draft, view, at, poll, report, independent, f, kit } =
+    await paintedFixture(t);
+  const settings = async (start: boolean) => {
+    const edit = await draft();
+    return view("a", {
+      ...edit,
+      start,
+      confirmed: start,
+      smart: {
+        ...edit.smart,
+        feed: false,
+        devices: { light: false, bask: false, oxygen: true },
+      },
+    });
+  };
+  const saved = await settings(false);
+  assert.deepEqual(saved?.painted?.feeder?.times, independent.times);
+  assert.equal(saved?.painted?.feeder?.automatic, true);
+  const active = await settings(true);
+  assert.equal(active?.enabled, true);
+  assert.deepEqual(
+    active?.tasks.map((x) => x.time),
+    ["06:00"],
+  );
+  const config = (await f.api("admin", "unitPowerRead", kit)).feeder.control
+    .plan;
+  assert(!config.automatic && config.remote);
+  at("06:00");
+  const pump = (await poll([true, false, false, false])).command!;
+  assert.equal(pump.outlet, 2);
+  assert(pump.on);
+  await poll([true, true, false, false], { id: pump.id, status: "confirmed" });
+  for (const time of ["08:00", "09:00", "11:00", "17:00", "19:00", "20:00"]) {
+    at(time);
+    f.advance(-5000);
+    await report();
+    f.advance(5000);
+    assert.equal((await report()).command, undefined);
+    assert.equal((await poll([true, true, false, false])).command, null);
+  }
+  assert.deepEqual(await f.rows("select outlet from gh_unit_switch_requests"), [
+    { outlet: 2 },
+  ]);
 });

@@ -5,6 +5,7 @@ import type {
 } from "../../../packages/contracts/keeper-plan";
 import { type Desk, Tabs } from "./SupportCommon";
 import { KeeperArchive, keeperTime } from "./KeeperArchive";
+import { allManual } from "./KeeperSmart";
 import {
   KeeperSchedule,
   PlanDialog,
@@ -12,14 +13,18 @@ import {
   type Plan,
 } from "./KeeperSchedule";
 
-function confirmation(action: KeeperPlanEdit["action"], plan: Plan | null) {
-  switch (action) {
+function confirmation(body: KeeperPlanEdit, plan: Plan | null) {
+  switch (body.action) {
     case "smart":
       if (plan?.pending)
         return "智能饲养计划已提交，等待认养人同意。现行计划保持不变。";
-      return plan?.enabled
-        ? "智能饲养计划已启用。请在「设备开关」核对实际投喂记录。"
-        : "智能饲养计划已保存，自动执行已暂停。请核对现场灯具开关。";
+      if (!body.start) return "智能计划已保存并暂停，独立定时保持不变。";
+      if (allManual(body.smart))
+        return "已应用全部手动，定时投喂已停止。插孔当前状态保持不变。";
+      if (!plan?.enabled) return "计划尚未启用，请刷新后核对设备状态。";
+      return body.smart.feed
+        ? "设备模式已应用，自动投喂记录可在「设备开关」查看。"
+        : "设备模式已应用，定时投喂已停止，手喂权限保持不变。";
     case "save":
     case "reset":
       if (plan?.pending)
@@ -158,7 +163,7 @@ function Panel({ desk, unit }: { desk: Desk; unit: string }) {
       show(undefined);
       tell(
         body
-          ? (confirmation(body.action, next.plan) ?? "")
+          ? (confirmation(body, next.plan) ?? "")
           : "已更新小比兜的观察与建议，现行计划保持不变。",
       );
     } catch (e) {

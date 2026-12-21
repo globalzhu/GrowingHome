@@ -7,6 +7,9 @@ struct KeeperDevices: View {
   let toggle: () -> Void
   @Environment(\.dynamicTypeSize) private var type
   private var status: String {
+    if plan.smart?.automatic == false {
+      return plan.painted?.feeder?.automatic == true ? "独立定时喂食中" : "全部手动"
+    }
     if plan.enabled { return plan.online && plan.ready ? "自动执行中" : "已授权，等待设备就绪" }
     return plan.canEnable ? "自动执行已暂停" : "自动执行未开启"
   }
@@ -77,8 +80,7 @@ struct KeeperDevices: View {
   }
   private var scope: String {
     if let smart = plan.smart {
-      return "按计划开关照明灯和晒背灯，检查并按需开启氧气泵。加热棒不参与。"
-        + (smart.feed ? "投喂以喂食器的联动状态和回执为准。" : "不接管独立喂食计划。")
+      return smart.summary(plan.draft) + "\n加热棒不参与计划。"
     }
     return plan.hasPump
       ? "按计划开关照明、检查并开启打氧泵，不自动停氧。加温和喂养由人照看。插孔读数只表示通断，请核实设备实际运行情况。"

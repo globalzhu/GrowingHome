@@ -411,13 +411,37 @@ try {
   await page.getByText("小比兜 · 关爱计划", { exact: true }).click();
   await button("智能饲养计划").click();
   const dialog = page.getByRole("dialog", { name: "智能饲养计划" });
-  const start = dialog.getByLabel("变更生效后自动执行");
-  const saveSmart = dialog.getByRole("button", { name: "保存并启用" });
-  const checked = dialog.getByLabel(/我已核对插孔/);
+  const start = dialog.getByLabel("应用设备模式");
+  const saveSmart = dialog.getByRole("button", { name: "保存并应用" });
+  const checked = dialog.getByLabel(/我已确认四项设备模式/);
+  const mode = (device: string, choice: "自动" | "手动") =>
+    dialog
+      .getByRole("group", { name: device + "模式" })
+      .getByRole("button", { name: choice });
+  const submitPlan = async (label: string) => {
+    const [response] = await Promise.all([
+      page.waitForResponse(
+        (r) =>
+          r.url() === host + path("keeperPlanEdit") &&
+          r.request().method() === "POST",
+      ),
+      dialog.getByRole("button", { name: label, exact: true }).click(),
+    ]);
+    assert.equal(response.status(), 200);
+    await dialog.waitFor({ state: "hidden" });
+    return (await response.json()).plan;
+  };
   await start.check();
-  await dialog.getByLabel("联动喂食器").check();
+  for (const d of ["照明灯", "晒背灯", "氧气泵", "喂食器"])
+    assert.equal(await mode(d, "自动").getAttribute("aria-pressed"), "true");
   assert.ok(await checked.isDisabled());
   assert.ok(await saveSmart.isDisabled());
+  await mode("喂食器", "手动").click();
+  assert.ok(await checked.isEnabled());
+  assert.equal(
+    await dialog.getByRole("group", { name: "投喂时刻" }).count(),
+    0,
+  );
   await dialog.getByRole("button", { name: "取消" }).click();
   await report();
   await button("喂食设置").click();
@@ -429,7 +453,6 @@ try {
   await button("刷新计划与记录").click();
   await button("智能饲养计划").click();
   await start.check();
-  await dialog.getByLabel("联动喂食器").check();
   await dialog.locator('[name="baskOff"]').fill("09:30");
   await dialog.getByText(/至少持续 1 小时/).waitFor();
   assert.ok(await saveSmart.isDisabled());
@@ -447,17 +470,15 @@ try {
   assert.ok(!(await checked.isChecked()));
   assert.ok(await saveSmart.isDisabled());
   await checked.check();
-  const [changed] = await Promise.all([
-    page.waitForResponse(
-      (r) =>
-        r.url() === host + path("keeperPlanEdit") &&
-        r.request().method() === "POST",
-    ),
-    saveSmart.click(),
-  ]);
-  assert.equal(changed.status(), 200);
-  const { plan: keeper } = await changed.json();
+  const keeper = await submitPlan("保存并应用");
   assert.equal(keeper.enabled, true);
+  assert.deepEqual(keeper.smart.devices, {
+    light: true,
+    bask: true,
+    oxygen: true,
+  });
+  assert.equal(keeper.tasks.length, 9);
+  assert.ok(keeper.tasks.every((t: { mode: string }) => t.mode === "设备自动"));
   assert.equal(keeper.smart.baskOff, "18:30");
   assert.deepEqual(keeper.smart.weekdays, [1, 2, 4, 5, 6, 7]);
   assert.deepEqual(
@@ -474,10 +495,66 @@ try {
   assert.equal(await dialog.locator('[name="baskOff"]').inputValue(), "18:30");
   assert.equal(await last.inputValue(), "16:30");
   assert.ok(await saveSmart.isDisabled());
-  await dialog.getByRole("button", { name: "取消" }).click();
+  // No outlet schedule is needed to dispense food. Manual devices neither
+  // require a time nor constrain the meal window or add inspection tasks.
+  for (const name of ["照明灯", "晒背灯", "氧气泵"])
+    await mode(name, "手动").click();
+  assert.equal(await dialog.locator('input[type="time"]').count(), 4);
+  assert.equal(await dialog.getByText(/本地过热关断保护/).count(), 0);
+  await dialog.getByLabel("第 1 份", { exact: true }).fill("07:00");
+  await checked.check();
+  const foodOnly = await submitPlan("保存并应用");
+  assert.equal(foodOnly.enabled, true);
+  assert.deepEqual(
+    foodOnly.tasks.map((t: { time: string }) => t.time),
+    ["07:00", "12:00", "14:00", "16:30"],
+  );
+  assert.ok(foodOnly.painted.feeder.active);
+  await button("调整智能计划").click();
+  await mode("喂食器", "手动").click();
+  assert.equal(await dialog.locator('input[type="time"]').count(), 0);
+  await checked.check();
+  const manual = await submitPlan("应用全部手动");
+  assert.equal(manual.enabled, false);
+  assert.equal(manual.painted.feeder.automatic, false);
+  assert.deepEqual(manual.tasks, []);
+  // An independent timer survives saving a paused plan. Applying the same
+  // manual selection explicitly stops that timer while preserving permission.
+  await setup("unitPowerFeederAction", {
+    request: uuid(),
+    revision: manual.painted.feeder.revision,
+    kind: "save",
+    confirmed: true,
+    plan: {
+      automatic: true,
+      remote: true,
+      seconds: 0.5,
+      dailyLimit: 6,
+      minGapMinutes: 0,
+      times: ["12:00"],
+      weekdays: [1, 2, 3, 4, 5, 6, 7],
+      reserveAutomatic: true,
+    },
+  });
+  await button("刷新计划与记录").click();
+  await page
+    .locator(".care-power")
+    .getByText(/喂食器仍有独立定时/)
+    .waitFor();
+  await button("调整智能计划").click();
+  await dialog.getByLabel("只保存并暂停").check();
+  const saved = await submitPlan("保存并暂停");
+  assert.equal(saved.painted.feeder.automatic, true);
+  await button("调整智能计划").click();
+  await start.check();
+  await checked.check();
+  const applied = await submitPlan("应用全部手动");
+  assert.equal(applied.painted.feeder.automatic, false);
+  assert.equal(applied.painted.feeder.remote, true);
+  assert.deepEqual(applied.tasks, []);
   assert.deepEqual(errors, []);
   console.log(
-    "PASS isolated feeder setup, 1 s and 0.5 s targets, quota, stop, Beijing millisecond readbacks, missing samples, cursor navigation and smart schedule takeover",
+    "PASS isolated feeder setup, quota, stop, readbacks, cursor, automatic devices, food only, no inspection tasks, manual modes and independent timer control",
   );
 } finally {
   await browser?.close();

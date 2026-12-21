@@ -8,20 +8,28 @@ import { syncSmartFeeder } from "./unit-feeder";
 const zone = 8 * 3600000;
 export const minutes = (value: string) =>
   Number(value.slice(0, 2)) * 60 + Number(value.slice(3));
+export function anyAutomatic(s: KeeperSchedule) {
+  const modes = s.smart?.devices;
+  return !modes || modes.light || modes.oxygen || modes.bask || !!s.smart?.feed;
+}
 export function validateTiming(s: KeeperSchedule) {
   const duration = minutes(s.lightOff) - minutes(s.lightOn);
   const smart = s.smart;
-  if (duration < (smart ? 600 : 480) || duration > 720) deny(422, "INPUT");
+  const light = smart?.devices?.light !== false;
+  const bask = smart?.devices?.bask !== false;
+  if (light && (duration < (smart ? 600 : 480) || duration > 720))
+    deny(422, "INPUT");
   if (
     smart &&
-    (smart.baskOn < s.lightOn ||
-      smart.baskOff > s.lightOff ||
-      minutes(smart.baskOff) - minutes(smart.baskOn) < 60 ||
+    ((bask &&
+      light &&
+      (smart.baskOn < s.lightOn || smart.baskOff > s.lightOff)) ||
+      (bask && minutes(smart.baskOff) - minutes(smart.baskOn) < 60) ||
       (smart.feed &&
         [s.mealAt, ...smart.extraTimes].some(
           (t, i, times) =>
-            t < smart.baskOn ||
-            t >= smart.baskOff ||
+            (bask && (t < smart.baskOn || t >= smart.baskOff)) ||
+            (light && (t < s.lightOn || t >= s.lightOff)) ||
             (i > 0 && minutes(t) - minutes(times[i - 1]) < 60),
         )) ||
       new Set(smart.weekdays).size !== smart.weekdays.length)
@@ -67,8 +75,9 @@ export function standard(data: Row): KeeperSchedule {
   };
 }
 export function slots(data: Row, s: KeeperSchedule) {
+  const modes = s.smart?.devices;
   return [
-    ...(unitFacts(data, s).wet
+    ...(unitFacts(data, s).wet && modes?.oxygen !== false
       ? [
           {
             slot: "oxygen",
@@ -79,8 +88,18 @@ export function slots(data: Row, s: KeeperSchedule) {
           },
         ]
       : []),
-    { slot: "day", time: s.lightOn, title: "打开照明", outlet: 3, on: true },
-    ...(s.smart && unitFacts(data).painted
+    ...(modes?.light === false
+      ? []
+      : [
+          {
+            slot: "day",
+            time: s.lightOn,
+            title: "打开照明",
+            outlet: 3,
+            on: true,
+          },
+        ]),
+    ...(s.smart && modes?.bask !== false && unitFacts(data).painted
       ? [
           {
             slot: "bask",
@@ -98,13 +117,17 @@ export function slots(data: Row, s: KeeperSchedule) {
           },
         ]
       : []),
-    {
-      slot: "night",
-      time: s.lightOff,
-      title: "关闭照明",
-      outlet: 3,
-      on: false,
-    },
+    ...(modes?.light === false
+      ? []
+      : [
+          {
+            slot: "night",
+            time: s.lightOff,
+            title: "关闭照明",
+            outlet: 3,
+            on: false,
+          },
+        ]),
   ];
 }
 
@@ -136,8 +159,16 @@ export function binding(r: Row, schedule: KeeperSchedule) {
             schedule.smart.weekdays,
             schedule.smart.extraTimes,
             schedule.smart.feed,
-            r.basking_asset,
-            r.bask_hardware,
+            ...(schedule.smart.devices?.bask === false
+              ? []
+              : [r.basking_asset, r.bask_hardware]),
+            ...(schedule.smart.devices
+              ? [
+                  schedule.smart.devices.light,
+                  schedule.smart.devices.bask,
+                  schedule.smart.devices.oxygen,
+                ]
+              : []),
           ]
         : []),
     ]),
@@ -180,7 +211,10 @@ export async function context(sql: SQL, kit: string) {
   const enabled = Boolean(
     r.enabled_by &&
     r.binding === fingerprint &&
-    (!schedule.smart || (r.basking_asset && unitFacts(r.kit_data).painted)) &&
+    anyAutomatic(schedule) &&
+    (!schedule.smart ||
+      ((schedule.smart.devices?.bask === false || r.basking_asset) &&
+        unitFacts(r.kit_data).painted)) &&
     r.kit_data.phase !== "paused" &&
     (r.enabled_by === "admin" || r.enabled_by === r.operator),
   );

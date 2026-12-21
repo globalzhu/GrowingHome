@@ -282,8 +282,9 @@ async function controls(t: test.TestContext) {
   return { f, kit, action, status, save, poll, acknowledge, at };
 }
 
-test("keeper meals retain the original ceiling, gap, duration and staff stop across edits", async (t) => {
-  const { f, kit, action, status, save, poll, at } = await controls(t);
+async function keeperControls(t: test.TestContext) {
+  const base = await controls(t);
+  const { f, kit, at } = base;
   at("11T09:59:57");
   await f.rows(
     `update gh_unit_kits set data=jsonb_set(data,'{unit,species}',to_jsonb('东部锦龟'::text)) where id=$1`,
@@ -299,6 +300,28 @@ test("keeper meals retain the original ceiling, gap, duration and staff stop acr
   const show = () => f.db.tx((sql) => smartFeeder(sql, kit, f.now));
   const pause = () =>
     f.db.tx((sql) => syncSmartFeeder(sql, kit, f.now, 0, null));
+  const manual = () =>
+    f.db.tx(async (sql) => {
+      const { revision, schedule } = await context(sql, kit);
+      const data = {
+        ...schedule,
+        smart: {
+          baskOn: "09:00",
+          baskOff: "19:00",
+          weekdays: [5],
+          extraTimes: [],
+          feed: false,
+          devices: { light: false, bask: false, oxygen: false },
+        },
+      };
+      await sql(
+        `insert into gh_keeper_plans(kit_id,revision,data,updated_ms)
+        values($1,$2,$3,$4) on conflict(kit_id) do update set revision=$2,data=$3,
+          enabled_by=null,enabled_at=null,binding=null`,
+        [kit, revision + 1, JSON.stringify(data), f.now],
+      );
+      await syncSmartFeeder(sql, kit, f.now, revision + 1, "manual");
+    });
   const apply = (feederRevision: number, extraTimes: string[]) =>
     f.db.tx(async (sql) => {
       const { row, revision, schedule } = await context(sql, kit);
@@ -321,11 +344,18 @@ test("keeper meals retain the original ceiling, gap, duration and staff stop acr
       };
       await sql(
         `insert into gh_keeper_plans(kit_id,revision,data,enabled_by,enabled_at,binding,updated_ms)
-        values($1,$2,$3,'admin',$4,$5,$4) on conflict(kit_id) do update set revision=$2,data=$3,binding=$5`,
+        values($1,$2,$3,'admin',$4,$5,$4) on conflict(kit_id) do update set revision=$2,data=$3,
+          enabled_by='admin',enabled_at=$4,binding=$5`,
         [kit, revision + 1, JSON.stringify(data), f.now, binding(row, data)],
       );
       await syncSmartFeeder(sql, kit, f.now, revision + 1, meal);
     });
+  return { ...base, show, pause, manual, apply };
+}
+
+test("keeper meals retain the original ceiling, gap, duration and staff stop across edits", async (t) => {
+  const { f, kit, action, status, save, poll, show, pause, apply } =
+    await keeperControls(t);
   const four = ["12:00", "14:00", "16:00"];
   await poll(1, { halfSecond: true });
   await assert.rejects(apply(0, []), /FEEDER_UNSAFE/);
@@ -367,6 +397,111 @@ test("keeper meals retain the original ceiling, gap, duration and staff stop acr
     receipt: { id: stop!.id, status: "off" },
   });
   await assert.rejects(apply(8, []), /FEEDER_UNSAFE/);
+});
+
+test("only explicit manual mode replaces independent timers, preserves approved days and never refunds reserved meals", async (t) => {
+  const {
+    save,
+    poll,
+    status,
+    action,
+    acknowledge,
+    manual,
+    pause,
+    show,
+    apply,
+  } = await keeperControls(t);
+  await poll();
+  const original = {
+    ...remote,
+    weekdays: [2, 5],
+    dailyLimit: 3,
+    automatic: true,
+    times: ["10:00", "13:00"],
+    reserveAutomatic: true,
+  };
+  await save(0, original);
+  assert.equal((await show())?.remote, true);
+  await pause();
+  assert.deepEqual((await status()).plan, original);
+  await manual();
+  const switched = await status();
+  assert.ok(switched.canFeed && switched.plan.remote);
+  assert.equal(switched.plan.automatic, false);
+  assert.equal(switched.manualLimit, 1);
+  assert.equal(await poll(3100), null);
+  await apply(2, ["13:00"]);
+  assert.equal((await show())?.remote, true);
+  assert.equal((await status()).canFeed, false);
+  await manual();
+  await pause();
+  const restored = await status();
+  assert.equal(restored.revision, 4);
+  assert.deepEqual(restored.plan.weekdays, original.weekdays);
+  assert.equal(restored.manualLimit, 1);
+  await action("feed", 4);
+  const command = await poll();
+  assert.equal(command?.seconds, 1);
+  await acknowledge(command!.id);
+  await poll(61 * 60000);
+  assert.match((await status()).reason, /手动喂食上限/);
+  await action("feed", 4, {}, 409);
+});
+
+test("manual mode cannot create or resurrect remote permission after an admin pause or stop", async (t) => {
+  const { save, poll, status, action, acknowledge, manual, show, apply } =
+    await keeperControls(t);
+  await poll();
+  await save(0, {
+    ...remote,
+    remote: false,
+    automatic: true,
+    times: ["10:00"],
+  });
+  await manual();
+  assert.equal(await poll(3100), null);
+  assert.equal((await show())?.remote, false);
+  await action("feed", 2, {}, 409);
+  await apply(2, []);
+  assert.equal((await show())?.active, true);
+  await manual();
+  assert.equal((await status()).plan.remote, false);
+  await save(4);
+  await action("pause", 5);
+  await manual();
+  assert.equal((await show())?.remote, false);
+  await save(6);
+  await apply(7, []);
+  await action("stop", 8);
+  const stop = await poll();
+  assert.equal(stop?.kind, "stop");
+  await acknowledge(stop!.id);
+  await manual();
+  assert.equal((await status()).canFeed, false);
+  await assert.rejects(apply(9, []), /FEEDER_UNSAFE/);
+});
+
+test("a new refusal prevents queued and subsequent manual feeds", async (t) => {
+  const { f, kit, save, poll, status, action, manual } =
+    await keeperControls(t);
+  await f.rows(
+    `update gh_trial_pets set kit_id=$1,content=jsonb_set(content,'{members}','[]') where id='painted-1'`,
+    [kit],
+  );
+  await poll();
+  await save(0);
+  await manual();
+  await action("feed", 2);
+  await f.rows(
+    `insert into gh_keeper_memory(pet_id,kit_id,kind,source,slot,observed_ms,detail)
+    values('painted-1',$1,'individual','fixture','refused',$2,'{"meal":"观察到拒食"}')`,
+    [kit, f.now],
+  );
+  assert.equal(await poll(), null);
+  const held = await status();
+  assert.equal(held.usedCount, 0);
+  assert.match(held.reason, /拒食/);
+  await action("feed", 2, {}, 409);
 });
 
 test("1-second remote pulses require confirmation, fresh matching hardware, dedupe and retain limits after editing", async (t) => {
