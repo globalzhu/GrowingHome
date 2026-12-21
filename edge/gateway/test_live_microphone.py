@@ -28,10 +28,47 @@ def amplitude(block, hz):
 
 @unittest.skipUnless(FFMPEG, "Requires FFmpeg with libx264 and AAC")
 class MicrophoneStream(unittest.TestCase):
-    def test_denoise_reduces_continuous_noise_but_preserves_foreground(self):
+    def filter_mic(self, wave, mode=True):
         args = camera.encoding_args(dict(audio=True, esp32_audio_socket="/fixture/mic.sock",
-                                         esp32_denoise=True))
+                                         esp32_denoise=mode))
         filters = args[args.index("-af") + 1]
+        filtered = subprocess.run(
+            [FFMPEG, "-v", "error", "-f", "s16le", "-ar", "16000", "-ac", "1", "-i", "pipe:0",
+             "-af", filters, "-f", "s16le", "pipe:1"],
+            input=wave.tobytes(), stdout=subprocess.PIPE, check=True, timeout=10)
+        result = array.array("h", filtered.stdout)
+        self.assertEqual(len(result), len(wave))
+        return result
+
+    def test_hum_only_reduces_the_two_narrow_peaks(self):
+        tones = (60, 100, 120, 200, 220, 440, 1750)
+        wave = array.array("h", (
+            round(sum(100 * math.sin(2 * math.pi * hz * i / 16000) for hz in tones))
+            for i in range(32000)))
+        result = self.filter_mic(wave, mode="hum")
+        for start in range(3200, len(result), 3200):
+            block = result[start:start + 3200]
+            for hz in (100, 200):
+                self.assertTrue(25 < amplitude(block, hz) < 45)
+            for hz in (60, 120, 220, 440, 1750):
+                self.assertAlmostEqual(amplitude(block, hz), 100, delta=6)
+
+    def test_quiet_ambience_survives_continuous_filtering(self):
+        # A quiet tank can have mostly low-frequency sound at about -44 dBFS.
+        # Check every 100 ms including after any dynamics would have settled.
+        wave = array.array("h", (
+            round(250 * math.sin(2 * math.pi * 100 * i / 16000)
+                  + 120 * math.sin(2 * math.pi * 440 * i / 16000)
+                  + 40 * math.sin(2 * math.pi * 1750 * i / 16000))
+            for i in range(32000)))
+        result = self.filter_mic(wave)
+        for start in range(0, len(result), 1600):
+            block = result[start:start + 1600]
+            self.assertGreater(amplitude(block, 100), 235)
+            self.assertGreater(amplitude(block, 440), 110)
+            self.assertGreater(amplitude(block, 1750), 26)
+
+    def test_denoise_reduces_continuous_noise_but_preserves_foreground(self):
         # Broad, steady noise concentrated near 1.7 kHz, with a softer pump hum.
         # Add an independent, short sound inside the same band.
         rng = random.Random(73)
@@ -42,17 +79,14 @@ class MicrophoneStream(unittest.TestCase):
             a, b = 1.44 * a - .84 * b + rng.gauss(0, 220), a
             tone = 2100 * math.sin(1500 * t) if 16000 <= i < 24000 else 0
             wave.append(round(a + 120 * math.sin(150 * t) + tone))
-        filtered = subprocess.run(
-            [FFMPEG, "-v", "error", "-f", "s16le", "-ar", "16000", "-ac", "1", "-i", "pipe:0",
-             "-af", filters, "-f", "s16le", "pipe:1"],
-            input=wave.tobytes(), stdout=subprocess.PIPE, check=True, timeout=10)
-        result = array.array("h", filtered.stdout)
-        self.assertEqual(len(result), len(wave))
-        # At least 12 dB less sustained noise, less than 5 dB loss of the tone.
+        result = self.filter_mic(wave)
+        # A shallow cut should soften hiss without turning off quiet passages.
         for start in (6400, 32000):
             window = slice(start, start + 8000)
-            self.assertLess(sum(v*v for v in result[window]), sum(v*v for v in wave[window]) / 16)
-        self.assertGreater(amplitude(result[17000:23000], 1500), 1200)
+            ratio = sum(v*v for v in result[window]) / sum(v*v for v in wave[window])
+            self.assertGreater(ratio, 0.48)
+            self.assertLess(ratio, 0.80)
+        self.assertGreater(amplitude(result[17000:23000], 1500), 1400)
 
     def test_external_tone_silence_recovery_never_camera_audio(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -63,7 +97,7 @@ class MicrophoneStream(unittest.TestCase):
             path = str(Path(folder, "mic.sock"))
             config = dict(endpoint="http://127.0.0.1/app/v1/camera-ingest/" + "a" * 36,
                           key="fixture", esp32_audio_socket=path, audio=True,
-                          esp32_denoise=True, ffmpeg=FFMPEG)
+                          esp32_denoise="hum", ffmpeg=FFMPEG)
             packet = struct.pack("<320h", *(round(9000 * math.sin(i * math.pi / 8)) for i in range(320)))
             line = b"mic_pcm=" + base64.b64encode(packet) + b"\n"
             done, muted = threading.Event(), threading.Event()

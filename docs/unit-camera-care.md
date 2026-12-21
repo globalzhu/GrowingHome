@@ -15,7 +15,7 @@
 ```json
 {
   "audio": true,
-  "esp32_denoise": true,
+  "esp32_denoise": false,
   "esp32_audio_socket": "/Users/example/Library/Application Support/GrowingHome/tank01/mic.sock"
 }
 ```
@@ -24,9 +24,19 @@
 5. 启动水温采集并重启视频采集。只有水温进程打开串口。该版用 921600 波特率交错传输原有 `probe_1_c` 与 `mic_pcm=` 行。每个音频包是 20 ms 单声道 16 kHz S16LE 的 640 字节，经 Base64 编码。串口含现场声音，不要开启串口日志。水温仍单独上报，音频只经本机 Unix 数据报传给视频进程。视频进程用该麦克风替代摄像头原声，连同画面推送 AAC 直播，麦克风缺帧时补静音。
 6. 核对水温采样时刻持续更新。探头明确上报不可用时，网关保留收音、停止上报无效温度。仅收到音频而连续 30 秒没有水温帧时重新打开串口。视频进程每约半分钟报告 `esp32_frames`（送入编码器的麦克风帧数）和 `esp32_active`（样本有变化的帧数）。稳定时每秒约 50 帧。这些计数不能证明手机播放效果。要停止直播收音，保留路径、将 `audio` 设为 `false` 并重启两个进程，此时水温仍按 921600 接收。回退原固件时才一并恢复原配置、采集程序和 115200。
 
-`esp32_denoise` 只对外接麦克风生效，省略时关闭。上例启用 FFmpeg 的高通、[频域降噪](https://ffmpeg.org/ffmpeg-filters.html#afftdn)和轻度动态扩展，减弱持续水声和泵声，也可能让很轻的声音变小。将它改为 `false` 并重启视频采集就能恢复原声。麦克风宜单独固定在干燥、远离振动和水花的位置，留出拾音孔，移动前先断电。
+#### 选择缸边收音方式
 
-隔离验证可在仓库根目录运行 `python3 -m unittest discover -s edge/gateway -p 'test_unit_*.py'` 和 `python3 -m unittest discover -s edge/gateway -p 'test_live_microphone.py'`。设置 `FFMPEG` 指向带 libx264、AAC、afftdn 和 agate 的可执行文件。合成夹具区分摄像头 400 Hz 和麦克风 1000 Hz，覆盖突发数据、断音、恢复，以及持续噪声中的短音。样本转换可用 `c++ -std=c++17 -I firmware/esp32-core/include firmware/esp32-core/test/microphone_test.cpp -o /tmp/gh-mic-test && /tmp/gh-mic-test` 复验。
+先保留原声，确认手机已打开直播声音。`esp32_denoise` 只对外接麦克风生效。修改后只需重启视频采集，水温服务可以继续运行。
+
+| 配置值 | 适用情况 | 处理方式 |
+| --- | --- | --- |
+| `false` 或省略 | 初次接入，或声音过轻 | 保留麦克风原声 |
+| `"hum"` | 有低沉嗡声，频谱在 100 和 200 Hz 有稳定尖峰 | 窄带均衡，中心分别衰减 10 和 8 dB |
+| `true` | 有持续刺耳的中频嘶声 | 在 1.75 kHz 附近最多衰减 3 dB |
+
+两种处理都不设静音门限。对固定频率的嗡声，先看多段声音中反复出现的峰值，再用 [FFmpeg 均衡器](https://ffmpeg.org/ffmpeg-filters.html#equalizer)限制衰减范围。参见 [Audacity 的嗡声和谐波处理建议](https://manual.audacityteam.org/man/notch_filter.html)。如果频率和目标声音重合，目标声音也会减弱。采集帧数正常但声音太轻时，切回 `false` 并比较同类环境下的音量。麦克风宜单独固定在干燥、远离振动和水花的位置，留出拾音孔，移动前先断电。
+
+隔离验证可在仓库根目录运行 `python3 -m unittest discover -s edge/gateway -p 'test_unit_*.py'` 和 `python3 -m unittest discover -s edge/gateway -p 'test_live_microphone.py'`。设置 `FFMPEG` 指向带 libx264、AAC 和 equalizer 的可执行文件。合成夹具区分摄像头 400 Hz 和麦克风 1000 Hz，覆盖突发数据、断音、恢复、低音量环境声、嗡声和邻近频率、持续噪声中的短音。样本转换可用 `c++ -std=c++17 -I firmware/esp32-core/include firmware/esp32-core/test/microphone_test.cpp -o /tmp/gh-mic-test && /tmp/gh-mic-test` 复验。
 
 ### 主码流与带宽保护
 

@@ -43,10 +43,13 @@ PCM_SILENCE = bytes(640)  # 20 ms of mono s16le at 16 kHz
 PCM_INPUT = ["-f", "s16le", "-ar", "16000", "-ac", "1", "-probesize", "32",
              "-analyzeduration", "1", "-thread_queue_size", "2",
              "-use_wallclock_as_timestamps", "1", "-i", "pipe:0"]
-# Suppress steady water and pump noise without muting the tank between sounds.
-# Smooth adjacent FFT bins and use a soft, bounded expander for the residual.
-TANK_DENOISE = ("highpass=f=100,afftdn=nr=16:nf=-28:gs=5,"
-                "agate=threshold=0.018:range=0.30:ratio=1.65:attack=4:release=240:knee=3")
+# Soften the broad 1–3 kHz hiss by at most 3 dB. Avoid a noise floor or
+# gate: in a quiet tank even the wanted ambience can be below -45 dBFS.
+TANK_DENOISE = "equalizer=f=1750:t=q:w=0.9:g=-3:r=f32"
+# Narrow cuts for a stable 100 Hz hum and its first overtone. Keep the rest
+# of the spectrum at its original level, including quiet sounds between peaks.
+TANK_HUM = ("equalizer=f=100:t=q:w=18:g=-10:r=f32,"
+            "equalizer=f=200:t=q:w=24:g=-8:r=f32")
 
 
 def microphone_path(config):
@@ -241,6 +244,8 @@ def encoding_args(config, overlay=""):
             filters = "aresample=16000:async=1:first_pts=0"
             if config.get("esp32_denoise") is True:
                 filters += "," + TANK_DENOISE
+            elif config.get("esp32_denoise") == "hum":
+                filters += "," + TANK_HUM
             audio = ["-map", "1:a:0", "-af", filters]
         else:
             audio = ["-map", "0:a:0?"]

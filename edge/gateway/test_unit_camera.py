@@ -33,19 +33,22 @@ class Esp32Audio(unittest.TestCase):
 
     def test_camera_audio_is_separate_and_never_a_fallback(self):
         self.assertIn("0:a:0?", camera.encoding_args(dict(MAIN, audio=True)))
-        for conf in (self.config, dict(MAIN, audio=True, esp32_denoise=True),
-                     dict(self.config, audio=False, esp32_denoise=True)):
-            self.assertNotIn("afftdn", " ".join(camera.encoding_args(conf)))
+        for conf in (self.config, dict(self.config, esp32_denoise=False),
+                     dict(MAIN, audio=True, esp32_denoise=True),
+                     dict(MAIN, audio=True, esp32_denoise="hum"),
+                     dict(self.config, audio=False, esp32_denoise="hum")):
+            self.assertNotIn("equalizer", " ".join(camera.encoding_args(conf)))
         disabled = dict(self.config, audio=False)
         with camera.microphone(disabled) as mic:
             self.assertIsNone(mic)
             self.assertFalse(self.path.exists())
             self.assertIn("-an", camera.encoding_args(disabled))
-        for profile in camera.AdaptiveVideo(dict(self.config, esp32_denoise=True)).profiles:
-            args = camera.encoding_args(profile)
-            self.assertIn("1:a:0", args)
-            self.assertNotIn("0:a:0?", args)
-            self.assertIn("afftdn", args[args.index("-af") + 1])
+        for mode, expected in ((True, camera.TANK_DENOISE), ("hum", camera.TANK_HUM)):
+            for profile in camera.AdaptiveVideo(dict(self.config, esp32_denoise=mode)).profiles:
+                args = camera.encoding_args(profile)
+                self.assertIn("1:a:0", args)
+                self.assertNotIn("0:a:0?", args)
+                self.assertEqual(args[args.index("-af") + 1], "aresample=16000:async=1:first_pts=0," + expected)
         for invalid in (None, "", "relative", "/a\0b", "/" + "a"*103, "/" + "声"*35):
             with self.assertRaises(ValueError):
                 camera.encoding_args(dict(self.config, esp32_audio_socket=invalid))
