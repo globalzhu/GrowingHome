@@ -55,9 +55,12 @@ class Capture(unittest.TestCase):
         args = camera.encoding_args(MAIN)
         self.assertEqual(args[args.index("-bufsize") + 1], "1320k")
 
-    def test_sustained_pressure_falls_back_then_cools_down(self):
+    def test_sustained_pressure_falls_back_then_recovers_after_jitter(self):
         policy = camera.AdaptiveVideo(MAIN)
-        # Neither one stalled upload nor one dropped chunk is decisive.
+        # A short retry burst and a single dropped segment are both tolerable.
+        self.assertFalse(policy.error(.1))
+        self.assertFalse(policy.error(.5))
+        self.assertFalse(policy.error(1.4))
         self.assertFalse(policy.ack(1, 2, 2.1, 4, 1))
         self.assertFalse(policy.ack(3, 2, .15, 2, 0))
         self.assertFalse(policy.ack(5, 2, .15, 2, 0))
@@ -68,20 +71,13 @@ class Capture(unittest.TestCase):
         self.assertEqual(policy.current["max_video_kbps"], 1300)
         self.assertEqual(policy.current["rtsp"], "rtsp://cam.invalid:554/stream2")
         self.assertEqual(policy.current["endpoint"], MAIN["endpoint"])
-        self.assertFalse(policy.ack(20, 2, .4, 2, 0))
-        self.assertFalse(policy.ack(318, 2, .4, 2, 0))
-        self.assertFalse(policy.error())
-        self.assertFalse(policy.ack(320, 2, .4, 2, 0))
-        self.assertFalse(policy.ack(322, 2, .4, 2, 0))
-        self.assertTrue(policy.ack(622, 2, .4, 2, 0))
+        # One retry slows recovery without discarding all 18 good seconds.
+        for now in range(20, 38, 2):
+            self.assertFalse(policy.ack(now, 2, .4, 2, 0))
+        self.assertFalse(policy.error(.2))
+        for now in range(38, 46, 2):
+            self.assertEqual(policy.ack(now, 2, .4, 2, 0), now == 44)
         self.assertIs(policy.current, MAIN)
-        self.assertEqual(policy.cooldowns[0], 600)
-        # Repeated PUT failures restart the main RTSP source at most once.
-        self.assertFalse(policy.error())
-        self.assertTrue(policy.error())
-        self.assertFalse(any(policy.error() for _ in range(10)))
-        self.assertEqual(policy.current["max_video_kbps"], 128)
-        self.assertFalse(policy.lower("still offline"))
         with self.assertRaises(ValueError):
             camera.AdaptiveVideo(dict(MAIN, fallback_stream="rtsp://other.invalid/stream2"))
 
@@ -90,6 +86,14 @@ class Capture(unittest.TestCase):
         self.assertTrue(any(policy.ack(i * 2.75, 2, .08, 2.75, 0) for i in range(12)))
         self.assertEqual(policy.current["max_video_width"], 1280)
 
+    def test_old_encoder_lag_at_the_floor_does_not_prevent_recovery(self):
+        policy = camera.AdaptiveVideo(MAIN)
+        self.assertTrue(policy.error(5))
+        for i in range(80):
+            self.assertFalse(policy.ack(i * 2.75, 2, .4, 2.75, 0))
+        self.assertTrue(any(policy.ack(220 + i * 2, 2, .4, 2, 0) for i in range(10)))
+        self.assertEqual(policy.current["max_video_width"], 640)
+
     def test_long_timeout_at_360p_switches_once_before_a_second_timeout(self):
         policy = camera.AdaptiveVideo(dict(CONFIG, max_video_width=640, max_video_kbps=280))
         self.assertTrue(policy.error(5.1))
@@ -97,6 +101,58 @@ class Capture(unittest.TestCase):
         self.assertEqual(policy.current["max_video_kbps"], 128)
         self.assertFalse(policy.error(5.1))
         self.assertFalse(policy.error(5.1))
+
+    def test_emergency_recovers_to_primary_with_request_overhead_and_jitter(self):
+        policy = camera.AdaptiveVideo(MAIN)
+        self.assertTrue(policy.error(4))
+        self.assertEqual(policy.current["max_video_width"], 426)
+        restored = []
+        gap = 0
+        for now in range(0, 62, 2):
+            # 2s fragments take 0.7s to acknowledge, with +/-0.1s jitter.
+            upload = .7 + (.1 if now % 4 else -.1)
+            if policy.ack(now, 2, upload, gap, 0):
+                restored.append((now, policy.current["max_video_width"]))
+                policy.reset()  # serve() restarts FFmpeg at each switch.
+                gap = 0
+            else:
+                gap = 2
+        self.assertEqual(restored, [(10, 640), (22, 854), (34, 1280), (56, 2304)])
+        self.assertIs(policy.current, MAIN)
+
+    def test_audio_does_not_scale_up_with_video(self):
+        for audio in (False, True):
+            policy = camera.AdaptiveVideo(dict(MAIN, audio=audio))
+            self.assertTrue(policy.error(4))
+            self.assertFalse(any(policy.ack(i, 2, 1.35, 2, 0) for i in range(0, 120, 2)))
+            promoted = any(policy.ack(i, 2, .9, 2, 0) for i in range(120, 180, 2))
+            self.assertEqual(promoted, audio)
+
+    def test_failed_probes_back_off_only_the_failed_profile_and_expire(self):
+        policy = camera.AdaptiveVideo(MAIN)
+        self.assertTrue(policy.error(5))
+        now = 0
+        for wait in (10, 20, 40, 80, 120, 120):
+            for elapsed in range(2, wait + 1, 2):
+                now += 2
+                self.assertEqual(policy.ack(now, 2, .4, 2, 0), elapsed == wait)
+            policy.reset()
+            self.assertEqual(policy.current["max_video_width"], 640)
+            for n in range(4):
+                now += 2
+                self.assertEqual(policy.ack(now, 2, 1.9, 2, 0), n == 3)
+            self.assertEqual(policy.current["max_video_width"], 426)
+            self.assertEqual(policy.cooldowns[:-1], [20, 10, 10])
+        # Stay on 360p with a healthy link that cannot also sustain 480p.
+        for i in range(60):
+            now += 2
+            self.assertEqual(policy.ack(now, 2, .4, 2, 0), i == 59)
+        for _ in range(16):
+            now += 2
+            self.assertFalse(policy.ack(now, 2, 1.35, 2, 0))
+        self.assertEqual(policy.cooldowns, [20, 10, 10, 10])
+        self.assertTrue(policy.error(4))
+        self.assertEqual(policy.cooldowns[-1], 10)
 
     def test_congested_720p_falls_further_and_only_recovers_with_headroom(self):
         policy = camera.AdaptiveVideo(MAIN)
@@ -177,6 +233,34 @@ class Capture(unittest.TestCase):
         self.assertEqual(sent, [100, 112, 113])
         clock.sleep.assert_called_once_with(.25)
         proc.return_value.terminate.assert_called_once()
+
+    @patch("unit_camera.SegmentUpload")
+    @patch("unit_camera.subprocess.Popen")
+    @patch("unit_camera.time")
+    def test_emergency_after_cumulative_failed_put_time(self, clock, proc, upload):
+        policy = camera.AdaptiveVideo(MAIN)
+        clock.monotonic.return_value = 0
+        proc.return_value.poll.side_effect = [None] * 5 + [0]
+
+        def advance(seconds):
+            clock.monotonic.return_value += seconds
+
+        def failed_put(*args):
+            advance(.1)
+            raise OSError("offline")
+
+        def publish(*args, cwd, **kwargs):
+            Path(cwd, "part-1.ts").write_bytes(b"fixture")
+            Path(cwd, "live.m3u8").write_text(playlist(1))
+            return proc.return_value
+
+        proc.side_effect = publish
+        clock.sleep.side_effect = advance
+        upload.return_value.put.side_effect = failed_put
+        self.assertTrue(camera.relay(policy.current, "local.mp4", policy))
+        self.assertEqual(policy.current["max_video_width"], 426)
+        self.assertEqual(upload.return_value.put.call_count, 5)
+        self.assertEqual([c.args[0] for c in clock.sleep.call_args_list], [.25, .5, 1, 2])
 
     @patch("unit_camera.SegmentUpload")
     @patch("unit_camera.subprocess.Popen")

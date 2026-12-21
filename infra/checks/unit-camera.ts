@@ -928,9 +928,8 @@ try {
     assert.deepEqual(requests, [{ outlet: 3, desired: true, status: "confirmed" }]);
     assert.deepEqual(states, [false, true, true]);
     console.log("PASS unavailable outlets and cancelled pump sent nothing; only the lamp was switched and confirmed");
-    for (const name of ["index.m3u8", "standard.m3u8", "smooth.m3u8", "auto.m3u8"]) {
-      assert.ok(simulatorPlaylists.has(name), "Simulator did not load " + name);
-    }
+    // Automatic playback starts on the original and returns to it from smooth.
+    assert.deepEqual([...simulatorPlaylists], ["index.m3u8", "standard.m3u8", "smooth.m3u8"]);
   } else {
     assert.deepEqual(await power.close(), { states: [false, true, false], requests: [] });
   }

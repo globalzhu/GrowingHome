@@ -987,8 +987,7 @@ import Vision
         // aspect ratio and present 16:9 video at 853⅓ × 480 points.
         let standardSizes = portrait ? ["480 × 960"] : ["853 × 480", "854 × 480"]
         let smoothSizes = [portrait ? "360 × 720" : "640 × 360"]
-        let sizes = highSizes + standardSizes + smoothSizes
-        XCTAssertTrue(sizes.contains(resolution.label), "Unexpected live size: \(resolution.label)")
+        XCTAssertTrue(highSizes.contains(resolution.label), "Expected original on startup: \(resolution.label)")
         XCTAssertTrue(app.buttons["live.more"].exists)
         XCTAssertTrue(app.buttons["live.share"].waitForExistence(timeout: 5))
         capture("unit-camera-live-tab")
@@ -1037,7 +1036,7 @@ import Vision
         let smooth = app.buttons["live.quality.smooth"]
         for (key, title, validSizes) in [
             ("high", "原画", highSizes), ("standard", "标清", standardSizes),
-            ("smooth", "流畅", smoothSizes), ("auto", "自动", sizes)
+            ("smooth", "流畅", smoothSizes), ("auto", "自动", highSizes)
         ] {
             tapInViewport(quality)
             let choice = app.buttons["live.quality." + key]

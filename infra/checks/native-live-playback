@@ -17,14 +17,17 @@ with tempfile.TemporaryDirectory() as work:
                     root / "infra/checks/native/LivePlaybackCheck.swift", "-o", check], check=True)
     stream = Path(work) / "app/v1/live-stream/camera"
     stream.mkdir(parents=True)
+    timeout = 110
+    # Leave room for the seven-segment lookahead at the end of the run.
+    duration = str(timeout + 10)
     for variant, size in (("index", "2304x1296"), ("balanced", "1280x720"), ("standard", "854x480"),
                           ("smooth", "640x360")):
         subprocess.run([os.getenv("FFMPEG", "ffmpeg"), "-v", "error", "-f", "lavfi",
-                        "-i", f"smptebars=size={size}:rate=10", "-t", "80", "-c:v", "libx264",
+                        "-i", f"smptebars=size={size}:rate=10", "-t", duration, "-c:v", "libx264",
                         "-preset", "ultrafast", "-threads", "3", "-g", "10", "-f", "hls", "-hls_time", "1",
                         variant + ".m3u8"], cwd=stream, check=True)
     subprocess.run([os.getenv("FFMPEG", "ffmpeg"), "-v", "error", "-f", "lavfi",
-                    "-i", "sine=frequency=440:sample_rate=48000", "-t", "80", "-c:a", "aac",
+                    "-i", "sine=frequency=440:sample_rate=48000", "-t", duration, "-c:a", "aac",
                     "-f", "hls", "-hls_time", "1", "audio.m3u8"], cwd=stream, check=True)
     started = time.monotonic()
 
@@ -39,11 +42,7 @@ with tempfile.TemporaryDirectory() as work:
             pass
 
         def do_GET(self):
-            # Let the standby player's deadline elapse while the visible one plays.
             outage = "/outage/" in self.path
-            if self.path.endswith("standard.m3u8" if outage else "smooth.m3u8"):
-                shutdown.wait(12)
-                return
             if "/camera/smooth" in self.path and self.path.endswith(".ts"):
                 # Keep playlists current, but delay the first playable media
                 # beyond the usual seven-second stall deadline.
@@ -52,8 +51,17 @@ with tempfile.TemporaryDirectory() as work:
                 shutdown.wait(max(0, Handler.smooth_start - time.monotonic()))
             if self.path.endswith(".m3u8"):
                 name = Path(self.path).stem
-                if name == "auto":
-                    name = "audio" if outage else "index"
+                # A manual switch times out while the visible picture stays healthy.
+                # During the outage, restore the higher lanes only once the player
+                # has requested media at the lowest step.
+                degraded = outage and Handler.smooth_start is None
+                if (not outage and name == "smooth") or (degraded and name in ("balanced", "standard")):
+                    shutdown.wait(12)
+                    return
+                if degraded and name == "index":
+                    name = "audio"
+                elif name == "auto":
+                    name = "balanced"  # Distinguish the old default from the 2K source.
                 first = int(time.monotonic() - started)
                 prefix = "../camera/" if outage else ""
                 data = (f"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:{first}\n" +
@@ -71,7 +79,7 @@ with tempfile.TemporaryDirectory() as work:
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            subprocess.run([check, str(server.server_port)], check=True, timeout=70)
+            subprocess.run([check, str(server.server_port)], check=True, timeout=timeout)
         finally:
             shutdown.set()
             server.shutdown()

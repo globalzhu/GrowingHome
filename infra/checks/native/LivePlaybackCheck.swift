@@ -44,10 +44,10 @@ enum TrialMediaAudio { static func configurePlayback() {} }
 }
 
 @main @MainActor struct LivePlaybackCheck {
-  static func wait(_ condition: () -> Bool, line: UInt = #line) async throws {
-    let timeout = ContinuousClock.now.advanced(by: .seconds(12))
+  static func wait(timeout: Duration = .seconds(12), _ condition: () -> Bool, line: UInt = #line) async throws {
+    let end = ContinuousClock.now.advanced(by: timeout)
     while !condition() {
-      precondition(ContinuousClock.now < timeout, "Timed out at line \(line)")
+      precondition(ContinuousClock.now < end, "Timed out at line \(line)")
       try await Task.sleep(for: .milliseconds(20))
     }
   }
@@ -65,20 +65,36 @@ enum TrialMediaAudio { static func configurePlayback() {} }
     precondition(tall.crop == CGRect(x: 0, y: 553, width: 720, height: 334))
     checkTankFraming()
     checkLadder()
+    checkStalls()
 
     let suite = "LivePlaybackCheck." + UUID().uuidString
     let defaults = UserDefaults(suiteName: suite)!
     defer { defaults.removePersistentDomain(forName: suite) }
-    defaults.set("auto", forKey: "live.quality")
-    let stream = LivePlayback(defaults: defaults), service = PetService.shared
+    let source = CGSize(width: 2304, height: 1296)
+    let stream = LivePlayback(defaults: defaults, upgradeDelay: .seconds(10)), service = PetService.shared
     // A video-only camera requires an active display sink. The pending
     // player has no access to this layer until the switch succeeds.
     let layer = AVPlayerLayer()
-    let display = stream.$player.sink { layer.player = $0 }
-    let ready = layer.publisher(for: \.isReadyForDisplay).receive(on: DispatchQueue.main).sink { _ in
-      if let player = layer.player { stream.reportDisplay(player, ready: layer.isReadyForDisplay) }
+    var ready: AnyCancellable?
+    var dropNextHandoff = false
+    let display = stream.$player.sink { player in
+      ready?.cancel()
+      layer.player = player
+      guard let player, let item = player.currentItem else { return }
+      if dropNextHandoff {
+        dropNextHandoff = false
+        return // The visible layer never acknowledges this warmed item.
+      }
+      // Mirror LiveSurfaceView. A prewarmed replacement can leave the layer
+      // ready throughout the handoff, and item readiness can arrive last.
+      ready = Publishers.CombineLatest3(layer.publisher(for: \.isReadyForDisplay),
+        item.publisher(for: \.status), player.publisher(for: \.timeControlStatus))
+        .receive(on: DispatchQueue.main).sink { _ in
+          guard player === layer.player else { return }
+          stream.reportDisplay(player, ready: layer.isReadyForDisplay && item.status == .readyToPlay)
+        }
     }
-    defer { display.cancel(); ready.cancel() }
+    defer { display.cancel(); ready?.cancel() }
     var changes = 0
     let observer = stream.objectWillChange.sink { changes += 1 }
     defer { observer.cancel() }
@@ -95,13 +111,26 @@ enum TrialMediaAudio { static func configurePlayback() {} }
     try await Task.sleep(for: .milliseconds(150))
     precondition(stream.player === original && service.requests == 1)
     try await wait { original?.timeControlStatus == .playing && layer.isReadyForDisplay }
+    precondition(stream.quality == .auto && original?.currentItem?.presentationSize == source)
+    precondition((original?.currentItem?.asset as? AVURLAsset)?.url.lastPathComponent == "index.m3u8")
     let before = changes, count = service.requests
     try await wait { service.requests > count }
     precondition(changes == before, "Unchanged room data invalidated the UI")
     precondition(stream.ladder.source == "2K" && stream.ladder.balanced)
+    for mode in [LiveQuality.high, .auto] {
+      stream.select(mode)
+      precondition(stream.quality == mode && stream.switching == nil && stream.player === original)
+      precondition(defaults.string(forKey: "live.quality") == mode.rawValue)
+    }
+    dropNextHandoff = true
     stream.select(.balanced)
-    try await wait { stream.quality == .balanced && layer.isReadyForDisplay }
-    precondition(stream.player?.currentItem?.presentationSize == wide)
+    try await wait { stream.quality == .balanced }
+    let lost = stream.player
+    try await wait {
+      stream.player !== lost && layer.isReadyForDisplay && stream.player?.timeControlStatus == .playing &&
+        stream.player?.currentItem?.presentationSize == wide
+    }
+    precondition(stream.quality == .balanced && lost?.currentItem == nil)
     let fixed = stream.player
     service.variants = false
     try await wait { !stream.ladder.available }
@@ -122,6 +151,7 @@ enum TrialMediaAudio { static func configurePlayback() {} }
     precondition(stream.player === active && active?.timeControlStatus == .playing && layer.isReadyForDisplay)
     stream.select(.auto)
     try await wait { stream.quality == .auto && layer.isReadyForDisplay }
+    precondition(stream.player?.currentItem?.presentationSize == source)
     service.online = false
     try await wait { stream.player == nil }
     let offline = changes, polls = service.requests
@@ -129,7 +159,7 @@ enum TrialMediaAudio { static func configurePlayback() {} }
     precondition(changes == offline, "Unchanged offline state invalidated the UI")
 
     // The clock runs on audio alone. The following metadata poll also
-    // hangs, and the first recovery playlist never responds.
+    // hangs, and neither intermediate recovery playlist responds.
     service.outage = true
     service.online = true
     try await wait { stream.player != nil }
@@ -139,9 +169,10 @@ enum TrialMediaAudio { static func configurePlayback() {} }
     precondition(!layer.isReadyForDisplay && stream.quality == .auto)
     let clock = audio.currentTime().seconds
     try await wait { audio.currentTime().seconds > clock + 0.5 }
-    try await wait { stream.quality == .standard }
+    try await wait { stream.quality == .balanced }
     precondition(audio.currentItem == nil, "Timed-out player is still fetching media")
     stream.reportDisplay(audio, ready: true)
+    try await wait { stream.quality == .standard }
     try await wait { stream.quality == .smooth }
     let recovered = stream.player
     try await wait { layer.isReadyForDisplay && stream.player?.timeControlStatus == .playing }
@@ -151,7 +182,28 @@ enum TrialMediaAudio { static func configurePlayback() {} }
     stream.reportDisplay(audio, ready: false)
     try await Task.sleep(for: .seconds(8))
     precondition(stream.player === recovered && layer.isReadyForDisplay, "Stale display callback restarted healthy playback")
-    print("Live preview reuse, HLS switching, cancellation, offline recovery, audio-only playback, stalled fallback and viewport checks passed")
+    // Each new lane must itself sustain playback before the next probe.
+    let upgrades: [(LiveQuality, CGFloat)] = [(.standard, 480), (.balanced, 720), (.auto, 1296)]
+    for (mode, height) in upgrades {
+      try await wait(timeout: .seconds(22)) {
+        stream.quality == mode && layer.isReadyForDisplay && stream.player?.timeControlStatus == .playing
+      }
+      precondition(stream.player?.currentItem?.presentationSize.height == height)
+      precondition(defaults.string(forKey: "live.quality") == "auto")
+    }
+    precondition(stream.qualityNotice == nil && stream.player?.currentItem?.presentationSize == source)
+    print("Live preview reuse, original-first playback, HLS switching, cancellation, offline recovery, audio-only playback, fallback to 360p, recovery to 2K and viewport checks passed")
+  }
+
+  static func checkStalls() {
+    var history = LiveStallHistory()
+    for _ in 0..<6 { precondition(!history.record(advanced: false)) }
+    for _ in 0..<15 { precondition(!history.record(advanced: true)) }
+    // Two stalls separated by visible playback still leave 8 of 15 samples frozen.
+    for _ in 0..<4 { precondition(!history.record(advanced: false)) }
+    for _ in 0..<7 { precondition(!history.record(advanced: true)) }
+    for _ in 0..<3 { precondition(!history.record(advanced: false)) }
+    precondition(history.record(advanced: false))
   }
 
   static func checkLadder() {
@@ -161,16 +213,36 @@ enum TrialMediaAudio { static func configurePlayback() {} }
     let legacy = LiveLadder(paths, prefix: base)
     precondition(legacy.available && !legacy.balanced && legacy.source == nil)
     precondition(legacy.recovery(from: .high) == .standard)
+    precondition(legacy.recovery(from: .auto) == .standard)
+    precondition(legacy.upgrade(from: .standard) == .auto)
     paths.balanced = "live-stream/other/balanced.m3u8"
     precondition(!LiveLadder(paths, prefix: base).supports(.balanced))
     paths.balanced = base + "balanced.m3u8"
     let ladder = LiveLadder(paths, prefix: base)
+    precondition(ladder.recovery(from: .auto) == .balanced)
     precondition(ladder.recovery(from: .high) == .balanced)
     precondition(ladder.recovery(from: .balanced) == .standard)
     precondition(ladder.recovery(from: .standard) == .smooth)
-    precondition(ladder.recovery(from: .auto) == .standard)
-    precondition(LiveLadder().recovery(from: .auto) == .high)
+    precondition(ladder.recovery(from: .smooth) == .smooth)
+    precondition(ladder.upgrade(from: .smooth) == .standard)
+    precondition(ladder.upgrade(from: .standard) == .balanced)
+    precondition(ladder.upgrade(from: .balanced) == .auto)
+    precondition(LiveLadder().recovery(from: .auto) == .auto)
     precondition(!LiveLadder(paths, prefix: "other/").available)
+    // A camera can step down while the server still lists the old lanes.
+    let reducedSources: [(Int, Int, LiveQuality)] = [
+      (720, 1440, .standard), (854, 480, .smooth), (640, 360, .auto), (426, 240, .auto),
+    ]
+    for (width, height, next) in reducedSources {
+      paths.sourceWidth = width
+      paths.sourceHeight = height
+      let reduced = LiveLadder(paths, prefix: base)
+      precondition(reduced.recovery(from: .auto) == next)
+      if next != .auto {
+        precondition(reduced.recovery(from: .high) == next)
+        precondition(reduced.upgrade(from: next) == .auto)
+      }
+    }
     precondition(LiveQuality.sizeLabel(width: 2304, height: 1296) == "2K")
     precondition(LiveQuality.sizeLabel(width: 1080, height: 1920) == "1080p")
     precondition(LiveQuality.sizeLabel(width: 1280, height: 720) == "720p")

@@ -31,6 +31,7 @@ def ingest_endpoint(endpoint, fixture=None):
 
 
 BEIJING = timezone(timedelta(hours=8))
+AUDIO_KBPS = 80
 
 
 def water_label(config):
@@ -110,7 +111,7 @@ def encoding_args(config, overlay=""):
         raise ValueError("Expected video bitrate ceiling between 128 and 5200 kbps")
     if not 320 <= width <= 2304 or width % 2:
         raise ValueError("Expected an even video width between 320 and 2304")
-    audio = (["-map", "0:a:0?", "-c:a", "aac", "-ac", "1", "-ar", "48000", "-b:a", "80k"]
+    audio = (["-map", "0:a:0?", "-c:a", "aac", "-ac", "1", "-ar", "48000", "-b:a", f"{AUDIO_KBPS}k"]
              if config.get("audio") is True else ["-an"])
     # Avoid duplicating frames from e.g. 15 fps cameras. The fallback covers
     # sources without a usable nominal rate. Keep the existing 20 fps ceiling.
@@ -163,8 +164,10 @@ class AdaptiveVideo:
                 self.profiles.append(candidate)
                 previous = candidate
         self.level = 0
-        # A failed attempt to resume 2K must not hold back the lower profiles.
-        self.cooldowns = [300 if i == 0 else 90 for i in range(len(self.profiles) - 1)]
+        # Track each destination independently across encoder restarts.
+        self.base_cooldowns = [20 if i == 0 else 10 for i in range(len(self.profiles) - 1)]
+        self.cooldowns = self.base_cooldowns.copy()
+        self.probing = False
         self.reset()
 
     @property
@@ -173,15 +176,19 @@ class AdaptiveVideo:
 
     def reset(self):
         self.pressure = 0
-        self.failures = 0
+        self.retried = False
         self.lag = 0.0
-        self.stable = None
+        self.first_ack = None
+        self.stable = 0.0
         self.load = None
 
     def lower(self, reason, *, outage=False):
         level = len(self.profiles) - 1 if outage else self.level + 1
         if not self.level < level < len(self.profiles):
             return False
+        if self.probing:
+            self.cooldowns[self.level] = min(120, self.cooldowns[self.level] * 2)
+            self.probing = False
         self.level = level
         self.reset()
         print(f"video fallback: {reason}; limit={self.current['max_video_kbps']}k",
@@ -189,43 +196,52 @@ class AdaptiveVideo:
         return True
 
     def error(self, elapsed=0):
-        self.stable = None
-        self.failures += 1
-        # The server expires the channel after 18 s. If one failure already
-        # cost two segments, leave time to reopen RTSP and publish again.
-        if elapsed >= 4:
-            return self.lower("prolonged upload failure", outage=True)
-        return self.failures >= 2 and self.lower("repeated upload errors", outage=True)
+        self.retried = True
+        # Count time since the first failed PUT, including retry delays. A
+        # short reconnect can stay at full quality. After two lost segments
+        # leave time to reopen RTSP before the channel expires at 18 seconds.
+        return elapsed >= 4 and self.lower("prolonged upload failure", outage=True)
 
     def ack(self, now, seconds, upload, gap, skipped):
         # A slow encoder can fall behind even when every PUT is fast. Compare
         # elapsed wall time to published media time, allowing small clock skew.
         self.lag = max(0.0, self.lag + gap - seconds * (1 + skipped) * 1.03)
         slow = upload > seconds * .85 or gap > seconds * 1.6 or self.lag > 3
-        cost = 2 if skipped else 1 if slow or self.failures else -1
-        self.pressure = max(0, self.pressure + cost)
-        self.failures = 0
-        if self.pressure >= 4 and self.lower("sustained capture or upload delay"):
-            return True
-        # A stable low rate need not imply spare bandwidth. Estimate the PUT
-        # time at the next ceiling, smoothing occasional network jitter.
-        ratio = upload / seconds
-        self.load = ratio if self.load is None else .8 * self.load + .2 * ratio
-        headroom = True
+        cost = 2 if skipped else 1 if slow or self.retried else -1
+        self.pressure = min(4, max(0, self.pressure + cost))
+        self.retried = False
+        if self.pressure >= 4:
+            if self.lower("sustained capture or upload delay"):
+                return True
+            # Already at the floor. Keep the pressure signal but assess
+            # fresh lag so an old outage cannot delay upgrades indefinitely.
+            self.lag = 0.0
+        if self.first_ack is None:
+            self.first_ack = now
+        healthy = not self.pressure and self.lag <= 1
+        promote = False
         if self.level:
+            # Reserve up to 200 ms of fixed request time and keep AAC at
+            # its existing rate. Only the video grows at the next profile.
             next_rate = int(self.profiles[self.level - 1].get("max_video_kbps", 1600))
-            headroom = self.load * next_rate < .75 * self.current["max_video_kbps"]
-        if cost > 0 or self.lag > 1 or not headroom:
-            self.stable = None
-        elif self.stable is None:
-            self.stable = now
-        elif not self.level:
-            if now - self.stable >= 600:
-                for i in range(len(self.cooldowns)):
-                    self.cooldowns[i] = 300 if i == 0 else 90
-        elif now - self.stable >= self.cooldowns[self.level - 1]:
+            audio = AUDIO_KBPS if self.current.get("audio") is True else 0
+            factor = (next_rate + audio) / (self.current["max_video_kbps"] + audio)
+            fixed = min(upload, .2)
+            projected = (fixed + (upload - fixed) * factor) / seconds
+            self.load = projected if self.load is None else .8 * self.load + .2 * projected
+            # Accumulate confirmed media time. An isolated spike costs a
+            # little progress without restarting a long recovery window.
+            if healthy and self.load < .75:
+                self.stable += min(gap, seconds)
+            else:
+                self.stable = max(0.0, self.stable - 2 * seconds)
+            promote = self.stable >= self.cooldowns[self.level - 1]
+        if self.probing and (promote or (healthy and now - self.first_ack >= 30)):
+            self.cooldowns[self.level] = self.base_cooldowns[self.level]
+            self.probing = False
+        if promote:
             self.level -= 1
-            self.cooldowns[self.level] = min(1800, self.cooldowns[self.level] * 2)
+            self.probing = True
             self.reset()
             print(f"video stable; limit={self.current.get('max_video_kbps', 1600)}k", file=sys.stderr, flush=True)
             return True
@@ -266,6 +282,7 @@ def relay(config, fixture=None, adaptive=None):
         sent = skipped = retries = sent_bytes = 0
         max_gap = max_upload = media_seconds = 0.0
         last_ack = None
+        failure_start = None
         try:
             last = -1
             playlist = Path(root, "live.m3u8")
@@ -308,7 +325,9 @@ def relay(config, fixture=None, adaptive=None):
                     raise
                 except OSError:
                     retries += 1
-                    if adaptive and adaptive.error(time.monotonic() - started):
+                    if failure_start is None:
+                        failure_start = started
+                    if adaptive and adaptive.error(time.monotonic() - failure_start):
                         return True
                     time.sleep(retry_delay)
                     # A PUT may already have spent five seconds timing out.
@@ -316,6 +335,7 @@ def relay(config, fixture=None, adaptive=None):
                     retry_delay = min(2, retry_delay * 2)
                     continue
                 retry_delay = .25
+                failure_start = None
                 now = time.monotonic()
                 upload = now - started
                 gap = now - last_ack if last_ack is not None else 0

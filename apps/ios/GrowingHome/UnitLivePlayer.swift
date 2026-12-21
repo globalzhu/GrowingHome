@@ -568,8 +568,8 @@ struct UnitLivePlayer: View {
 
   private func shortDetail(_ quality: LiveQuality) -> String {
     switch quality {
-    case .auto: "自适应"
-    case .high: stream.ladder.source ?? (stream.quality == .high ? shortResolution : nil) ?? "最高"
+    case .auto: "原画优先"
+    case .high: stream.ladder.source ?? (stream.quality == .high || stream.quality == .auto ? shortResolution : nil) ?? "最高"
     case .balanced: "720p"
     case .standard: "480p"
     case .smooth: "360p"

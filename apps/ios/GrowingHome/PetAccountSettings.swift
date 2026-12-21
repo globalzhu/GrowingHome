@@ -181,7 +181,7 @@ private struct LiveSettings: View {
           Slider(value: $strength, in: 0...1, step: 0.01) { Text("特效强度") }
             .accessibilityIdentifier("settings.live.strength")
         }
-      } header: { Text("直播画面") } footer: { Text("下次进入直播时生效。自动会随网络调整，原画使用直播源的最高画质。缺少指定档位时自动选择可用画质。") }
+      } header: { Text("直播画面") } footer: { Text("下次进入直播时生效。「自动」优先播放原画，持续卡顿时降低清晰度，播放稳定后逐级恢复。实际清晰度取决于直播源和网络。") }
     }.settingsPage("直播设置")
   }
 }
