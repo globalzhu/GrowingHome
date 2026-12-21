@@ -43,6 +43,10 @@ PCM_SILENCE = bytes(640)  # 20 ms of mono s16le at 16 kHz
 PCM_INPUT = ["-f", "s16le", "-ar", "16000", "-ac", "1", "-probesize", "32",
              "-analyzeduration", "1", "-thread_queue_size", "2",
              "-use_wallclock_as_timestamps", "1", "-i", "pipe:0"]
+# Suppress steady water and pump noise without muting the tank between sounds.
+# Smooth adjacent FFT bins and use a soft, bounded expander for the residual.
+TANK_DENOISE = ("highpass=f=100,afftdn=nr=16:nf=-28:gs=5,"
+                "agate=threshold=0.018:range=0.30:ratio=1.65:attack=4:release=240:knee=3")
 
 
 def microphone_path(config):
@@ -94,7 +98,7 @@ class Microphone:
     def feed(self):
         # Absorb short serial bursts without letting old audio accumulate.
         # RTSP setup and segment uploads can block independently of this clock.
-        packets = deque(maxlen=3)
+        packets = deque(maxlen=6)  # tolerate a 100 ms USB burst, cap delay at 120 ms
         deadline = time.monotonic()
         frames = active = 0
         while not self.stop.wait(max(0, deadline - time.monotonic())):
@@ -233,8 +237,13 @@ def encoding_args(config, overlay=""):
     audio = ["-an"]
     if config.get("audio") is True:
         # An explicitly selected microphone never falls back to camera audio.
-        audio = (["-map", "1:a:0", "-af", "aresample=async=1:first_pts=0"]
-                 if microphone_path(config) else ["-map", "0:a:0?"])
+        if microphone_path(config):
+            filters = "aresample=16000:async=1:first_pts=0"
+            if config.get("esp32_denoise") is True:
+                filters += "," + TANK_DENOISE
+            audio = ["-map", "1:a:0", "-af", filters]
+        else:
+            audio = ["-map", "0:a:0?"]
         audio += ["-c:a", "aac", "-ac", "1", "-ar", "48000", "-b:a", f"{AUDIO_KBPS}k"]
     # Avoid duplicating frames from e.g. 15 fps cameras. The fallback covers
     # sources without a usable nominal rate. Keep the existing 20 fps ceiling.

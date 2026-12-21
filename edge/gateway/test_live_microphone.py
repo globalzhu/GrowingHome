@@ -4,6 +4,7 @@ import base64
 import math
 import os
 from pathlib import Path
+import random
 import shutil
 import struct
 import subprocess
@@ -27,6 +28,32 @@ def amplitude(block, hz):
 
 @unittest.skipUnless(FFMPEG, "Requires FFmpeg with libx264 and AAC")
 class MicrophoneStream(unittest.TestCase):
+    def test_denoise_reduces_continuous_noise_but_preserves_foreground(self):
+        args = camera.encoding_args(dict(audio=True, esp32_audio_socket="/fixture/mic.sock",
+                                         esp32_denoise=True))
+        filters = args[args.index("-af") + 1]
+        # Broad, steady noise concentrated near 1.7 kHz, with a softer pump hum.
+        # Add an independent, short sound inside the same band.
+        rng = random.Random(73)
+        wave = array.array("h")
+        a = b = 0
+        for i in range(3 * 16000):
+            t = 2 * math.pi * i / 16000
+            a, b = 1.44 * a - .84 * b + rng.gauss(0, 220), a
+            tone = 2100 * math.sin(1500 * t) if 16000 <= i < 24000 else 0
+            wave.append(round(a + 120 * math.sin(150 * t) + tone))
+        filtered = subprocess.run(
+            [FFMPEG, "-v", "error", "-f", "s16le", "-ar", "16000", "-ac", "1", "-i", "pipe:0",
+             "-af", filters, "-f", "s16le", "pipe:1"],
+            input=wave.tobytes(), stdout=subprocess.PIPE, check=True, timeout=10)
+        result = array.array("h", filtered.stdout)
+        self.assertEqual(len(result), len(wave))
+        # At least 12 dB less sustained noise, less than 5 dB loss of the tone.
+        for start in (6400, 32000):
+            window = slice(start, start + 8000)
+            self.assertLess(sum(v*v for v in result[window]), sum(v*v for v in wave[window]) / 16)
+        self.assertGreater(amplitude(result[17000:23000], 1500), 1200)
+
     def test_external_tone_silence_recovery_never_camera_audio(self):
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder, "camera.mp4")
@@ -35,7 +62,8 @@ class MicrophoneStream(unittest.TestCase):
                             "-c:v", "libx264", "-c:a", "aac", str(source)], check=True, timeout=12)
             path = str(Path(folder, "mic.sock"))
             config = dict(endpoint="http://127.0.0.1/app/v1/camera-ingest/" + "a" * 36,
-                          key="fixture", esp32_audio_socket=path, audio=True, ffmpeg=FFMPEG)
+                          key="fixture", esp32_audio_socket=path, audio=True,
+                          esp32_denoise=True, ffmpeg=FFMPEG)
             packet = struct.pack("<320h", *(round(9000 * math.sin(i * math.pi / 8)) for i in range(320)))
             line = b"mic_pcm=" + base64.b64encode(packet) + b"\n"
             done, muted = threading.Event(), threading.Event()

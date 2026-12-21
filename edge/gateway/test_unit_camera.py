@@ -33,15 +33,19 @@ class Esp32Audio(unittest.TestCase):
 
     def test_camera_audio_is_separate_and_never_a_fallback(self):
         self.assertIn("0:a:0?", camera.encoding_args(dict(MAIN, audio=True)))
+        for conf in (self.config, dict(MAIN, audio=True, esp32_denoise=True),
+                     dict(self.config, audio=False, esp32_denoise=True)):
+            self.assertNotIn("afftdn", " ".join(camera.encoding_args(conf)))
         disabled = dict(self.config, audio=False)
         with camera.microphone(disabled) as mic:
             self.assertIsNone(mic)
             self.assertFalse(self.path.exists())
             self.assertIn("-an", camera.encoding_args(disabled))
-        for profile in camera.AdaptiveVideo(self.config).profiles:
+        for profile in camera.AdaptiveVideo(dict(self.config, esp32_denoise=True)).profiles:
             args = camera.encoding_args(profile)
             self.assertIn("1:a:0", args)
             self.assertNotIn("0:a:0?", args)
+            self.assertIn("afftdn", args[args.index("-af") + 1])
         for invalid in (None, "", "relative", "/a\0b", "/" + "a"*103, "/" + "声"*35):
             with self.assertRaises(ValueError):
                 camera.encoding_args(dict(self.config, esp32_audio_socket=invalid))
@@ -69,6 +73,22 @@ class Esp32Audio(unittest.TestCase):
     def read(self, mic):
         self.assertTrue(select.select([mic.stdin], [], [], 1)[0])
         return os.read(mic.stdin, 640)
+
+    def test_usb_burst_plays_five_packets_in_order(self):
+        packets = [bytes([i]) * 640 for i in range(1, 6)]
+        rx, tx = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+        with rx, tx:
+            rx.setblocking(False)
+            for packet in packets:
+                tx.send(packet)
+            mic = camera.Microphone(rx, None, None)
+            with patch.object(mic.stop, "wait", side_effect=[False] * 6 + [True]), \
+                 patch("unit_camera.time.monotonic", return_value=0), \
+                 patch("unit_camera.select.select", return_value=([], [], [])), \
+                 patch("unit_camera.os.write", return_value=640) as write:
+                mic.feed()
+            self.assertEqual([call.args[1] for call in write.call_args_list],
+                             packets + [camera.PCM_SILENCE])
 
     def test_clock_keeps_running_during_disconnect_and_backpressure(self):
         silence = bytes(640)
