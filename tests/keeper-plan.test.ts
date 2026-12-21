@@ -112,8 +112,74 @@ async function fixture(t: test.TestContext, legacy = false) {
     ).plan;
   const at = (time: string) =>
     f.advance(Date.parse("2026-12-11T" + time + ":00+08:00") - f.now);
-  return { f, token, kit, pet, owner, other, poll, view, at };
+  return {
+    f,
+    token,
+    kit,
+    pet,
+    owner,
+    other,
+    poll,
+    view,
+    at,
+    strip,
+    device,
+    assets,
+  };
 }
+
+test("attaching S4 preserves approved oxygen and lighting tasks without scheduling the basking lamp", async (t) => {
+  const { f, kit, strip, device, assets, poll, view, at } = await fixture(t);
+  await poll([false, false, false]);
+  const enabled = (await view("a", {
+    action: "enable",
+    revision: 0,
+    approvalToken: (await view())!.approvalToken,
+  }))!;
+  assert.equal(enabled.enabled, true);
+  const baskingAsset = "GH-030-0001";
+  await f.rows("insert into equipment_assets values($1,'GH-030',$2)", [
+    baskingAsset,
+    JSON.stringify({
+      state: "installed",
+      inventory: { in_stock: true, condition: "normal" },
+      location: `内测单元 · 排插 ${strip} · 插孔 4 · 涂鸦 ${device} / switch_4`,
+    }),
+  ]);
+  await f.api("admin", "unitPowerPair", kit, {
+    strip,
+    device,
+    assets,
+    baskingAsset,
+  });
+  at("06:00");
+  const oxygen = (await poll([false, false, false, false])).command!;
+  assert.equal(oxygen.outlet, 2);
+  await poll([false, true, false], { id: oxygen.id, status: "confirmed" });
+  const partial = (await view())!;
+  assert.equal(partial.ready, true);
+  assert.equal(partial.outlets[3].on, null);
+  at("08:00");
+  const light = (await poll([false, true, false, false])).command!;
+  assert.equal(light.outlet, 3);
+  assert.equal(light.on, true);
+  await poll([false, true, true, false], { id: light.id, status: "confirmed" });
+  const active = (await view())!;
+  assert.equal(active.enabled, true);
+  assert.equal(active.ready, true);
+  assert.equal(active.revision, enabled.revision);
+  assert.equal(active.approvalToken, enabled.approvalToken);
+  assert.deepEqual(active.outlets[3], { outlet: 4, label: "晒背灯", on: false });
+  at("20:00");
+  const night = (await poll([false, true, true, true])).command!;
+  assert.equal(night.outlet, 3);
+  assert.equal(night.on, false);
+  await poll([false, true, false, true], { id: night.id, status: "confirmed" });
+  assert.deepEqual(
+    await f.rows("select id from gh_unit_switch_requests where outlet=4"),
+    [],
+  );
+});
 
 test("unit schedule is reviewed, scoped, once per local day, and receipts never imply a meal", async (t) => {
   const { f, kit, pet, poll, view, at } = await fixture(t);

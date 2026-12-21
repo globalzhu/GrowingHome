@@ -318,28 +318,31 @@ const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function powerFixture(adopter: string) {
   const strip = "fixture-strip", device = "fixture-switch";
   const assets = ["heater", "pump", "lamp"];
-  const ids = [strip, ...assets];
+  const baskingAsset = "basking";
+  const ids = [strip, ...assets, baskingAsset];
   const temporaryPlans: string[] = [];
   const { key, parts } = await db.tx(async (sql) => {
     const [kit] = await sql("select data->'parts' parts from gh_unit_kits where id=$1", [unit]);
     for (const [i, id] of ids.entries()) {
-      const plan = ["GH-039", "GH-027", "GH-044", "GH-045"][i];
+      const plan = ["GH-039", "GH-027", "GH-044", "GH-045", "GH-030"][i];
       const location = "摄像头验收缸" + (i
         ? ` · 排插 ${strip} · 插孔 ${i} · 涂鸦 ${device} / switch_${i}`
         : ` · 涂鸦 CT3AM · ${device}`);
       const added = await sql("insert into equipment_plans values($1,1,'{}') on conflict do nothing returning id", [plan]);
       if (added.length) temporaryPlans.push(plan);
-      await sql("insert into equipment_assets values($1,$2,$3)", [id, plan, JSON.stringify({ state: "installed", location })]);
+      await sql("insert into equipment_assets values($1,$2,$3)", [id, plan, JSON.stringify({
+        state: "installed", location, inventory: { in_stock: true, condition: "normal" },
+      })]);
     }
     await sql("update gh_unit_kits set data=jsonb_set(data,'{parts}',(data->'parts')||$2::jsonb) where id=$1",
       [unit, JSON.stringify(ids.map(asset => ({ asset, role: "use" })))]);
     const c = { ...fixtureAdmin(sql), params: { id: unit } };
-    const pair = await powerAdmin("unitPowerPair", { ...c, body: { strip, device, assets } });
+    const pair = await powerAdmin("unitPowerPair", { ...c, body: { strip, device, assets, baskingAsset } });
     assert.ok(pair && "key" in pair);
     await powerAdmin("unitPowerAdopt", { ...c, body: { previous: null, adopter } });
     return { key: pair.key, parts: kit.parts };
   });
-  const states = [false, true, false];
+  const states = [false, true, false, false];
   let receipt: { id: string; status: string } | undefined;
   let stop = false;
   let loop: Promise<void> | undefined;
@@ -367,7 +370,9 @@ async function powerFixture(adopter: string) {
     stop = true;
     await loop;
     const requests = await db.tx(async (sql) => {
-      const rows = await sql("delete from gh_unit_switch_requests where kit_id=$1 returning outlet,desired,status", [unit]);
+      const rows = await sql(`with removed as (
+        delete from gh_unit_switch_requests where kit_id=$1 returning outlet,desired,status,created_ms
+      ) select outlet,desired,status from removed order by created_ms`, [unit]);
       await sql("delete from gh_unit_power where kit_id=$1", [unit]);
       await sql("update gh_unit_kits set data=jsonb_set(data,'{parts}',$2::jsonb) where id=$1", [unit, JSON.stringify(parts)]);
       await sql("delete from equipment_assets where id=any($1::text[])", [ids]);
@@ -816,7 +821,7 @@ async function checkCamera() {
   assert.equal(scoped.channel, room.channel);
   assert.equal(scoped.units[0].kit, unit);
   if (ios) {
-    assert.deepEqual(scoped.units[0].outlets.map((o: {on: boolean | null}) => o.on), [null, null, null]);
+    assert.deepEqual(scoped.units[0].outlets.map((o: {on: boolean | null}) => o.on), [null, null, null, null]);
     // A second, independent member watches the same camera from its sibling
     // page. Exercise the real mobile routes in both directions, not UI echoes.
     const code = nonce().slice(0, 16).toUpperCase();
@@ -971,14 +976,36 @@ async function checkCamera() {
     assert.equal(completed, steps.length);
     assert.ok(joined && delivered, "Second viewer did not receive the host reply, gift and heart");
     console.log("PASS hub previews did not join, plaza kept the host online, unit follows matched across both pages, home and room avatars matched, peer exchanged chat, gifts and hearts");
-    assert.equal(switchAttempts, 1);
-    assert.deepEqual(requests, [{ outlet: 3, desired: true, status: "confirmed" }]);
-    assert.deepEqual(states, [false, true, true]);
-    console.log("PASS unavailable outlets and cancelled pump sent nothing; only the lamp was switched and confirmed");
+    assert.equal(switchAttempts, 2);
+    assert.deepEqual(requests, [4, 3].map(outlet => ({ outlet, desired: true, status: "confirmed" })));
+    assert.deepEqual(states, [false, true, true, true]);
+    console.log("PASS cancelled actions sent nothing; S4 and S3 were confirmed separately");
     // Automatic playback starts on the original and returns to it from smooth.
     assert.deepEqual([...simulatorPlaylists], ["index.m3u8", "standard.m3u8", "smooth.m3u8"]);
   } else {
-    assert.deepEqual(await power.close(), { states: [false, true, false], requests: [] });
+    const panel = page.getByRole("button", { name: "设备开关", exact: true });
+    await panel.click();
+    const basking = page.locator("p").filter({ hasText: "插孔 4 · 晒背灯" });
+    const start = basking.getByRole("button", { name: "开启", exact: true });
+    await start.waitFor();
+    for (const confirmed of [false, true]) {
+      const dialog = page.waitForEvent("dialog");
+      const click = start.click();
+      const prompt = await dialog;
+      assert.match(prompt.message(), /开启 S4 晒背灯.*手动关灯/);
+      await (confirmed ? prompt.accept() : prompt.dismiss());
+      await click;
+    }
+    await basking.getByRole("button", { name: "关闭", exact: true }).waitFor();
+    await page.locator("p").filter({ hasText: "插孔 3 · 照明灯" })
+      .getByRole("button", { name: "开启", exact: true }).waitFor();
+    await page.getByText("排插已回读", { exact: true }).waitFor();
+    await panel.click();
+    assert.deepEqual(await power.close(), {
+      states: [false, true, false, true],
+      requests: [{ outlet: 4, desired: true, status: "confirmed" }],
+    });
+    console.log("PASS PC cancelled and confirmed S4 independently of S3");
   }
   const stopped = new Promise(resolve => edge!.once("exit", resolve));
   edge.kill();

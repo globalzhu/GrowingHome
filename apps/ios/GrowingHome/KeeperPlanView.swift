@@ -192,6 +192,7 @@ struct KeeperPlanView: View {
     switch decision.edit {
     case .enable:
       return "请核对插孔 1 加温器、2 打氧泵、3 照明灯。\n" + plan.draft.summary(pump: plan.hasPump)
+        + (plan.baskingNotice.map { "\n" + $0 } ?? "")
         + "\n加温和喂食需人工完成，不自动停氧。"
         + (plan.requiresConsent ? "需同意的安排会先等待认养人确认。" : "")
     case .pause: return "将停止后续自动执行，当前设备开关状态保持不变。" + (plan.pending == nil ? "" : "待确认的变更也会失效。")

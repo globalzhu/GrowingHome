@@ -89,7 +89,8 @@ export function binding(r: Row, schedule: KeeperSchedule) {
 export async function context(sql: SQL, kit: string) {
   const [r] = await sql(
     `select k.id,k.revision kit_rev,k.data kit_data,
-    p.strip,p.device,p.assets,p.adopter,p.states,p.observed_ms,k.data#>>'{unit,name}' name,
+    p.kit_id,p.strip,p.device,p.assets,p.adopter,p.states,p.observed_ms,
+    p.basking_asset,p.basking_kit_part,k.data#>>'{unit,name}' name,
     a.id operator,h.revision,h.data schedule,h.enabled_by,h.enabled_at,h.binding,h.rationale,h.consent_binding,
     (select coalesce(jsonb_agg(distinct coalesce(t.adopter,pr.public_id,'unavailable:'||x.user_id)
          order by coalesce(t.adopter,pr.public_id,'unavailable:'||x.user_id)) filter(where t.adopter is not null or x.user_id is not null),'[]'::jsonb)

@@ -7,7 +7,7 @@ import { publishedUnitCamera } from "./unit-live";
 import { runDue, settleRuns, suspend } from "./keeper-routine";
 import { adminFeeder, feederMonitor, feederStatus, pairFeeder } from "./unit-feeder";
 
-export const labels = ["加热器", "氧气泵", "照明灯"];
+const labels = ["加热器", "氧气泵", "照明灯"];
 const plans = ["GH-039", "GH-027", "GH-044", "GH-045"];
 const freshMs = 15_000;
 const units = `select p.*, k.data->'unit'->>'name' as name, k.data as kit_data
@@ -45,6 +45,43 @@ export async function installed(sql: SQL, p: Row, automation = false) {
     );
   });
 }
+// A separately fitted lamp need not change the kit or the S1–S3 grant.
+// If selected in the kit, dropping or demoting it must disable S4.
+async function baskingInstallation(sql: SQL, p: Row) {
+  if (!p.basking_asset || p.kit_data.phase === "paused") return null;
+  const part = p.kit_data.parts.find((x: Row) => x.asset === p.basking_asset);
+  if (part ? part.role !== "use" : p.basking_kit_part) return null;
+  const location = `${p.name} · 排插 ${p.strip} · 插孔 4 · 涂鸦 ${p.device} / switch_4`;
+  const [valid] = await sql(
+    `select 1 from equipment_assets a
+     where a.id=$1 and a.plan_id='GH-030' and a.data->>'state'='installed'
+       and a.data->>'location'=$2 and a.data#>>'{inventory,in_stock}'='true'
+       and a.data#>>'{inventory,condition}' in ('normal','unchecked')
+       and not exists(select 1 from gh_keeper_rechecks r where r.asset_id=a.id)
+       and not exists(select 1 from gh_unit_kits k where k.id<>$3
+         and k.data->'parts' @> jsonb_build_array(jsonb_build_object('asset',a.id)))`,
+    [p.basking_asset, location, p.kit_id],
+  );
+  return valid ? { selected: Boolean(part) } : null;
+}
+
+export async function outletReadings(sql: SQL, p: Row, current: boolean) {
+  const outlets = labels.map((label, i) => ({
+    outlet: i + 1,
+    label,
+    on: current ? (p.states?.[i] ?? null) : null,
+  }));
+  if (p.basking_asset) {
+    const valid = current && (await baskingInstallation(sql, p));
+    outlets.push({
+      outlet: 4,
+      label: "晒背灯",
+      on: valid ? (p.states?.[3] ?? null) : null,
+    });
+  }
+  return outlets;
+}
+
 async function status(sql: SQL, p: Row, now: number) {
   const current =
     Number(p.observed_ms) > now - freshMs && (await installed(sql, p));
@@ -58,11 +95,9 @@ async function status(sql: SQL, p: Row, now: number) {
     name: p.name,
     adopter: p.adopter,
     observed: Number(p.observed_ms),
-    outlets: labels.map((label, i) => ({
-      outlet: i + 1,
-      label,
-      on: current ? (p.states?.[i] ?? null) : null,
-      canStart: Boolean(current && (i !== 0 || p.heat_ready)),
+    outlets: (await outletReadings(sql, p, current)).map((o) => ({
+      ...o,
+      canStart: o.on !== null && (o.outlet !== 1 || !!p.heat_ready),
     })),
     latest: latest ?? null,
   };
@@ -97,7 +132,8 @@ async function enqueue(
     input.expected === input.on ||
     !(await installed(sql, p)) ||
     p.observed_ms <= now - freshMs ||
-    p.states?.[input.outlet - 1] !== input.expected
+    p.states?.[input.outlet - 1] !== input.expected ||
+    (input.outlet === 4 && !(await baskingInstallation(sql, p)))
   )
     deny(409, "POWER_STALE");
   if (input.outlet === 1 && input.on && !p.heat_ready)
@@ -143,15 +179,14 @@ export async function powerAdmin(op: string, c: Context) {
     )
       deny(409, "ALREADY_PAIRED");
     const [k] = await c.sql("select data from gh_unit_kits where id=$1", [kit]);
-    if (
-      !k ||
-      !(await installed(c.sql, {
-        ...c.body,
-        kit_data: k.data,
-        name: k.data.unit.name,
-      }))
-    )
-      deny(409, "INSTALLATION");
+    if (!k) deny(409, "INSTALLATION");
+    const binding = {
+      ...c.body,
+      kit_id: kit,
+      kit_data: k.data,
+      name: k.data.unit.name,
+    };
+    if (!(await installed(c.sql, binding))) deny(409, "INSTALLATION");
     const key = Buffer.from(
       sign(
         c.env.secret,
@@ -165,28 +200,30 @@ export async function powerAdmin(op: string, c: Context) {
       ),
       "hex",
     ).toString("base64url");
-    if (p) {
-      if (p.key_hash !== sha(key)) deny(409, "ALREADY_PAIRED");
-      return { key };
+    if (p && p.key_hash !== sha(key)) deny(409, "ALREADY_PAIRED");
+    const { baskingAsset } = c.body;
+    if (baskingAsset && p?.basking_asset && p.basking_asset !== baskingAsset)
+      deny(409, "ALREADY_PAIRED");
+    const lamp = baskingAsset && (await baskingInstallation(c.sql, {
+      ...binding,
+      basking_asset: baskingAsset,
+      basking_kit_part: p?.basking_kit_part,
+    }));
+    if (baskingAsset && !lamp) deny(409, "INSTALLATION");
+    if (!p) {
+      await c.sql(
+        "insert into gh_unit_power(kit_id,strip,device,assets,key_hash) values($1,$2,$3,$4,$5)",
+        [kit, c.body.strip, c.body.device, JSON.stringify(c.body.assets), sha(key)],
+      );
+      await log(c.sql, "admin", "unit_power_pair", kit, { strip: c.body.strip }, c.now);
     }
-    await c.sql(
-      "insert into gh_unit_power(kit_id,strip,device,assets,key_hash) values($1,$2,$3,$4,$5)",
-      [
-        kit,
-        c.body.strip,
-        c.body.device,
-        JSON.stringify(c.body.assets),
-        sha(key),
-      ],
-    );
-    await log(
-      c.sql,
-      "admin",
-      "unit_power_pair",
-      kit,
-      { strip: c.body.strip },
-      c.now,
-    );
+    if (lamp && !p?.basking_asset) {
+      await c.sql(
+        "update gh_unit_power set basking_asset=$2,basking_kit_part=$3 where kit_id=$1",
+        [kit, baskingAsset, lamp.selected],
+      );
+      await log(c.sql, "admin", "unit_power_basking_pair", kit, { asset: baskingAsset }, c.now);
+    }
     return { key };
   }
   if (!p) deny(404, "UNIT");
@@ -280,7 +317,7 @@ export async function memberPower(
 const poll = z.strictObject({
   device: z.string().max(64),
   at: z.int(),
-  states: z.tuple([z.boolean(), z.boolean(), z.boolean()]),
+  states: z.array(z.boolean()).min(3).max(4),
   heatReady: z.boolean(),
   receipt: z
     .strictObject({
@@ -304,16 +341,19 @@ export async function edgePoll(
     deny(403, "INSTALLATION");
   if (v.at <= Number(p.observed_ms) || v.at < now - 8000 || v.at > now + 2000)
     deny(409, "POWER_STALE");
+  const lamp = await baskingInstallation(sql, p);
+  const states = lamp ? v.states : v.states.slice(0, 3);
   await sql(
-    "update gh_unit_power set observed_ms=$2,states=$3,heat_ready=$4 where kit_id=$1",
-    [p.kit_id, v.at, JSON.stringify(v.states), v.heatReady],
+    `update gh_unit_power set observed_ms=$2,states=$3,heat_ready=$4,
+      basking_kit_part=basking_kit_part or $5 where kit_id=$1`,
+    [p.kit_id, v.at, JSON.stringify(states), v.heatReady, !!lamp?.selected],
   );
   if (v.receipt)
     await sql(
       `update gh_unit_switch_requests set status=case when $3='confirmed'
-    and desired <> ($4::jsonb->>(outlet-1))::boolean then 'unknown' else $3 end
+    and desired is distinct from ($4::jsonb->>(outlet-1))::boolean then 'unknown' else $3 end
     where kit_id=$1 and id=$2 and status='sent'`,
-      [p.kit_id, v.receipt.id, v.receipt.status, JSON.stringify(v.states)],
+      [p.kit_id, v.receipt.id, v.receipt.status, JSON.stringify(states)],
     );
   const [cmd] = await sql(
     `select r.* from gh_unit_switch_requests r where kit_id=$1 and status='queued' and expires_ms>$2
@@ -322,10 +362,11 @@ export async function edgePoll(
     [p.kit_id, now, p.adopter],
   );
   await settleRuns(sql, p.kit_id, now);
-  const scheduled = await runDue(sql, p.kit_id, now, v.states, Boolean(cmd), () => installed(sql, p, true));
+  const scheduled = await runDue(sql, p.kit_id, now, states, Boolean(cmd), () => installed(sql, p, true));
   if (!cmd) return { command: scheduled };
   const blocked =
-    cmd.desired === v.states[cmd.outlet - 1] ||
+    cmd.outlet > states.length ||
+    cmd.desired === states[cmd.outlet - 1] ||
     (cmd.outlet === 1 && cmd.desired && !v.heatReady);
   await sql("update gh_unit_switch_requests set status=$2 where id=$1", [
     cmd.id,

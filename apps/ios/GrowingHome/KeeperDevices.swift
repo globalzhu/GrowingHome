@@ -13,7 +13,7 @@ struct KeeperDevices: View {
   private func reading(_ item: KeeperPlan.Outlet) -> some View {
     let state = item.on
     let color = state == true ? PetPalette.positive : PetPalette.secondary
-    let icon = item.outlet == 1 ? "thermometer.medium" : item.outlet == 2 ? "bubbles.and.sparkles.fill" : "lightbulb.fill"
+    let icon = PowerUnit.symbol(for: item.outlet)
     let layout = type >= .xxxLarge
       ? AnyLayout(HStackLayout(spacing: 8))
       : AnyLayout(VStackLayout(alignment: .center, spacing: 5))
@@ -42,11 +42,12 @@ struct KeeperDevices: View {
         }.accessibilityIdentifier("keeper.plan.refresh")
       }
       if !plan.outlets.isEmpty {
-        let layout = type >= .xxxLarge
-          ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
-          : AnyLayout(HStackLayout(alignment: .top, spacing: 6))
-        layout {
+        let columns = type >= .xxxLarge ? 1 : plan.outlets.count > 3 ? 2 : plan.outlets.count
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: columns), spacing: 6) {
           ForEach(plan.outlets) { item in reading(item) }
+        }
+        if let notice = plan.baskingNotice {
+          Text(notice).font(.footnote).foregroundStyle(PetPalette.secondary)
         }
       }
       if let observed = plan.observedAt, observed > 0 {

@@ -5,7 +5,7 @@ import { uuid } from "../services/api/base";
 import { edgePoll, memberPower } from "../services/api/unit-power";
 import { feederReport, memberFeeder } from "../services/api/unit-feeder";
 
-test("unit adoption, outlet interlock, freshness and single delivery", async (t) => {
+async function powerFixture(t: test.TestContext) {
   const f = await garden(t);
   await f.staff("admin");
   const kit = uuid(),
@@ -102,6 +102,187 @@ test("unit adoption, outlet interlock, freshness and single delivery", async (t)
       assert.ok("units" in result);
       return result;
     });
+  const baskingAsset = "GH-030-0001";
+  const lamp = {
+    state: "installed",
+    inventory: { in_stock: true, condition: "normal" },
+    location: `${name} · 排插 ${strip} · 插孔 4 · 涂鸦 ${device} / switch_4`,
+  };
+  const pair = (status = 200) =>
+    f.api(
+      "admin",
+      "unitPowerPair",
+      kit,
+      { strip, device, assets, baskingAsset },
+      status,
+    );
+  const updateLamp = (data = lamp) =>
+    f.rows(
+      `insert into equipment_assets values($1,'GH-030',$2)
+       on conflict(id) do update set data=excluded.data`,
+      [baskingAsset, JSON.stringify(data)],
+    );
+  return {
+    f,
+    kit,
+    name,
+    profile,
+    room,
+    key,
+    poll,
+    act,
+    read,
+    pair,
+    updateLamp,
+    lamp,
+    baskingAsset,
+  };
+}
+
+test("S4 keeps the original grant and key, requires fresh readback and confirms only its own state", async (t) => {
+  const { f, kit, profile, room, key, poll, act, read, pair, updateLamp } =
+    await powerFixture(t);
+  const three = [false, true, false];
+  const off = [...three, false];
+  const on = [...three, true];
+  const mine = async () => (await read("a")).units[0];
+  // A four-channel collector can come online before the asset is paired.
+  await poll(off);
+  assert.deepEqual(
+    (await mine()).outlets.map((o) => o.on),
+    three,
+  );
+  await assert.rejects(act("a", 4), /POWER_STALE/);
+  await updateLamp();
+  assert.equal((await pair()).key, key);
+  assert.equal((await pair()).key, key);
+  assert.equal((await mine()).adopter, profile);
+  assert.equal((await mine()).outlets[3].on, null);
+  await assert.rejects(act("a", 4), /POWER_STALE/);
+  assert.equal((await poll(off)).command, null);
+  const outlet = (await mine()).outlets[3];
+  assert.deepEqual(outlet, {
+    outlet: 4,
+    label: "晒背灯",
+    on: false,
+    canStart: true,
+  });
+  assert.deepEqual(
+    (await f.api("admin", "unitPowerRead", kit)).unit.outlets[3],
+    outlet,
+  );
+  await assert.rejects(act("b", 4), /FORBIDDEN/);
+  await assert.rejects(
+    act("a", 4, uuid(), { ...room, channel: uuid() }),
+    /FORBIDDEN/,
+  );
+  await assert.rejects(act("a", 5));
+  const id = uuid();
+  await act("a", 4, id);
+  await act("a", 4, id);
+  await assert.rejects(act("a", 3), /POWER_BUSY/);
+  const command = (await poll(off)).command!;
+  assert.equal(command.id, id);
+  assert.equal(command.outlet, 4);
+  assert.equal(command.on, true);
+  assert.equal((await poll(off)).command, null);
+  await poll(on, { id, status: "confirmed" });
+  assert.equal((await mine()).latest?.status, "confirmed");
+  assert.deepEqual(
+    (await mine()).outlets.map((o) => o.on),
+    on,
+  );
+
+  const stop = { outlet: 4, expected: true, on: false, request: uuid() };
+  await f.api("admin", "unitPowerSet", kit, stop);
+  assert.equal((await poll(on)).command?.id, stop.request);
+  await poll(three, { id: stop.request, status: "confirmed" });
+  const missing = await mine();
+  assert.equal(missing.latest?.status, "unknown");
+  assert.deepEqual(
+    missing.outlets.map((o) => o.on),
+    [...three, null],
+  );
+  assert.equal(missing.outlets[3].canStart, false);
+  await assert.rejects(act("a", 4), /POWER_STALE/);
+  await poll(off);
+  // Never deliver a queued command after its outlet disappeared and came back.
+  await act("a", 4);
+  assert.equal((await poll(three)).command, null);
+  assert.equal((await poll(off)).command, null);
+  f.advance(16000);
+  assert.equal((await mine()).outlets[3].on, null);
+  await assert.rejects(act("a", 4), /POWER_STALE/);
+  await poll(off);
+  await act("a", 4);
+  await f.api("admin", "unitPowerAdopt", kit, {
+    previous: profile,
+    adopter: null,
+  });
+  assert.equal((await poll(off)).command, null);
+  await assert.rejects(act("a", 4), /FORBIDDEN/);
+});
+
+test("a mismatched or unavailable basking lamp locks only S4, including pending requests", async (t) => {
+  const { f, kit, lamp, baskingAsset, poll, act, read, pair, updateLamp } =
+    await powerFixture(t);
+  const states = [false, true, false, false];
+  const wrong = {
+    ...lamp,
+    location: lamp.location.replace("switch_4", "switch_3"),
+  };
+  await updateLamp(wrong);
+  await pair(409);
+  await updateLamp({
+    ...lamp,
+    inventory: { ...lamp.inventory, in_stock: false },
+  });
+  await pair(409);
+  await updateLamp({ ...lamp, state: "maintenance" });
+  await pair(409);
+  await updateLamp();
+  const [{ data }] = await f.rows("select data from gh_unit_kits where id=$1", [
+    kit,
+  ]);
+  const assign = (role?: string) =>
+    f.rows(
+      "update gh_unit_kits set data=jsonb_set(data,'{parts}',$2) where id=$1",
+      [
+        kit,
+        JSON.stringify(
+          role ? [...data.parts, { asset: baskingAsset, role }] : data.parts,
+        ),
+      ],
+    );
+  await assign("spare");
+  await pair(409);
+  await assign("use");
+  await pair();
+  await poll(states);
+  await act("a", 4);
+  await updateLamp(wrong);
+  assert.equal((await poll(states)).command, null);
+  const disabled = async () => {
+    const { outlets } = (await read("a")).units[0];
+    assert.deepEqual(
+      outlets.map((o) => o.on),
+      [false, true, false, null],
+    );
+    assert.equal(outlets[3].canStart, false);
+    await assert.rejects(act("a", 4), /POWER_STALE/);
+  };
+  await disabled();
+  await updateLamp();
+  assert.equal((await poll(states)).command, null);
+  await assign();
+  await poll(states);
+  await disabled();
+  await act("a", 3);
+  assert.equal((await poll(states)).command?.outlet, 3);
+});
+
+test("unit adoption, outlet interlock, freshness and single delivery", async (t) => {
+  const { f, kit, name, profile, room, poll, act, read } = await powerFixture(t);
   assert.equal((await poll([false, false, false])).command, null);
   const asset = "GH-040-0001";
   await f.rows("insert into equipment_assets values($1,'GH-040',$2)", [

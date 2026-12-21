@@ -5,6 +5,12 @@ private final class FeedFixture: URLProtocol {
     static let firstPublished = OSAllocatedUnfairLock(initialState: true)
     static let guestReads = OSAllocatedUnfairLock(initialState: 0)
     static let feederCalls = OSAllocatedUnfairLock(initialState: [String]())
+    private func jsonBody(_ request: URLRequest) -> [String: Any] {
+        let stream = request.httpBodyStream ?? InputStream(data: request.httpBody!)
+        stream.open()
+        defer { stream.close() }
+        return try! JSONSerialization.jsonObject(with: stream) as! [String: Any]
+    }
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
@@ -27,10 +33,7 @@ private final class FeedFixture: URLProtocol {
         case "/app/v1/unit-power/feeder":
             precondition(request.httpMethod == "POST" && request.value(forHTTPHeaderField:"Authorization") == "Bearer sample")
             precondition(url.query == "pet=one&channel=9e0b29ac-ef1c-464c-961f-aa61cf9679cc")
-            let stream = request.httpBodyStream ?? InputStream(data: request.httpBody!)
-            stream.open()
-            let body = try! JSONSerialization.jsonObject(with: stream) as! [String: Any]
-            stream.close()
+            let body = jsonBody(request)
             precondition(Set(body.keys) == ["kit", "request", "revision", "kind"])
             precondition(body["kit"] as? String == "0945ce15-44e0-434f-b81a-f1e2f13d3773" && body["revision"] as? Int == 7)
             precondition(UUID(uuidString: body["request"] as! String) != nil)
@@ -47,10 +50,23 @@ private final class FeedFixture: URLProtocol {
             } else {
                 if url.path.hasSuffix("/switch") {
                     precondition(request.httpMethod == "POST" && url.query == "pet=one&channel=" + channel)
-                    payload = #"{"id":"\#(ticket)","status":"queued"}"#
+                    let body = jsonBody(request)
+                    let basking = body["outlet"] as? Int == 4
+                    precondition(basking || body["outlet"] as? Int == 3)
+                    precondition(body["kit"] as? String == "k")
+                    precondition(body["expected"] as? Bool == basking && body["on"] as? Bool == !basking)
+                    let id = basking ? body["request"] as! String : ticket
+                    payload = #"{"id":"\#(id)","status":"queued"}"#
                 } else {
                     precondition(request.httpMethod == "GET" && url.query == "pet=one&channel=" + channel + "&feeder=ms")
-                    payload = #"{"channel":"\#(channel)","units":[{"kit":"k","name":"缸","observed":1797212812345,"outlets":[{"outlet":1,"label":"加热器","on":false,"canStart":false},{"outlet":2,"label":"氧气泵","on":null,"canStart":false},{"outlet":3,"label":"照明灯","on":false,"canStart":true}],"latest":{"id":"\#(ticket)","status":"sent"}}]}"#
+                    payload = #"""
+                    {"channel":"\#(channel)","units":[{"kit":"k","name":"缸","observed":1797212812345,
+                     "outlets":[{"outlet":1,"label":"加热器","on":false,"canStart":false},
+                                {"outlet":2,"label":"氧气泵","on":null,"canStart":false},
+                                {"outlet":3,"label":"照明灯","on":false,"canStart":true},
+                                {"outlet":4,"label":"晒背灯","on":true,"canStart":false}],
+                     "latest":{"id":"\#(ticket)","status":"sent"}}]}
+                    """#
                 }
             }
         case "/app/v1/account/nickname", "/app/v1/account/password":
@@ -146,7 +162,17 @@ private final class ScaleFeedFixture: URLProtocol {
         let unit = try await service.powerUnit(pet: "one", channel: channel, token: "sample")!
         precondition(unit.observed == 1_797_212_812_345)
         precondition(unit.feeder == nil, "Older room responses omit feeder telemetry")
-        precondition(unit.outlets.map(\.available) == [false, false, true] && unit.latest?.waiting == true)
+        precondition(unit.outlets.map(\.available) == [false, false, true, true] && unit.latest?.waiting == true)
+        precondition(unit.outlets.map(\.stateLabel) == ["启动保护中", "暂无读数", "已关闭", "已开启"])
+        precondition(unit.outlets.map(\.requiresConfirmation) == [true, true, false, true])
+        let basking = unit.outlets[3]
+        precondition(basking.label == "晒背灯" && basking.outlet == 4)
+        let staleOutlet = PowerUnit.Outlet(outlet: 4, label: basking.label, on: nil, canStart: true)
+        precondition(!staleOutlet.available && staleOutlet.stateLabel == "暂无读数")
+        let off = try await service.switchOutlet(pet: "one", channel: channel, kit: unit.kit,
+            outlet: basking.outlet, expected: basking.on!, request: UUID(), token: "sample")
+        precondition(off.status == "queued")
+        print("PASS: S4 requires confirmation, distinguishes missing readings and permits shutoff independently of S3")
         let monitored = try JSONDecoder().decode(PowerUnit.self, from: Data(#"""
           {"kit":"k","name":"缸","observed":0,"feeder":{"observed":1797212812345,"on":true},
            "outlets":[{"outlet":1,"label":"加热器","on":null,"canStart":false},

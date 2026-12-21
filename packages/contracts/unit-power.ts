@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const outletNumber = z.int().min(1).max(3);
+export const outletNumber = z.int().min(1).max(4);
 export const setOutlet = z.strictObject({
   request: z.uuid(),
   outlet: outletNumber,
@@ -157,6 +157,7 @@ export function powerRoutes(route: typeof import("./registry").route) {
         strip: z.string().min(1),
         device,
         assets,
+        baskingAsset: asset.optional(),
       }),
       z.object({ key: z.string() }),
     ),

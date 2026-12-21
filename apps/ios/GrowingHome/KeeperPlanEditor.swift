@@ -100,6 +100,9 @@ struct KeeperPlanEditor: View {
         time("开灯", $draft.lightOn, icon: "sun.max.fill", id: "on")
         Divider()
         time("关灯", $draft.lightOff, icon: "moon.fill", id: "off")
+        if let notice = plan.baskingNotice {
+          Text(notice).font(.footnote).foregroundStyle(PetPalette.secondary)
+        }
         if plan.hasPump {
           Divider()
           time("开启打氧泵", $draft.oxygenAt, icon: "bubbles.and.sparkles.fill", id: "oxygen")

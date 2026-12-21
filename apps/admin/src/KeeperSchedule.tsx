@@ -61,9 +61,12 @@ function Differences({ plan, next }: { plan: Plan; next: Schedule }) {
 }
 
 function guardrails(p: Plan) {
-  return p.hasPump
+  const scope = p.hasPump
     ? "1 号加温器 · 2 号打氧泵 · 3 号照明灯。计划仅开关照明和开启打氧泵。"
     : "计划仅开关照明，不调节加温器。";
+  return p.outlets.some((o) => o.outlet === 4)
+    ? scope + "4 号晒背灯需手动开关。"
+    : scope;
 }
 
 export function PlanDialog({
@@ -266,7 +269,7 @@ function Readings({ plan: p }: { plan: Plan }) {
         </small>
       </div>
       {p.outlets?.length > 0 && (
-        <div className="care-outlets">
+        <div className="care-outlets" data-count={p.outlets.length}>
           {p.outlets.map((o) => {
             const state = p.online ? o.on : null;
             return (
@@ -284,6 +287,9 @@ function Readings({ plan: p }: { plan: Plan }) {
             );
           })}
         </div>
+      )}
+      {p.outlets.some((o) => o.outlet === 4) && (
+        <small>照明计划只控制 3 号照明灯。4 号晒背灯需手动开关。</small>
       )}
     </div>
   );

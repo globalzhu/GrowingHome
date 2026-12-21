@@ -1,5 +1,17 @@
 import SwiftUI
 
+extension PowerUnit {
+  static func symbol(for outlet: Int) -> String {
+    switch outlet {
+    case 1: "thermometer.medium"
+    case 2: "bubbles.and.sparkles"
+    case 3: "lightbulb.fill"
+    case 4: "sun.max.fill"
+    default: "powerplug.fill"
+    }
+  }
+}
+
 /// The live player remains mounted while the panel opens, polls and closes.
 struct UnitPowerPanel: View {
   let token, pet, channel: String
@@ -35,6 +47,8 @@ struct UnitPowerPanel: View {
   @Environment(\.verticalSizeClass) private var sizeClass
 
   private var compact: Bool { sizeClass == .compact }
+  private var twoRows: Bool { !compact && (unit?.outlets.count ?? 0) > 3 }
+  private var rowHeight: CGFloat { compact ? 48 : twoRows ? 54 : 62 }
   private var busy: Bool { sending || pending != nil || unit?.latest?.waiting == true }
   private var missing: [String] { unit?.outlets.filter { $0.on == nil }.map(\.label) ?? [] }
 
@@ -65,10 +79,10 @@ struct UnitPowerPanel: View {
     }
     if unit.latest?.waiting == true { return "设备操作中，请稍候…" }
     if missing.count == unit.outlets.count { return lastReport(unit.observed) }
-    if !missing.isEmpty { return missing.joined(separator: "、") + "暂无读数，暂不可控" }
     if !playing { return "画面恢复后可操作设备" }
     if confirmation != nil { return "请核对设备和操作" }
     if let feedback { return feedback }
+    if !missing.isEmpty { return missing.joined(separator: "、") + "暂无读数，暂不可控" }
     if let protected = unit.outlets.first(where: { !$0.available }) {
       return "\(protected.label)启动保护中"
     }
@@ -92,7 +106,8 @@ struct UnitPowerPanel: View {
         if let confirmation {
           confirm(confirmation)
         } else {
-          HStack(spacing: 6) {
+          let columns = twoRows ? 2 : max(1, unit.outlets.count)
+          LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: columns), spacing: 6) {
             ForEach(unit.outlets, id: \.outlet) { outlet in
               control(outlet)
             }
@@ -132,7 +147,7 @@ struct UnitPowerPanel: View {
     HStack(spacing: 5) {
       if busy || (unit == nil && readIssue == nil) {
         ProgressView().controlSize(.mini).tint(PetPalette.sun).accessibilityHidden(true)
-      } else if readIssue != nil || !missing.isEmpty {
+      } else if readIssue != nil || (!missing.isEmpty && confirmation == nil && feedback == nil) {
         Image(systemName: "lock.fill").foregroundStyle(PetPalette.sun).accessibilityHidden(true)
       }
       Text(notice).lineLimit(unit == nil ? 2 : 1).minimumScaleFactor(0.82)
@@ -162,8 +177,13 @@ struct UnitPowerPanel: View {
 
   private func confirm(_ outlet: PowerUnit.Outlet) -> some View {
     HStack(spacing: 8) {
-      Text("要\(action(outlet))\(outlet.label)吗？").font(.subheadline.weight(.medium))
-        .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+      VStack(alignment: .leading, spacing: 3) {
+        Text("要\(action(outlet))\(outlet.label)吗？").font(.subheadline.weight(.medium))
+          .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+        if outlet.outlet == 4 && outlet.on == false {
+          Text("S4 需手动关灯").font(.caption).foregroundStyle(PetPalette.sun)
+        }
+      }
       Spacer(minLength: 0)
       Button { confirmation = nil } label: {
         Text("取消").frame(width: 52, height: 44).background(.white.opacity(0.13), in: Capsule())
@@ -173,24 +193,23 @@ struct UnitPowerPanel: View {
           .foregroundStyle(PetPalette.mediaShade).background(PetPalette.sun, in: Capsule())
       }.accessibilityIdentifier("live.power.confirm")
         .disabled(!playing || busy || refreshing || !outlet.available)
-    }.font(.subheadline.bold()).frame(minHeight: compact ? 48 : 62)
+    }.font(.subheadline.bold()).frame(minHeight: twoRows ? rowHeight * 2 + 6 : rowHeight)
   }
 
   private func action(_ outlet: PowerUnit.Outlet) -> String { outlet.on == true ? "关闭" : "开启" }
 
   private func control(_ outlet: PowerUnit.Outlet) -> some View {
     let on = outlet.on == true
-    let icon = outlet.outlet == 1 ? "thermometer.medium" : outlet.outlet == 2 ? "bubbles.and.sparkles" : "lightbulb.fill"
-    let label = outlet.on == nil ? "暂无读数" : on ? "已开启" : outlet.available ? "已关闭" : "启动保护中"
+    let label = outlet.stateLabel
     let working = pending?.outlet.outlet == outlet.outlet
     let enabled = playing && !busy && !refreshing && outlet.available
     return Button {
-      if outlet.outlet == 3 { submit(outlet) }
-      else { confirmation = outlet }
+      if outlet.requiresConfirmation { confirmation = outlet }
+      else { submit(outlet) }
     } label: {
       VStack(spacing: 4) {
         HStack(spacing: 4) {
-          Image(systemName: icon).font(.footnote.weight(.semibold))
+          Image(systemName: PowerUnit.symbol(for: outlet.outlet)).font(.footnote.weight(.semibold))
           Text(outlet.label).font(.subheadline.bold())
         }
         HStack(spacing: 3) {
@@ -199,7 +218,7 @@ struct UnitPowerPanel: View {
         }.font(.caption2.weight(.medium)).opacity(0.88)
       }
       .lineLimit(1).minimumScaleFactor(0.8).padding(.horizontal, 4)
-      .frame(maxWidth: .infinity, minHeight: compact ? 48 : 62)
+      .frame(maxWidth: .infinity, minHeight: rowHeight)
       .foregroundStyle(on ? PetPalette.mediaShade : .white)
       .background(on ? PetPalette.sun : Color.white.opacity(outlet.available ? 0.16 : 0.09),
                   in: .rect(cornerRadius: 13))

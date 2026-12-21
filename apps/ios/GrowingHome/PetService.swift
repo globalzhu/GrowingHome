@@ -214,6 +214,12 @@ struct PowerUnit: Decodable {
     let on: Bool?
     let canStart: Bool
     var available: Bool { on == true || (on == false && canStart) }
+    // Only the regular light is a one-tap switch.
+    var requiresConfirmation: Bool { outlet != 3 }
+    var stateLabel: String {
+      guard let on else { return "暂无读数" }
+      return on ? "已开启" : canStart ? "已关闭" : "启动保护中"
+    }
   }
   struct Receipt: Decodable {
     let id: UUID
@@ -609,6 +615,10 @@ struct KeeperPlan: Decodable {
   let history: [Event]
   let suggestions: [Suggestion]
   var draft: Draft { Draft(lightOn: lightOn, lightOff: lightOff, mealAt: mealAt, oxygenAt: oxygenAt, note: note) }
+  var baskingNotice: String? {
+    guard outlets.contains(where: { $0.outlet == 4 }) else { return nil }
+    return "照明计划只控制 S3 照明灯。S4 晒背灯需手动开关。"
+  }
   var saveImpact: String {
     if !canEdit { return "提交给照护者审核，现有计划保持不变。" }
     if !requiresConsent {

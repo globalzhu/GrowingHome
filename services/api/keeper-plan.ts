@@ -19,7 +19,7 @@ import {
   unitFacts,
   validateTiming,
 } from "./keeper-routine";
-import { installed, labels } from "./unit-power";
+import { installed, outletReadings } from "./unit-power";
 import { activeProfiles } from "./trial-people";
 
 export const petID = z.string().regex(/^[a-zA-Z0-9_-]{1,60}$/);
@@ -76,7 +76,7 @@ export async function access(
     r.strip &&
     Number(r.observed_ms) > now - 15000 &&
     Number(r.observed_ms) <= now + 2000 &&
-    r.states?.length === 3 &&
+    (r.states?.length === 3 || r.states?.length === 4) &&
     r.states.every((x: unknown) => typeof x === "boolean"),
   );
   const ready = online && checked && r.kit_data.unit.purpose !== "bench";
@@ -576,10 +576,9 @@ async function view(
       hasPump: unitFacts(r.kit_data).wet,
       observedAt: Number(r.observed_ms) || null,
       outlets: r.strip
-        ? labels.map((label, i) => ({
-            outlet: i + 1,
-            label: i === 1 ? "打氧泵" : label,
-            on: online ? r.states[i] : null,
+        ? (await outletReadings(sql, r, online)).map((o) => ({
+            ...o,
+            label: o.outlet === 2 ? "打氧泵" : o.label,
           }))
         : [],
       requiresConsent: ctx.reviewers.length > 0,

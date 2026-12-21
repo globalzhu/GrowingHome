@@ -1,4 +1,4 @@
-"""Report three confirmed CT3AM outlets and execute short-lived unit commands once."""
+"""Report CT3AM outlets, including an optional basking lamp on S4."""
 import json
 import sys
 import time
@@ -43,11 +43,25 @@ def api(opener, url, token, payload=None):
         return json.load(response)
 
 
+def _basking_dp(dps):
+    # Never infer the DP from the socket number or an unrelated boolean.
+    dp = dps.get("switch_4")
+    if type(dp) is not int or not 1 <= dp <= 255:
+        return None
+    if any(str(other) == str(dp) for key, other in dps.items() if key != "switch_4"):
+        return None
+    return dp
+
+
 def states(cfg):
     raw = probe(cfg)
     values = [raw.get(str(cfg["dps"]["switch_" + str(i)])) for i in (1, 2, 3)]
     if not all(type(v) is bool for v in values):
         raise ValueError("Incomplete outlet report")
+    # A missing S4 reading must not take the other three outlets offline.
+    dp = _basking_dp(cfg["dps"])
+    if dp is not None and type(raw.get(str(dp))) is bool:
+        values.append(raw[str(dp)])
     return values
 
 
@@ -99,11 +113,13 @@ def heat_ready(cfg):
 
 def execute(cfg, cmd):
     outlet, on = cmd["outlet"], cmd["on"]
-    if type(outlet) is not int or outlet not in (1, 2, 3) or type(on) is not bool:
+    if type(outlet) is not int or outlet not in (1, 2, 3, 4) or type(on) is not bool:
         return "blocked"
-    if time.time() * 1000 >= cmd["expires"]:
+    dp = _basking_dp(cfg["dps"]) if outlet == 4 else cfg["dps"][f"switch_{outlet}"]
+    if dp is None or time.time() * 1000 >= cmd["expires"]:
         return "blocked"
-    if states(cfg)[outlet - 1] == on:
+    before = states(cfg)
+    if outlet > len(before) or before[outlet - 1] == on:
         return "blocked"
     if outlet == 1 and on and not heat_ready(cfg):
         return "blocked"
@@ -117,8 +133,9 @@ def execute(cfg, cmd):
         if not result.get("ok"):
             return "unknown"
     else:
-        TuyaSwitch("outlet", dict(cfg, dp=cfg["dps"]["switch_" + str(outlet)])).set(on)
-    return "confirmed" if states(cfg)[outlet - 1] == on else "unknown"
+        TuyaSwitch("outlet", dict(cfg, dp=dp)).set(on)
+    after = states(cfg)
+    return "confirmed" if outlet <= len(after) and after[outlet - 1] == on else "unknown"
 
 
 def run(cfg):
@@ -146,7 +163,7 @@ def run(cfg):
             receipt = None
             now = time.monotonic()
             if last_issue:
-                _log(f"插排三路读取及上报已恢复，连续失败 {failed_cycles} 次，距首次失败 {now - outage_start:.1f} 秒")
+                _log(f"插排{len(reading)}路读取及上报已恢复，连续失败 {failed_cycles} 次，距首次失败 {now - outage_start:.1f} 秒")
                 last_issue = None
                 failed_cycles = 0
             elif last_success is None:
@@ -156,7 +173,12 @@ def run(cfg):
                 delay = RECEIPT_SECONDS
                 stage = "command"
                 receipt = {"id": cmd["id"], "status": "unknown"}
-                receipt["status"] = execute(cfg, cmd)
+                # A command must refer to a socket in this exact poll, even
+                # if a later read could already see the lamp again.
+                if cmd["outlet"] == 4 and len(reading) < 4:
+                    receipt["status"] = "blocked"
+                else:
+                    receipt["status"] = execute(cfg, cmd)
         except Exception as exc:
             if stage == "read":
                 # Keep a pending receipt until a full read can accompany it.

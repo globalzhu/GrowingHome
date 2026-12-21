@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "hub"))
-from unit_power import TuyaReadError, api, execute, heat_ready, main, run
+from unit_power import TuyaReadError, api, execute, heat_ready, main, run, states
 
 
 class OutletControl(unittest.TestCase):
@@ -25,6 +25,62 @@ class OutletControl(unittest.TestCase):
         self.assertEqual(execute(self.cfg, self.cmd), "confirmed")
         driver.return_value.set.assert_called_once_with(True)
         self.assertEqual(driver.call_args.args[1]["dp"], 3)
+
+    @patch("unit_power.TuyaSwitch")
+    @patch("unit_power.probe")
+    def test_basking_lamp_requires_explicit_unique_dp(self, probe, driver):
+        probe.return_value = {"1": False, "2": True, "3": False, "4": False, "0": False, "256": False}
+        lamp = dict(self.cmd, outlet=4)
+        self.assertEqual(states(self.cfg), [False, True, False])
+        self.assertEqual(execute(self.cfg, lamp), "blocked")
+        for dp in (None, True, "4", 4.0, 0, 256, 1, 2, 3):
+            with self.subTest(dp=dp):
+                cfg = {"dps": dict(self.cfg["dps"], switch_4=dp)}
+                self.assertEqual(states(cfg), [False, True, False])
+                self.assertEqual(execute(cfg, lamp), "blocked")
+        driver.assert_not_called()
+
+    @patch("unit_power.TuyaSwitch")
+    @patch("unit_power.probe")
+    def test_basking_lamp_switches_only_the_configured_dp(self, probe, driver):
+        self.cfg["dps"]["switch_4"] = 104
+        off = {"1": False, "2": True, "3": False, "4": True, "104": False}
+        on = {**off, "104": True}
+        for target, before, after in ((True, off, on), (False, on, off)):
+            with self.subTest(target=target):
+                probe.side_effect = [before, after]
+                driver.reset_mock()
+                self.assertEqual(execute(self.cfg, dict(self.cmd, outlet=4, on=target)), "confirmed")
+                driver.assert_called_once_with("outlet", dict(self.cfg, dp=104))
+                driver.return_value.set.assert_called_once_with(target)
+
+    @patch("unit_power.TuyaSwitch")
+    @patch("unit_power.probe")
+    def test_missing_basking_reading_blocks_only_s4_and_cannot_confirm(self, probe, driver):
+        self.cfg["dps"]["switch_4"] = 4
+        base = {"1": False, "2": True, "3": False}
+        lamp = dict(self.cmd, outlet=4)
+        for reading in (base, {**base, "4": 0}, {**base, "4": True}):
+            probe.return_value = reading
+            self.assertEqual(execute(self.cfg, lamp), "blocked")
+        driver.assert_not_called()
+        probe.side_effect = [{**base, "4": False}, base]
+        self.assertEqual(execute(self.cfg, lamp), "unknown")
+        driver.return_value.set.assert_called_once_with(True)
+        probe.side_effect = [base, {**base, "3": True}]
+        self.assertEqual(execute(self.cfg, self.cmd), "confirmed")
+        self.assertEqual(driver.call_args.args[1]["dp"], 3)
+
+    def test_basking_reports_do_not_reuse_previous_sample(self):
+        self.cfg["dps"]["switch_4"] = 104
+        base = {"1": False, "2": True, "3": False}
+        readings = [{**base, "104": True}, base, {**base, "104": 1}, {**base, "104": False}]
+        cmd = dict(self.cmd, outlet=4, id="lamp")
+        delays, reports, _ = self.collect(readings, [{"command": c} for c in (None, None, cmd, None)])
+        self.assertEqual(delays, [5, 5, 2, 5])
+        self.assertEqual(reports[-1]["receipt"], {"id": "lamp", "status": "blocked"})
+        self.assertEqual([r["states"] for r in reports], [
+            [False, True, False, True], [False, True, False], [False, True, False], [False, True, False, False]])
 
     @patch("unit_power.TuyaSwitch")
     @patch("unit_power.states", return_value=[False] * 3)

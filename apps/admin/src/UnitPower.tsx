@@ -91,6 +91,15 @@ export function UnitPower({ desk, unit }: { desk: Desk; unit: string }) {
   }, [open, unit, desk.reload, cycle]);
   async function toggle(o: Unit["outlets"][number]) {
     if (o.on === null || busy) return;
+    if (
+      o.outlet === 4 &&
+      !window.confirm(
+        o.on
+          ? "确认关闭 S4 晒背灯？"
+          : "确认开启 S4 晒背灯？照明计划不会关闭晒背灯，请记得手动关灯。",
+      )
+    )
+      return;
     setBusy(true);
     try {
       await desk.api(
@@ -202,6 +211,7 @@ export function UnitPower({ desk, unit }: { desk: Desk; unit: string }) {
                     {o.on ? "关闭" : "开启"}
                   </button>
                   {o.outlet === 1 && !o.canStart && "　加热启动保护中"}
+                  {o.outlet === 4 && <small>　手动开关，独立于照明计划</small>}
                 </p>
               ))}
               {data.latest && (
