@@ -28,7 +28,7 @@ common=(-project infra/ios-ui/Acceptance.xcodeproj -scheme Acceptance -configura
   "GH_APP_BUNDLE=$app" "${opt[@]}")
 skip=()
 # The camera tests each require their own local relay and isolated simulator.
-for test in testUnitCameraPlayback testUnitCameraGestures; do
+for test in testUnitCameraPlayback testUnitCameraGestures testSmartCare; do
   if [[ "${3:-}" != "$test" || -z "${GH_UI_FIXTURE_FILE:-}" || -z "${GH_TRIAL_LOCAL_PORT:-}" || $sdk != iphonesimulator ]]; then
     skip+=("-skip-testing:Acceptance/Acceptance/$test")
   fi

@@ -26487,6 +26487,12 @@
                                   "minimum": 0,
                                   "maximum": 9007199254740991
                                 },
+                                "linked": {
+                                  "type": "boolean"
+                                },
+                                "active": {
+                                  "type": "boolean"
+                                },
                                 "pulse": {
                                   "anyOf": [
                                     {
@@ -26609,6 +26615,8 @@
                               },
                               "required": [
                                 "revision",
+                                "linked",
+                                "active",
                                 "pulse",
                                 "halfSecond",
                                 "plan",
@@ -29245,6 +29253,48 @@
                                       "type": "string",
                                       "maxLength": 180
                                     },
+                                    "smart": {
+                                      "type": "object",
+                                      "properties": {
+                                        "baskOn": {
+                                          "type": "string",
+                                          "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                        },
+                                        "baskOff": {
+                                          "type": "string",
+                                          "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                        },
+                                        "weekdays": {
+                                          "minItems": 1,
+                                          "maxItems": 7,
+                                          "type": "array",
+                                          "items": {
+                                            "type": "integer",
+                                            "minimum": 1,
+                                            "maximum": 7
+                                          }
+                                        },
+                                        "extraTimes": {
+                                          "maxItems": 3,
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string",
+                                            "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                          }
+                                        },
+                                        "feed": {
+                                          "type": "boolean"
+                                        }
+                                      },
+                                      "required": [
+                                        "baskOn",
+                                        "baskOff",
+                                        "weekdays",
+                                        "extraTimes",
+                                        "feed"
+                                      ],
+                                      "additionalProperties": false
+                                    },
                                     "id": {
                                       "type": "string"
                                     },
@@ -29324,6 +29374,240 @@
                             "note": {
                               "type": "string",
                               "maxLength": 180
+                            },
+                            "smart": {
+                              "type": "object",
+                              "properties": {
+                                "baskOn": {
+                                  "type": "string",
+                                  "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                },
+                                "baskOff": {
+                                  "type": "string",
+                                  "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                },
+                                "weekdays": {
+                                  "minItems": 1,
+                                  "maxItems": 7,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 7
+                                  }
+                                },
+                                "extraTimes": {
+                                  "maxItems": 3,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                  }
+                                },
+                                "feed": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "baskOn",
+                                "baskOff",
+                                "weekdays",
+                                "extraTimes",
+                                "feed"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "painted": {
+                              "type": "object",
+                              "properties": {
+                                "canEdit": {
+                                  "type": "boolean"
+                                },
+                                "token": {
+                                  "type": "string"
+                                },
+                                "recommended": {
+                                  "type": "object",
+                                  "properties": {
+                                    "lightOn": {
+                                      "type": "string",
+                                      "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                    },
+                                    "lightOff": {
+                                      "type": "string",
+                                      "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                    },
+                                    "mealAt": {
+                                      "type": "string",
+                                      "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                    },
+                                    "oxygenAt": {
+                                      "default": "06:00",
+                                      "type": "string",
+                                      "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                    },
+                                    "note": {
+                                      "type": "string",
+                                      "maxLength": 180
+                                    },
+                                    "smart": {
+                                      "type": "object",
+                                      "properties": {
+                                        "baskOn": {
+                                          "type": "string",
+                                          "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                        },
+                                        "baskOff": {
+                                          "type": "string",
+                                          "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                        },
+                                        "weekdays": {
+                                          "minItems": 1,
+                                          "maxItems": 7,
+                                          "type": "array",
+                                          "items": {
+                                            "type": "integer",
+                                            "minimum": 1,
+                                            "maximum": 7
+                                          }
+                                        },
+                                        "extraTimes": {
+                                          "maxItems": 3,
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string",
+                                            "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                          }
+                                        },
+                                        "feed": {
+                                          "type": "boolean"
+                                        }
+                                      },
+                                      "required": [
+                                        "baskOn",
+                                        "baskOff",
+                                        "weekdays",
+                                        "extraTimes",
+                                        "feed"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  },
+                                  "required": [
+                                    "lightOn",
+                                    "lightOff",
+                                    "mealAt",
+                                    "note",
+                                    "smart"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "lightReason": {
+                                  "type": "string"
+                                },
+                                "baskReason": {
+                                  "type": "string"
+                                },
+                                "oxygenReason": {
+                                  "type": "string"
+                                },
+                                "feedReason": {
+                                  "type": "string"
+                                },
+                                "hold": {
+                                  "type": "boolean"
+                                },
+                                "baskReady": {
+                                  "type": "boolean"
+                                },
+                                "feeder": {
+                                  "anyOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "revision": {
+                                          "type": "integer",
+                                          "minimum": 0,
+                                          "maximum": 9007199254740991
+                                        },
+                                        "ready": {
+                                          "type": "boolean"
+                                        },
+                                        "linked": {
+                                          "type": "boolean"
+                                        },
+                                        "active": {
+                                          "type": "boolean"
+                                        },
+                                        "automatic": {
+                                          "type": "boolean"
+                                        },
+                                        "dailyLimit": {
+                                          "type": "integer",
+                                          "minimum": 0,
+                                          "maximum": 9007199254740991
+                                        },
+                                        "minGapMinutes": {
+                                          "type": "integer",
+                                          "minimum": 0,
+                                          "maximum": 9007199254740991
+                                        },
+                                        "seconds": {
+                                          "type": [
+                                            "number",
+                                            "null"
+                                          ]
+                                        },
+                                        "times": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "weekdays": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "integer",
+                                            "minimum": 0,
+                                            "maximum": 9007199254740991
+                                          }
+                                        },
+                                        "reason": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "revision",
+                                        "ready",
+                                        "linked",
+                                        "active",
+                                        "automatic",
+                                        "dailyLimit",
+                                        "minGapMinutes",
+                                        "seconds",
+                                        "times",
+                                        "weekdays",
+                                        "reason"
+                                      ]
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "canEdit",
+                                "token",
+                                "recommended",
+                                "lightReason",
+                                "baskReason",
+                                "oxygenReason",
+                                "feedReason",
+                                "hold",
+                                "baskReady",
+                                "feeder"
+                              ]
                             },
                             "tasks": {
                               "type": "array",
@@ -29917,6 +30201,48 @@
                                       "type": "string",
                                       "maxLength": 180
                                     },
+                                    "smart": {
+                                      "type": "object",
+                                      "properties": {
+                                        "baskOn": {
+                                          "type": "string",
+                                          "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                        },
+                                        "baskOff": {
+                                          "type": "string",
+                                          "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                        },
+                                        "weekdays": {
+                                          "minItems": 1,
+                                          "maxItems": 7,
+                                          "type": "array",
+                                          "items": {
+                                            "type": "integer",
+                                            "minimum": 1,
+                                            "maximum": 7
+                                          }
+                                        },
+                                        "extraTimes": {
+                                          "maxItems": 3,
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string",
+                                            "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                          }
+                                        },
+                                        "feed": {
+                                          "type": "boolean"
+                                        }
+                                      },
+                                      "required": [
+                                        "baskOn",
+                                        "baskOff",
+                                        "weekdays",
+                                        "extraTimes",
+                                        "feed"
+                                      ],
+                                      "additionalProperties": false
+                                    },
                                     "id": {
                                       "type": "string"
                                     },
@@ -29996,6 +30322,240 @@
                             "note": {
                               "type": "string",
                               "maxLength": 180
+                            },
+                            "smart": {
+                              "type": "object",
+                              "properties": {
+                                "baskOn": {
+                                  "type": "string",
+                                  "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                },
+                                "baskOff": {
+                                  "type": "string",
+                                  "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                },
+                                "weekdays": {
+                                  "minItems": 1,
+                                  "maxItems": 7,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 7
+                                  }
+                                },
+                                "extraTimes": {
+                                  "maxItems": 3,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                  }
+                                },
+                                "feed": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "baskOn",
+                                "baskOff",
+                                "weekdays",
+                                "extraTimes",
+                                "feed"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "painted": {
+                              "type": "object",
+                              "properties": {
+                                "canEdit": {
+                                  "type": "boolean"
+                                },
+                                "token": {
+                                  "type": "string"
+                                },
+                                "recommended": {
+                                  "type": "object",
+                                  "properties": {
+                                    "lightOn": {
+                                      "type": "string",
+                                      "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                    },
+                                    "lightOff": {
+                                      "type": "string",
+                                      "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                    },
+                                    "mealAt": {
+                                      "type": "string",
+                                      "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                    },
+                                    "oxygenAt": {
+                                      "default": "06:00",
+                                      "type": "string",
+                                      "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                    },
+                                    "note": {
+                                      "type": "string",
+                                      "maxLength": 180
+                                    },
+                                    "smart": {
+                                      "type": "object",
+                                      "properties": {
+                                        "baskOn": {
+                                          "type": "string",
+                                          "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                        },
+                                        "baskOff": {
+                                          "type": "string",
+                                          "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                        },
+                                        "weekdays": {
+                                          "minItems": 1,
+                                          "maxItems": 7,
+                                          "type": "array",
+                                          "items": {
+                                            "type": "integer",
+                                            "minimum": 1,
+                                            "maximum": 7
+                                          }
+                                        },
+                                        "extraTimes": {
+                                          "maxItems": 3,
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string",
+                                            "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                          }
+                                        },
+                                        "feed": {
+                                          "type": "boolean"
+                                        }
+                                      },
+                                      "required": [
+                                        "baskOn",
+                                        "baskOff",
+                                        "weekdays",
+                                        "extraTimes",
+                                        "feed"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  },
+                                  "required": [
+                                    "lightOn",
+                                    "lightOff",
+                                    "mealAt",
+                                    "note",
+                                    "smart"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "lightReason": {
+                                  "type": "string"
+                                },
+                                "baskReason": {
+                                  "type": "string"
+                                },
+                                "oxygenReason": {
+                                  "type": "string"
+                                },
+                                "feedReason": {
+                                  "type": "string"
+                                },
+                                "hold": {
+                                  "type": "boolean"
+                                },
+                                "baskReady": {
+                                  "type": "boolean"
+                                },
+                                "feeder": {
+                                  "anyOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "revision": {
+                                          "type": "integer",
+                                          "minimum": 0,
+                                          "maximum": 9007199254740991
+                                        },
+                                        "ready": {
+                                          "type": "boolean"
+                                        },
+                                        "linked": {
+                                          "type": "boolean"
+                                        },
+                                        "active": {
+                                          "type": "boolean"
+                                        },
+                                        "automatic": {
+                                          "type": "boolean"
+                                        },
+                                        "dailyLimit": {
+                                          "type": "integer",
+                                          "minimum": 0,
+                                          "maximum": 9007199254740991
+                                        },
+                                        "minGapMinutes": {
+                                          "type": "integer",
+                                          "minimum": 0,
+                                          "maximum": 9007199254740991
+                                        },
+                                        "seconds": {
+                                          "type": [
+                                            "number",
+                                            "null"
+                                          ]
+                                        },
+                                        "times": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "weekdays": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "integer",
+                                            "minimum": 0,
+                                            "maximum": 9007199254740991
+                                          }
+                                        },
+                                        "reason": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "revision",
+                                        "ready",
+                                        "linked",
+                                        "active",
+                                        "automatic",
+                                        "dailyLimit",
+                                        "minGapMinutes",
+                                        "seconds",
+                                        "times",
+                                        "weekdays",
+                                        "reason"
+                                      ]
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "canEdit",
+                                "token",
+                                "recommended",
+                                "lightReason",
+                                "baskReason",
+                                "oxygenReason",
+                                "feedReason",
+                                "hold",
+                                "baskReady",
+                                "feeder"
+                              ]
                             },
                             "tasks": {
                               "type": "array",
@@ -30378,6 +30938,113 @@
                     "properties": {
                       "action": {
                         "type": "string",
+                        "const": "smart"
+                      },
+                      "revision": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "lightOn": {
+                        "type": "string",
+                        "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                      },
+                      "lightOff": {
+                        "type": "string",
+                        "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                      },
+                      "mealAt": {
+                        "type": "string",
+                        "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                      },
+                      "oxygenAt": {
+                        "default": "06:00",
+                        "type": "string",
+                        "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                      },
+                      "note": {
+                        "type": "string",
+                        "maxLength": 180
+                      },
+                      "smart": {
+                        "type": "object",
+                        "properties": {
+                          "baskOn": {
+                            "type": "string",
+                            "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                          },
+                          "baskOff": {
+                            "type": "string",
+                            "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                          },
+                          "weekdays": {
+                            "minItems": 1,
+                            "maxItems": 7,
+                            "type": "array",
+                            "items": {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 7
+                            }
+                          },
+                          "extraTimes": {
+                            "maxItems": 3,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                            }
+                          },
+                          "feed": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "baskOn",
+                          "baskOff",
+                          "weekdays",
+                          "extraTimes",
+                          "feed"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "start": {
+                        "type": "boolean"
+                      },
+                      "confirmed": {
+                        "type": "boolean"
+                      },
+                      "smartToken": {
+                        "type": "string",
+                        "minLength": 64,
+                        "maxLength": 64
+                      },
+                      "approvalToken": {
+                        "type": "string",
+                        "minLength": 64,
+                        "maxLength": 64
+                      }
+                    },
+                    "required": [
+                      "action",
+                      "revision",
+                      "lightOn",
+                      "lightOff",
+                      "mealAt",
+                      "note",
+                      "smart",
+                      "start",
+                      "confirmed",
+                      "smartToken",
+                      "approvalToken"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
                         "const": "save"
                       },
                       "revision": {
@@ -30505,6 +31172,11 @@
                           "reject",
                           "withdraw"
                         ]
+                      },
+                      "smartToken": {
+                        "type": "string",
+                        "minLength": 64,
+                        "maxLength": 64
                       },
                       "revision": {
                         "type": "integer",
@@ -30800,6 +31472,48 @@
                                       "type": "string",
                                       "maxLength": 180
                                     },
+                                    "smart": {
+                                      "type": "object",
+                                      "properties": {
+                                        "baskOn": {
+                                          "type": "string",
+                                          "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                        },
+                                        "baskOff": {
+                                          "type": "string",
+                                          "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                        },
+                                        "weekdays": {
+                                          "minItems": 1,
+                                          "maxItems": 7,
+                                          "type": "array",
+                                          "items": {
+                                            "type": "integer",
+                                            "minimum": 1,
+                                            "maximum": 7
+                                          }
+                                        },
+                                        "extraTimes": {
+                                          "maxItems": 3,
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string",
+                                            "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                          }
+                                        },
+                                        "feed": {
+                                          "type": "boolean"
+                                        }
+                                      },
+                                      "required": [
+                                        "baskOn",
+                                        "baskOff",
+                                        "weekdays",
+                                        "extraTimes",
+                                        "feed"
+                                      ],
+                                      "additionalProperties": false
+                                    },
                                     "id": {
                                       "type": "string"
                                     },
@@ -30879,6 +31593,240 @@
                             "note": {
                               "type": "string",
                               "maxLength": 180
+                            },
+                            "smart": {
+                              "type": "object",
+                              "properties": {
+                                "baskOn": {
+                                  "type": "string",
+                                  "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                },
+                                "baskOff": {
+                                  "type": "string",
+                                  "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                },
+                                "weekdays": {
+                                  "minItems": 1,
+                                  "maxItems": 7,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 7
+                                  }
+                                },
+                                "extraTimes": {
+                                  "maxItems": 3,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                  }
+                                },
+                                "feed": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "baskOn",
+                                "baskOff",
+                                "weekdays",
+                                "extraTimes",
+                                "feed"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "painted": {
+                              "type": "object",
+                              "properties": {
+                                "canEdit": {
+                                  "type": "boolean"
+                                },
+                                "token": {
+                                  "type": "string"
+                                },
+                                "recommended": {
+                                  "type": "object",
+                                  "properties": {
+                                    "lightOn": {
+                                      "type": "string",
+                                      "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                    },
+                                    "lightOff": {
+                                      "type": "string",
+                                      "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                    },
+                                    "mealAt": {
+                                      "type": "string",
+                                      "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                    },
+                                    "oxygenAt": {
+                                      "default": "06:00",
+                                      "type": "string",
+                                      "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                    },
+                                    "note": {
+                                      "type": "string",
+                                      "maxLength": 180
+                                    },
+                                    "smart": {
+                                      "type": "object",
+                                      "properties": {
+                                        "baskOn": {
+                                          "type": "string",
+                                          "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                        },
+                                        "baskOff": {
+                                          "type": "string",
+                                          "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                        },
+                                        "weekdays": {
+                                          "minItems": 1,
+                                          "maxItems": 7,
+                                          "type": "array",
+                                          "items": {
+                                            "type": "integer",
+                                            "minimum": 1,
+                                            "maximum": 7
+                                          }
+                                        },
+                                        "extraTimes": {
+                                          "maxItems": 3,
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string",
+                                            "pattern": "^(?:0[6-9]|1\\d|2[0-1]):[0-5]\\d$|^22:00$"
+                                          }
+                                        },
+                                        "feed": {
+                                          "type": "boolean"
+                                        }
+                                      },
+                                      "required": [
+                                        "baskOn",
+                                        "baskOff",
+                                        "weekdays",
+                                        "extraTimes",
+                                        "feed"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  },
+                                  "required": [
+                                    "lightOn",
+                                    "lightOff",
+                                    "mealAt",
+                                    "note",
+                                    "smart"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "lightReason": {
+                                  "type": "string"
+                                },
+                                "baskReason": {
+                                  "type": "string"
+                                },
+                                "oxygenReason": {
+                                  "type": "string"
+                                },
+                                "feedReason": {
+                                  "type": "string"
+                                },
+                                "hold": {
+                                  "type": "boolean"
+                                },
+                                "baskReady": {
+                                  "type": "boolean"
+                                },
+                                "feeder": {
+                                  "anyOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "revision": {
+                                          "type": "integer",
+                                          "minimum": 0,
+                                          "maximum": 9007199254740991
+                                        },
+                                        "ready": {
+                                          "type": "boolean"
+                                        },
+                                        "linked": {
+                                          "type": "boolean"
+                                        },
+                                        "active": {
+                                          "type": "boolean"
+                                        },
+                                        "automatic": {
+                                          "type": "boolean"
+                                        },
+                                        "dailyLimit": {
+                                          "type": "integer",
+                                          "minimum": 0,
+                                          "maximum": 9007199254740991
+                                        },
+                                        "minGapMinutes": {
+                                          "type": "integer",
+                                          "minimum": 0,
+                                          "maximum": 9007199254740991
+                                        },
+                                        "seconds": {
+                                          "type": [
+                                            "number",
+                                            "null"
+                                          ]
+                                        },
+                                        "times": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "weekdays": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "integer",
+                                            "minimum": 0,
+                                            "maximum": 9007199254740991
+                                          }
+                                        },
+                                        "reason": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "revision",
+                                        "ready",
+                                        "linked",
+                                        "active",
+                                        "automatic",
+                                        "dailyLimit",
+                                        "minGapMinutes",
+                                        "seconds",
+                                        "times",
+                                        "weekdays",
+                                        "reason"
+                                      ]
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "canEdit",
+                                "token",
+                                "recommended",
+                                "lightReason",
+                                "baskReason",
+                                "oxygenReason",
+                                "feedReason",
+                                "hold",
+                                "baskReady",
+                                "feeder"
+                              ]
                             },
                             "tasks": {
                               "type": "array",

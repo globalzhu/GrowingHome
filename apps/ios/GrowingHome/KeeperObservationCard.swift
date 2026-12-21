@@ -90,7 +90,7 @@ struct KeeperObservationCard: View {
           .font(.subheadline).foregroundStyle(PetPalette.positive)
       } else {
         CareProposal(plan: plan, proposal: analysis.recommendation)
-        if plan.canEdit && plan.pending == nil {
+        if plan.smart == nil && plan.canEdit && plan.pending == nil {
           Button { adopt(analysis) } label: {
             Label("采用建议", systemImage: "calendar.badge.checkmark").frame(maxWidth: .infinity, minHeight: 34)
           }.buttonStyle(.bordered).disabled(assessing || !analysis.recommendation.validTimes)
@@ -141,7 +141,13 @@ struct CareReview: View {
     VStack(alignment: .leading, spacing: 12) {
       CareHeading(pending.canApprove ? "等待你确认" : "等待认养人同意", "person.crop.circle.badge.clock")
       Text("已有 \(pending.approved) / \(pending.required) 位认养人同意").font(.subheadline)
-      CareProposal(plan: plan, proposal: pending.draft)
+      if let smart = pending.smart {
+        Text(smart.summary(pending.draft)).font(.subheadline).monospacedDigit()
+        if !pending.note.isEmpty { Text(pending.note).font(.footnote) }
+        Text(plan.smartImpact(smart, start: pending.automatic)).font(.footnote).foregroundStyle(PetPalette.warning)
+      } else {
+        CareProposal(plan: plan, proposal: pending.draft)
+      }
       if !pending.reason.isEmpty { Text(pending.reason).font(.subheadline) }
       Text(pending.impact).font(.footnote).foregroundStyle(PetPalette.secondary)
       if pending.canApprove {

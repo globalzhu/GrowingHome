@@ -8,12 +8,15 @@ import type { SQL } from "./db";
 
 import {
   act,
+  configureKeeperFeeder,
   control,
   current,
   dispatch,
   feederHistory,
   freshMs,
+  keeperFeederStatus,
   recordReadbacks,
+  type KeeperMeal,
   type Monitor,
 } from "./feeder-control";
 import { z } from "zod";
@@ -107,6 +110,46 @@ export async function feederMonitor(sql: SQL, kit: string, now: number) {
     on: current(f, now) ? f.switch_on : null,
     control: await control(sql, f, installed.scope, now),
   };
+}
+
+// Call only after checking keeper permissions. No hardware identifiers or
+// raw grants are exposed in the mobile plan.
+export async function smartFeeder(sql: SQL, kit: string, now: number) {
+  const [f] = await sql<Monitor>(
+    "select * from gh_unit_feeder where kit_id=$1",
+    [kit],
+  );
+  const installed = f && (await installation(sql, f));
+  if (!installed) return null;
+  return keeperFeederStatus(sql, f, installed.scope, now);
+}
+
+// Must run in the same transaction as the keeper revision change. Pausing
+// remains possible even when hardware is offline or has been disconnected.
+export async function syncSmartFeeder(
+  sql: SQL,
+  kit: string,
+  now: number,
+  keeperRevision: number,
+  desired: KeeperMeal | null,
+) {
+  const [f] = await sql<Monitor>(
+    "select * from gh_unit_feeder where kit_id=$1",
+    [kit],
+  );
+  if (!f) {
+    if (desired) deny(409, "FEEDER_UNSAFE");
+    return;
+  }
+  const installed = desired && (await installation(sql, f));
+  await configureKeeperFeeder(
+    sql,
+    f,
+    installed?.scope ?? null,
+    now,
+    keeperRevision,
+    desired,
+  );
 }
 
 export async function feederStatus(

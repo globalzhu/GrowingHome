@@ -4,11 +4,29 @@ import express from "express";
 import { DAY, nonce, sha, uuid } from "../services/api/base";
 import { garden } from "./companion-fixture";
 import { edgePoll } from "../services/api/unit-power";
+import { feederReport } from "../services/api/unit-feeder";
 import { mobilePlan } from "../services/api/keeper-plan";
 import { mobileGrowth } from "../services/api/keeper-growth";
 import { mountMobile } from "../services/api/mobile";
 import { recordObservation } from "../services/api/pet-keeper";
 import { standard, slots, unitFacts } from "../services/api/keeper-routine";
+import { paintedRoutine } from "../services/api/painted-care";
+
+test("recognizing 东锦 preserves legacy hours and outlets until adopted", () => {
+  const data = { unit: { species: "东锦", age: "成年" } };
+  assert.equal(unitFacts(data).painted, true);
+  assert.equal(standard(data).lightOff, "18:00");
+  assert.deepEqual(
+    slots(data, standard(data)).map((t) => t.outlet),
+    [3, 3],
+  );
+  const { recommended } = paintedRoutine(data, false, true);
+  assert.equal(recommended.lightOff, "20:00");
+  assert.deepEqual(
+    slots(data, recommended).map((t) => t.outlet),
+    [2, 3, 4, 4, 3],
+  );
+});
 
 async function fixture(t: test.TestContext, legacy = false) {
   const f = await garden(t);
@@ -169,7 +187,11 @@ test("attaching S4 preserves approved oxygen and lighting tasks without scheduli
   assert.equal(active.ready, true);
   assert.equal(active.revision, enabled.revision);
   assert.equal(active.approvalToken, enabled.approvalToken);
-  assert.deepEqual(active.outlets[3], { outlet: 4, label: "晒背灯", on: false });
+  assert.deepEqual(active.outlets[3], {
+    outlet: 4,
+    label: "晒背灯",
+    on: false,
+  });
   at("20:00");
   const night = (await poll([false, true, true, true])).command!;
   assert.equal(night.outlet, 3);
@@ -752,4 +774,277 @@ test("both authenticated assessment routes store bounded summaries, reject stale
     (await f.rows("select 1 from gh_unit_switch_requests")).length,
     0,
   );
+});
+
+async function paintedFixture(t: test.TestContext) {
+  const base = await fixture(t);
+  const { f, kit, strip, device, assets, view, poll } = base;
+  await f.rows(
+    "update gh_unit_kits set data=jsonb_set(data,'{unit,age}',to_jsonb('成年 4–5 岁'::text)) where id=$1",
+    [kit],
+  );
+  const baskingAsset = "basking",
+    asset = "feeder";
+  for (const [id, plan, location] of [
+    [
+      baskingAsset,
+      "GH-030",
+      `内测单元 · 排插 ${strip} · 插孔 4 · 涂鸦 ${device} / switch_4`,
+    ],
+    [asset, "GH-040", "内测单元 · 涂鸦喂食器 · test-feeder"],
+  ]) {
+    await f.rows("insert into equipment_assets values($1,$2,$3)", [
+      id,
+      plan,
+      JSON.stringify({
+        state: "installed",
+        inventory: { in_stock: true, condition: "normal" },
+        location,
+      }),
+    ]);
+  }
+  await f.api("admin", "unitPowerPair", kit, {
+    strip,
+    device,
+    assets,
+    baskingAsset,
+  });
+  const { key } = await f.api("admin", "unitPowerFeederPair", kit, {
+    asset,
+    device: "test-feeder",
+  });
+  async function report(id?: string) {
+    f.advance(5);
+    return f.db.tx((sql) =>
+      feederReport(
+        sql,
+        "Bearer " + key,
+        {
+          asset,
+          v: 2,
+          at: f.now,
+          pulse: 1,
+          on: false,
+          halfSecond: true,
+          ...(id && { receipt: { id, status: "off" } }),
+        },
+        f.now,
+      ),
+    );
+  }
+  await report();
+  const independent = {
+    seconds: 0.5,
+    times: ["11:00", "17:00"],
+    weekdays: [1, 2, 3, 4, 5, 6, 7],
+    dailyLimit: 6,
+    minGapMinutes: 0,
+    automatic: true,
+    remote: true,
+    reserveAutomatic: true,
+  };
+  await f.api("admin", "unitPowerFeederAction", kit, {
+    kind: "save",
+    request: uuid(),
+    revision: 0,
+    confirmed: true,
+    plan: independent,
+  });
+  await poll([true, false, false, false]);
+  const draft = async () => {
+    const p = (await view())!;
+    return {
+      action: "smart",
+      revision: p.revision,
+      approvalToken: p.approvalToken,
+      smartToken: p.painted!.token,
+      start: true,
+      confirmed: true,
+      ...p.painted!.recommended,
+    };
+  };
+  return { ...base, report, draft, independent };
+}
+
+test("adult group: four small portions replace two independent timers; only S2, S3 and S4 are scheduled", async (t) => {
+  const { f, kit, poll, view, at, report, draft, independent } =
+    await paintedFixture(t);
+  const old = (await view())!;
+  assert.equal(old.enabled, false);
+  assert.equal(old.smart, undefined);
+  assert.deepEqual(old.painted?.feeder?.times, independent.times);
+  assert.equal((await view("b"))?.painted, undefined);
+  const edit = await draft();
+  assert.deepEqual(edit.smart.weekdays, independent.weekdays);
+  assert.deepEqual(
+    [edit.mealAt, ...edit.smart.extraTimes],
+    ["10:00", "12:00", "14:00", "16:00"],
+  );
+  await assert.rejects(view("b", edit), /FORBIDDEN/);
+  await assert.rejects(view("a", { ...edit, channel: uuid() }), /FORBIDDEN/);
+  await assert.rejects(view("a", { ...edit, confirmed: false }), /INPUT/);
+  await assert.rejects(
+    view("a", { ...edit, smart: { ...edit.smart, baskOff: "21:00" } }),
+    /INPUT/,
+  );
+  for (const extraTimes of [
+    ["10:30"],
+    ["19:00"],
+    ["13:00", "12:00"],
+    ["11:00", "12:00", "13:00", "14:00"],
+  ])
+    await assert.rejects(
+      view("a", { ...edit, smart: { ...edit.smart, extraTimes } }),
+    );
+  assert.deepEqual(
+    (await f.api("admin", "unitPowerRead", kit)).feeder.control.plan,
+    independent,
+  );
+  const plan = (await view("a", edit))!;
+  assert.equal(plan.enabled, true);
+  assert.equal(plan.painted?.feeder?.active, true);
+  assert.equal(plan.painted?.feeder?.minGapMinutes, 60);
+  assert.equal(
+    plan.tasks.filter((t) => t.title.startsWith("喂食器")).length,
+    4,
+  );
+  assert.deepEqual(
+    await f.rows("select outlet from gh_unit_switch_requests"),
+    [],
+  );
+  await assert.rejects(
+    view("a", { action: "reset", revision: plan.revision }),
+    /CONFLICT/,
+  );
+  const state = [true, false, false, false];
+  async function switchSlot(time: string, outlet: number, on: boolean) {
+    at(time);
+    if (outlet === 4 && on)
+      assert.equal((await poll(state.slice(0, 3))).command, null);
+    const command = (await poll(state)).command!;
+    assert.equal(command.outlet, outlet);
+    assert.equal(command.on, on);
+    state[outlet - 1] = on;
+    assert.equal(
+      (await poll(state, { id: command.id, status: "confirmed" })).command,
+      null,
+    );
+  }
+  await switchSlot("06:00", 2, true);
+  await switchSlot("08:00", 3, true);
+  await switchSlot("09:00", 4, true);
+  for (const time of ["10:00", "11:00", "12:00", "14:00", "16:00", "17:00"]) {
+    at(time);
+    f.advance(-5000);
+    assert.equal((await report()).command, undefined);
+    f.advance(5000);
+    const meal = (await report()).command;
+    if (independent.times.includes(time)) {
+      assert.equal(meal, undefined);
+      continue;
+    }
+    assert.equal(meal?.kind, "feed");
+    assert.equal(meal?.seconds, 0.5);
+    f.advance(700);
+    assert.equal((await report(meal!.id)).command, undefined);
+    assert.equal((await report()).command, undefined);
+  }
+  await switchSlot("19:00", 4, false);
+  await switchSlot("20:00", 3, false);
+  assert.deepEqual(state, [true, true, false, false]);
+  assert.equal(
+    (await f.rows("select * from gh_feeder_runs where status='off'")).length,
+    4,
+  );
+  assert.deepEqual(
+    await f.rows(
+      "select * from gh_unit_switch_requests where outlet=1 or (outlet=2 and not desired)",
+    ),
+    [],
+  );
+  const paused = await view("a", { action: "pause", revision: plan.revision });
+  assert.equal(paused?.enabled, false);
+  assert.equal(paused?.painted?.feeder?.automatic, false);
+});
+
+test("smart approvals bind the full plan, forbid an old-client vote and reject changed hardware or feeder grants", async (t) => {
+  const { f, kit, view, draft, owner, other, independent, report, poll } =
+    await paintedFixture(t);
+  const proposed = await f.api("admin", "keeperPlanEdit", kit, await draft());
+  const p = proposed.plan;
+  assert.equal(p.enabled, false);
+  assert.equal(p.pending.smart.extraTimes.length, 3);
+  assert.deepEqual(
+    (await f.api("admin", "unitPowerRead", kit)).feeder.control.plan,
+    independent,
+  );
+  const approve = { action: "approve", revision: p.revision, id: p.pending.id };
+  await assert.rejects(view("a", approve), /CONFLICT/);
+  const approved = await view("a", { ...approve, smartToken: p.painted.token });
+  assert.ok(approved?.enabled && approved.painted?.feeder?.active);
+  const change = await draft();
+  await f.api("admin", "unitPowerFeederAction", kit, {
+    kind: "pause",
+    request: uuid(),
+    revision: approved.painted.feeder.revision,
+  });
+  await assert.rejects(view("a", change), /CONFLICT/);
+  assert.equal((await view())?.painted?.feeder?.active, false);
+  await assert.rejects(view("a", await draft()), /FEEDER_UNSAFE/);
+  const lampOnly = {
+    ...change,
+    smartToken: (await view())!.painted!.token,
+    smart: { ...change.smart, feed: false },
+  };
+  await f.rows(
+    "update equipment_assets set data=jsonb_set(data,'{inventory,condition}',to_jsonb('fault'::text)) where id='basking'",
+  );
+  await assert.rejects(view("a", lampOnly), /CONFLICT/);
+  await report();
+  assert.equal((await poll([true, true, true, true])).command, null);
+  assert.equal((await view())?.enabled, false);
+  await f.api("admin", "unitPowerAdopt", kit, {
+    previous: owner,
+    adopter: other,
+  });
+  assert.equal((await view())?.painted?.canEdit, true);
+  assert.equal((await view())?.canEnable, false);
+  const settings = await draft();
+  await assert.rejects(view("a", settings), /FORBIDDEN/);
+  const saved = await view("a", {
+    ...settings,
+    start: false,
+    confirmed: false,
+  });
+  assert.equal(saved?.enabled, false);
+  assert.ok(saved?.smart);
+});
+
+test("a tank member's refusal blocks the linked dispenser but not the lamp schedule", async (t) => {
+  const { f, pet, view, draft, report, at } = await paintedFixture(t);
+  await view("a", await draft());
+  await f.db.tx((sql) =>
+    recordObservation(
+      sql,
+      "a",
+      {
+        pet,
+        request: uuid(),
+        kind: "meal",
+        value: "观察到拒食",
+        member: "青团",
+      },
+      f.now,
+    ),
+  );
+  const held = await view();
+  assert.ok(held?.painted?.hold);
+  assert.equal(held.painted.recommended.smart.feed, false);
+  at("10:00");
+  f.advance(-5000);
+  await report();
+  f.advance(5000);
+  assert.equal((await report()).command, undefined);
+  assert.equal((await view())?.painted?.feeder?.active, false);
+  assert.equal((await view())?.enabled, true);
 });

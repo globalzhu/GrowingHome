@@ -19,10 +19,13 @@ import {
 import { equipment } from "../../services/api/equipment";
 import { unitKits } from "../../services/api/unit-kits";
 import { edgePoll, powerAdmin } from "../../services/api/unit-power";
+import { feederReport } from "../../services/api/unit-feeder";
 import { server } from "../../services/api/server";
 import { inviteDigest } from "../../services/api/mobile-trial";
 
 const gestures = process.argv.includes("--gestures");
+const smart = process.argv.includes("--smart");
+if (smart) assert.ok(process.argv.includes("--ios") && !gestures && process.env.GH_CAMERA_SIM);
 if (gestures) {
   assert.ok(process.argv.includes("--ios") && process.env.GH_CAMERA_SIM, "--gestures requires --ios and GH_CAMERA_SIM");
   assert.ok(!process.argv.includes("--portrait"), "Gesture checks use the landscape tank fixture");
@@ -116,9 +119,9 @@ await db.tx(async (sql) => {
       revision: 0,
       unit: {
         name: "摄像头验收缸",
-        species: "剃刀龟",
+        species: smart ? "东部锦龟" : "剃刀龟",
         age: "成年",
-        count: 2,
+        count: smart ? 3 : 2,
         container: "GH-002-0001",
         length: 160,
         width: 90,
@@ -144,6 +147,7 @@ await db.tx(async (sql) => {
       needs: [],
     },
   });
+  if (smart) await sql("update gh_trial_pets set species='东部锦龟' where id='razor'");
   await sql(
     "insert into gh_trial_pets(id,species,sort_order,content) select 'sibling',species,8,jsonb_set(content,'{name}',to_jsonb('同缸伙伴'::text)) from gh_trial_pets where id='razor'",
   );
@@ -342,12 +346,37 @@ async function powerFixture(adopter: string) {
     await powerAdmin("unitPowerAdopt", { ...c, body: { previous: null, adopter } });
     return { key: pair.key, parts: kit.parts };
   });
+  let feederKey: string | undefined;
+  const feederAsset = "fixture-feeder";
+  if (smart) await db.tx(async sql => {
+    const c = { ...fixtureAdmin(sql), params: { id: unit } };
+    await sql("insert into equipment_assets values($1,'GH-040',$2)", [feederAsset, JSON.stringify({
+      state: "installed", location: "摄像头验收缸 · 涂鸦喂食器 · fixture-usb",
+      inventory: { in_stock: true, condition: "normal" },
+    })]);
+    const pair = await powerAdmin("unitPowerFeederPair", {
+      ...c, body: { asset: feederAsset, device: "fixture-usb" },
+    });
+    assert.ok(pair && "key" in pair);
+    feederKey = pair.key;
+    await feederReport(sql, "Bearer " + feederKey, sample(c.now), c.now);
+    await powerAdmin("unitPowerFeederAction", { ...c, body: {
+      kind: "save", revision: 0, request: uuid(), confirmed: true, plan: {
+        seconds: 0.5, dailyLimit: 6, minGapMinutes: 0, weekdays: [1,2,3,4,5,6,7],
+        times: [], automatic: false, remote: true,
+      },
+    }});
+  });
+  function sample(at: number) {
+    return { v: 2, asset: feederAsset, at, pulse: 1, halfSecond: true, on: false };
+  }
   const states = [false, true, false, false];
   let receipt: { id: string; status: string } | undefined;
   let stop = false;
   let loop: Promise<void> | undefined;
   async function poll() {
     const at = Date.now();
+    if (feederKey) await db.tx(sql => feederReport(sql, "Bearer " + feederKey, sample(at), at));
     const { command } = await db.tx(sql => edgePoll(sql, "Bearer " + key,
       { device, at, states, heatReady: false, receipt }, at));
     receipt = undefined;
@@ -475,6 +504,27 @@ async function checkCamera() {
   }
   // Reuse the published camera, sibling pages and real relay without the
   // analysis, simulated strip or synchronized second viewer in the full run.
+  if (smart) {
+    await db.tx(sql => sql("update gh_trial_pets set adopter=$1 where id in ('razor','sibling')", [home.me.id]));
+    const power = await powerFixture(home.me.id);
+    edge = start();
+    await onAir();
+    await power.start();
+    try {
+      const run = await launchUI("testSmartCare");
+      const [result] = await once(run, "exit");
+      assert.equal(result, 0);
+      const [saved] = await db.tx(sql => sql("select data,enabled_by from gh_keeper_plans where kit_id=$1", [unit]));
+      assert.equal(saved.enabled_by, null);
+      assert.deepEqual([saved.data.mealAt, ...saved.data.smart.extraTimes], ["10:00","12:00","14:00","16:00"]);
+      assert.deepEqual(saved.data.smart.weekdays, [1,2,3,4,5,6]);
+      assert.equal(switchAttempts, 0);
+      console.log("PASS adopter opened the room plan, edited four daily portions and saved without arming hardware");
+    } finally {
+      assert.deepEqual((await power.close()).requests, []);
+    }
+    return;
+  }
   if (second) {
     await db.tx(async sql => {
       await sql(
@@ -986,7 +1036,7 @@ async function checkCamera() {
       const dialog = page.waitForEvent("dialog");
       const click = start.click();
       const prompt = await dialog;
-      assert.match(prompt.message(), /开启 S4 晒背灯.*手动关灯/);
+      assert.match(prompt.message(), /开启 S4 晒背灯.*智能饲养计划.*按时关灯/);
       await (confirmed ? prompt.accept() : prompt.dismiss());
       await click;
     }

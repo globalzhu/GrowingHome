@@ -97,19 +97,19 @@ struct KeeperPlanEditor: View {
       }
       VStack(alignment: .leading, spacing: 8) {
         CareDaylight(draft: draft).padding(.bottom, 8)
-        time("开灯", $draft.lightOn, icon: "sun.max.fill", id: "on")
+        careTime("开灯", $draft.lightOn, icon: "sun.max.fill", id: "on")
         Divider()
-        time("关灯", $draft.lightOff, icon: "moon.fill", id: "off")
+        careTime("关灯", $draft.lightOff, icon: "moon.fill", id: "off")
         if let notice = plan.baskingNotice {
           Text(notice).font(.footnote).foregroundStyle(PetPalette.secondary)
         }
         if plan.hasPump {
           Divider()
-          time("开启打氧泵", $draft.oxygenAt, icon: "bubbles.and.sparkles.fill", id: "oxygen")
+          careTime("开启打氧泵", $draft.oxygenAt, icon: "bubbles.and.sparkles.fill", id: "oxygen")
           Text("到点检查并按需开启，夜间不停氧。").font(.footnote).foregroundStyle(PetPalette.secondary)
         }
         Divider()
-        time("喂养观察", $draft.mealAt, icon: "fork.knife", id: "meal")
+        careTime("喂养观察", $draft.mealAt, icon: "fork.knife", id: "meal")
         Text("可选 06:00–22:00，光照 8–12 小时。喂养需人工完成。")
           .font(.footnote).foregroundStyle(draft.validTimes ? PetPalette.secondary : PetPalette.danger)
         Divider().padding(.vertical, 2)
@@ -120,26 +120,6 @@ struct KeeperPlanEditor: View {
           .frame(maxWidth: .infinity, alignment: .trailing)
       }.petPanel().disabled(locked)
     }
-  }
-
-  private func time(_ title: String, _ text: Binding<String>, icon: String, id: String) -> some View {
-    // Fixed day in Beijing. Neither travel nor DST on the phone shifts a unit's day.
-    let day = Date(timeIntervalSinceReferenceDate: -8 * 3600)
-    let selection = Binding<Date>(get: {
-      day.addingTimeInterval(Double((KeeperPlan.Draft.minutes(text.wrappedValue) ?? 480) * 60))
-    }, set: { date in
-      let minute = Int((date.timeIntervalSince(day) / 60).rounded())
-      text.wrappedValue = String(format: "%02d:%02d", minute / 60, minute % 60)
-    })
-    return DatePicker(selection: selection, in: day.addingTimeInterval(6 * 3600)...day.addingTimeInterval(22 * 3600),
-                      displayedComponents: .hourAndMinute) {
-      HStack(spacing: 8) {
-        Image(systemName: icon).foregroundStyle(PetPalette.accent).frame(width: 24).accessibilityHidden(true)
-        Text(title).font(.subheadline.weight(.medium)).fixedSize(horizontal: false, vertical: true)
-      }
-    }
-    .environment(\.timeZone, KeeperClock.zone).environment(\.locale, Locale(identifier: "zh_CN"))
-    .datePickerStyle(.compact).frame(minHeight: 44).accessibilityIdentifier("keeper.plan.time." + id)
   }
 
   private var assistant: some View {
@@ -246,4 +226,24 @@ struct KeeperPlanEditor: View {
     let edit: KeeperPlan.Edit = plan.canEdit ? .save(draft) : .suggest(draft.suggestion(pump: plan.hasPump))
     Task { await submit(edit); sending = false }
   }
+}
+
+func careTime(_ title: String, _ text: Binding<String>, icon: String, id: String) -> some View {
+  // Fixed day in Beijing. Neither travel nor DST on the phone shifts a unit's day.
+  let day = Date(timeIntervalSinceReferenceDate: -8 * 3600)
+  let selection = Binding<Date>(get: {
+    day.addingTimeInterval(Double((KeeperPlan.Draft.minutes(text.wrappedValue) ?? 480) * 60))
+  }, set: { date in
+    let minute = Int((date.timeIntervalSince(day) / 60).rounded())
+    text.wrappedValue = String(format: "%02d:%02d", minute / 60, minute % 60)
+  })
+  return DatePicker(selection: selection, in: day.addingTimeInterval(6 * 3600)...day.addingTimeInterval(22 * 3600),
+                    displayedComponents: .hourAndMinute) {
+    HStack(spacing: 8) {
+      Image(systemName: icon).foregroundStyle(PetPalette.accent).frame(width: 24).accessibilityHidden(true)
+      Text(title).font(.subheadline.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+    }
+  }
+  .environment(\.timeZone, KeeperClock.zone).environment(\.locale, Locale(identifier: "zh_CN"))
+  .datePickerStyle(.compact).frame(minHeight: 44).accessibilityIdentifier("keeper.plan.time." + id)
 }

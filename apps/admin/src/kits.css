@@ -239,6 +239,28 @@
   grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
   align-items: start;
 }
+.support dialog:has(.care-smart) {
+  width: min(780px, calc(100% - 28px));
+}
+.care-smart .care-edit {
+  grid-template-columns: repeat(auto-fit, minmax(min(198px, 100%), 1fr));
+}
+.support .care-smart textarea {
+  min-height: 62px;
+}
+.care-portions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  align-items: end;
+  gap: 8px;
+}
+.care-portions > div {
+  display: flex;
+  align-items: end;
+}
+.care-portions label {
+  flex: 1;
+}
 .care-execution,
 .care-assessment,
 .care-pending,

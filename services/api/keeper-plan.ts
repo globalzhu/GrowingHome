@@ -3,6 +3,7 @@ import {
   keeperPlanEdit,
   keeperAssessment,
   keeperSchedule,
+  storedSchedule,
   type KeeperSchedule,
   type KeeperPlanEdit,
   type KeeperPlanView,
@@ -20,6 +21,9 @@ import {
   validateTiming,
 } from "./keeper-routine";
 import { installed, outletReadings } from "./unit-power";
+import { publishedUnitCamera } from "./unit-live";
+import { syncSmartFeeder } from "./unit-feeder";
+import { feedingDays, paintedPlan, paintedRoutine } from "./painted-care";
 import { activeProfiles } from "./trial-people";
 
 export const petID = z.string().regex(/^[a-zA-Z0-9_-]{1,60}$/);
@@ -80,10 +84,20 @@ export async function access(
     r.states.every((x: unknown) => typeof x === "boolean"),
   );
   const ready = online && checked && r.kit_data.unit.purpose !== "bench";
+  const painted = await paintedPlan(
+    sql,
+    r,
+    ctx.fingerprint,
+    now,
+    ready,
+    viewer.admin || viewer.owner || canReview,
+  );
   const [pending] = await sql(
     `select * from gh_keeper_proposals
-    where kit_id=$1 and revision=$2 and binding=$3 and created_ms>$4`,
-    [kit, ctx.revision, ctx.fingerprint, now - DAY * 7],
+    where kit_id=$1 and revision=$2 and
+      (case when data ? 'smart' then binding=coalesce($5::text,binding) else binding=$3 end)
+      and created_ms>$4`,
+    [kit, ctx.revision, ctx.fingerprint, now - DAY * 7, painted?.token ?? null],
   );
   const [ai] = await sql(
     `select * from gh_keeper_assessments where kit_id=$1 and scope=$2`,
@@ -99,6 +113,7 @@ export async function access(
   );
   return {
     ...ctx,
+    painted,
     canEnable,
     canEdit,
     online,
@@ -133,6 +148,15 @@ function cause(ctx: Access) {
     return enabled
       ? "暂未收到新读数，恢复后不补发过期指令。"
       : "等候插排回报三路最新读数。";
+  if (enabled && ctx.schedule.smart && ctx.painted) {
+    if (!ctx.painted.baskReady)
+      return "晒背灯暂无有效读数，请现场核对灯具通断。";
+    if (
+      ctx.schedule.smart.feed &&
+      (!ctx.painted.feeder?.active || ctx.painted.hold)
+    )
+      return "灯泵按计划执行，联动投喂已暂停。请核对喂食器和进食记录。";
+  }
   if (enabled) return "按北京时间执行，人工操作优先。";
   if (pending) return "新安排等待认养人同意，当前计划保持不变。";
   if (!canEnable) return "启用设备需管理员或获设备授权的成员确认。";
@@ -153,8 +177,11 @@ function scheduleText(s: KeeperSchedule, wet: boolean) {
     "–" +
     s.lightOff +
     (wet ? "，打氧泵 " + s.oxygenAt : "") +
-    "，喂养观察 " +
-    s.mealAt +
+    (s.smart ? "，晒背 " + s.smart.baskOn + "–" + s.smart.baskOff : "") +
+    (s.smart?.feed
+      ? "，喂食器 " + feedingDays(s.smart.weekdays) + " "
+      : "，喂养观察 ") +
+    (s.smart?.feed ? [s.mealAt, ...s.smart.extraTimes].join("、") : s.mealAt) +
     "。"
   );
 }
@@ -202,9 +229,28 @@ async function applyPlan(
     ],
   );
   if (!updated.length) deny(409, "CONFLICT");
+  if (schedule.smart || ctx.schedule.smart) {
+    const meal = automaticBy && schedule.smart?.feed;
+    if (automaticBy && !ctx.painted?.baskReady) deny(409, "POWER_STALE");
+    if (meal && !ctx.painted?.feeder?.ready) deny(409, "FEEDER_UNSAFE");
+    await syncSmartFeeder(
+      sql,
+      kit,
+      now,
+      Number(updated[0].revision),
+      meal && schedule.smart
+        ? {
+            mealAt: schedule.mealAt,
+            extraTimes: schedule.smart.extraTimes,
+            weekdays: schedule.smart.weekdays,
+            feederRevision: ctx.painted!.feeder!.revision,
+          }
+        : null,
+    );
+  }
   await sql("delete from gh_keeper_proposals where kit_id=$1", [kit]);
   const detail =
-    scheduleText(schedule, unitFacts(r.kit_data).wet) +
+    scheduleText(schedule, unitFacts(r.kit_data, schedule).wet) +
     (automaticBy ? "从下一项开始执行。" : "自动执行已暂停。");
   await planEvent(sql, kit, now, title, detail);
   await log(
@@ -279,6 +325,12 @@ async function editPlan(
     if (!p || p.id !== edit.id) deny(409, "CONFLICT");
     if (edit.action === "withdraw" ? !withdrawable(v, p) : !canReview)
       deny(403, "FORBIDDEN");
+    if (
+      edit.action === "approve" &&
+      p.data.smart &&
+      edit.smartToken !== p.binding
+    )
+      deny(409, "CONFLICT");
     await log(
       sql,
       v.user,
@@ -307,7 +359,7 @@ async function editPlan(
       return planEvent(sql, kit, now, "认养人已同意", "等待其余认养人确认。");
     }
     if (p.automatic_by && !ready) deny(409, "POWER_STALE");
-    const proposed = validateTiming(keeperSchedule.parse(p.data));
+    const proposed = validateTiming(storedSchedule.parse(p.data));
     return applyPlan(
       sql,
       ctx,
@@ -320,8 +372,21 @@ async function editPlan(
       true,
     );
   }
-  if (!canEdit || (edit.action === "enable" && !canEnable))
+  const smart = edit.action === "smart";
+  if (
+    smart
+      ? !ctx.painted?.canEdit || (edit.start && !canEnable)
+      : !canEdit || (edit.action === "enable" && !canEnable)
+  )
     deny(403, "FORBIDDEN");
+  // A client unaware of S4 or the feeder must not overwrite or reactivate
+  // a combined plan through a simple lighting edit.
+  if (
+    ctx.schedule.smart &&
+    !smart &&
+    !(edit.action === "reset" && v.admin && !unitFacts(r.kit_data).painted)
+  )
+    deny(409, "CONFLICT");
   if (edit.approvalToken !== undefined && edit.approvalToken !== fingerprint)
     deny(409, "CONFLICT");
   if (p) deny(409, "CONFLICT");
@@ -330,7 +395,30 @@ async function editPlan(
   if (enable && !ready) deny(409, "POWER_STALE");
   let data: KeeperSchedule | null = enable && r.schedule ? ctx.schedule : null;
   let rationale = enable ? (r.rationale ?? "") : "";
-  if (edit.action === "save") {
+  if (smart) {
+    const {
+      action,
+      approvalToken,
+      smartToken,
+      revision,
+      start,
+      confirmed,
+      ...fields
+    } = edit;
+    if (smartToken !== ctx.painted?.token) deny(409, "CONFLICT");
+    if (start && !confirmed) deny(422, "INPUT");
+    if (start && !ctx.painted.baskReady) deny(409, "POWER_STALE");
+    if (start && fields.smart.feed && !ctx.painted.feeder?.ready)
+      deny(409, "FEEDER_UNSAFE");
+    data = validateTiming(storedSchedule.parse(fields));
+    rationale =
+      "东锦白天活动，上岸晒背调节体温，夜间关灯休息。" +
+      (fields.smart.feed
+        ? "启用后替换原定时，关闭远程手喂，所选日期每天投喂 " +
+          (1 + fields.smart.extraTimes.length) +
+          " 次。"
+        : "不接管独立喂食计划，已关联的投喂会暂停。");
+  } else if (edit.action === "save") {
     const { action, approvalToken, assessmentAt, revision, ...fields } = edit;
     data = validateTiming(keeperSchedule.parse(fields));
     if (assessmentAt !== undefined) {
@@ -347,13 +435,17 @@ async function editPlan(
   }
   // Pre-v36 clients had no automatic-save warning. Never grant a switch
   // action based solely on an older client's unbound edit.
-  const automaticBy =
-    enable ||
-    (!reviewers.length &&
-      canEnable &&
-      edit.approvalToken &&
-      ctx.checked &&
-      r.kit_data.unit.purpose !== "bench")
+  const automaticBy = smart
+    ? edit.start
+      ? actor
+      : null
+    : enable ||
+        (!ctx.schedule.smart &&
+          !reviewers.length &&
+          canEnable &&
+          edit.approvalToken &&
+          ctx.checked &&
+          r.kit_data.unit.purpose !== "bench")
       ? actor
       : null;
   const votes = canReview ? [actor] : [];
@@ -374,7 +466,7 @@ async function editPlan(
         kit,
         id,
         revision,
-        fingerprint,
+        smart ? edit.smartToken : fingerprint,
         actor,
         now,
         JSON.stringify(proposed),
@@ -389,7 +481,8 @@ async function editPlan(
       kit,
       now,
       "等待认养人同意",
-      scheduleText(proposed, unitFacts(r.kit_data).wet) + "原计划保持不变。",
+      scheduleText(proposed, unitFacts(r.kit_data, proposed).wet) +
+        "原计划保持不变。",
     );
   }
   return applyPlan(
@@ -397,11 +490,15 @@ async function editPlan(
     ctx,
     v,
     now,
-    enable
-      ? "启用自动执行"
-      : edit.action === "reset"
-        ? "恢复关爱建议"
-        : "调整关爱计划",
+    smart
+      ? edit.start
+        ? "启用智能饲养计划"
+        : "保存智能饲养计划"
+      : enable
+        ? "启用自动执行"
+        : edit.action === "reset"
+          ? "恢复关爱建议"
+          : "调整关爱计划",
     data,
     rationale,
     automaticBy,
@@ -415,9 +512,11 @@ function agenda(
   archive: KeeperArchive | null,
   now: number,
   enabled: boolean,
+  painted: Access["painted"],
 ) {
   const { species, age, turtle, fish, young, adult, wet } = unitFacts(
     r.kit_data,
+    s,
   );
   const basis = [
     species + " · " + age + " · 同单元共享一份计划",
@@ -467,8 +566,18 @@ function agenda(
         "近一小时水温记录 " + archive.waterC.toFixed(1) + " °C，仅供观察。",
       );
   }
-  basis.push(food);
-  if (wet)
+  const routine = s.smart
+    ? (painted ?? paintedRoutine(r.kit_data, !!refused.length))
+    : null;
+  if (routine)
+    basis.push(
+      routine.lightReason,
+      routine.baskReason,
+      routine.oxygenReason,
+      routine.feedReason,
+    );
+  else basis.push(food);
+  if (wet && !routine)
     basis.push(
       "未接入溶氧监测，打氧泵到点只检查并按需开启，不在夜间自动停氧。",
     );
@@ -477,19 +586,40 @@ function agenda(
     title: t.title,
     mode: enabled ? "设备自动" : "待启用",
     detail:
-      t.outlet === 2
-        ? "已开则不重复操作，夜间不自动停氧。"
-        : t.on
-          ? "仅控制照明插孔，请确认灯具适合本单元。"
-          : "仅关闭照明，其他插孔保持原状。",
+      t.outlet === 4
+        ? t.on
+          ? "只开启晒背灯，请实测晒台温度，核对防过热保护。"
+          : "只关闭晒背灯，保留其他插孔的状态。"
+        : t.outlet === 2
+          ? "已开则不重复操作，夜间不自动停氧。"
+          : t.on
+            ? "仅控制照明插孔，请确认灯具适合本单元。"
+            : "仅关闭照明，其他插孔保持原状。",
   }));
   tasks.push(
-    {
-      time: s.mealAt,
-      title: "喂养与进食观察",
-      detail: food + " 此处仅安排观察，不触发投喂。定时喂食以喂食器的独立计划为准。",
-      mode: "人工",
-    },
+    ...(s.smart?.feed
+      ? [s.mealAt, ...s.smart.extraTimes].map((time) => ({
+          time,
+          title: "喂食器 · " + feedingDays(s.smart!.weekdays),
+          detail: "关停回执不代表已出粮，请逐只观察进食，及时清理残饵。",
+          mode: !enabled
+            ? "待启用"
+            : !painted
+              ? "按计划"
+              : painted.feeder?.active && !painted.hold
+                ? "设备自动"
+                : "未联动",
+        }))
+      : [
+          {
+            time: s.mealAt,
+            title: "喂养与进食观察",
+            detail:
+              food +
+              " 此处仅安排观察，不触发投喂。定时喂食以喂食器的独立计划为准。",
+            mode: "人工",
+          },
+        ]),
     {
       time: "16:00",
       title: wet ? "水温与环境巡查" : "环境巡查",
@@ -545,7 +675,7 @@ async function view(
   const p = ctx.pending;
   const pending = p
     ? {
-        ...keeperSchedule.parse(p.data),
+        ...storedSchedule.parse(p.data),
         id: String(p.id),
         at: Number(p.created_ms),
         approved: p.approvals.length,
@@ -573,7 +703,7 @@ async function view(
       canSuggest: !canEdit,
       reason: cause(ctx),
       ready: ctx.ready,
-      hasPump: unitFacts(r.kit_data).wet,
+      hasPump: unitFacts(r.kit_data, schedule).wet,
       observedAt: Number(r.observed_ms) || null,
       outlets: r.strip
         ? (await outletReadings(sql, r, online)).map((o) => ({
@@ -587,8 +717,9 @@ async function view(
       assessment: ctx.assessment,
       assessmentCurrent: ctx.assessmentCurrent,
       pending,
+      painted: ctx.painted,
       ...schedule,
-      ...agenda(r, schedule, archive, now, enabled),
+      ...agenda(r, schedule, archive, now, enabled, ctx.painted),
       history,
       suggestions,
     },
@@ -628,12 +759,25 @@ export async function mobilePlan(
   now: number,
   post = false,
 ) {
-  const { pet, kit, ...change } = z
-    .object({ pet: petID, kit: z.string().optional() })
+  const { pet, kit, channel, ...change } = z
+    .object({
+      pet: petID,
+      kit: z.string().optional(),
+      channel: z.uuid().optional(),
+    })
     .passthrough()
     .parse(raw);
   const a = await mobileAccess(sql, user, pet);
-  if (!a) {
+  if (
+    !a ||
+    (channel &&
+      !(
+        await sql(
+          `select 1 from (${publishedUnitCamera}) l where l.kit_id=$2 and l.channel=$3`,
+          [pet, a.kit, channel],
+        )
+      ).length)
+  ) {
     if (post) deny(403, "FORBIDDEN");
     return { plan: null };
   }

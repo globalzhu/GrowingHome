@@ -96,7 +96,7 @@ export function UnitPower({ desk, unit }: { desk: Desk; unit: string }) {
       !window.confirm(
         o.on
           ? "确认关闭 S4 晒背灯？"
-          : "确认开启 S4 晒背灯？照明计划不会关闭晒背灯，请记得手动关灯。",
+          : "确认开启 S4 晒背灯？请核对智能饲养计划和现场关断保护，确保按时关灯。",
       )
     )
       return;

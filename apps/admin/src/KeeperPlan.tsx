@@ -14,6 +14,12 @@ import {
 
 function confirmation(action: KeeperPlanEdit["action"], plan: Plan | null) {
   switch (action) {
+    case "smart":
+      if (plan?.pending)
+        return "智能饲养计划已提交，等待认养人同意。现行计划保持不变。";
+      return plan?.enabled
+        ? "智能饲养计划已启用。请在「设备开关」核对实际投喂记录。"
+        : "智能饲养计划已保存，自动执行已暂停。请核对现场灯具开关。";
     case "save":
     case "reset":
       if (plan?.pending)
@@ -40,6 +46,11 @@ function confirmation(action: KeeperPlanEdit["action"], plan: Plan | null) {
 const errors: Record<string, string> = {
   CONFLICT: "计划、成员或设备信息已变化，请刷新并重新核对。",
   POWER_STALE: "设备暂不满足执行条件，请刷新查看原因。",
+  FEEDER_STALE: "喂食器设置已经变化，请刷新后再次核对。",
+  FEEDER_PLAN: "请核对投喂时间及喂食器的每日上限。",
+  FEEDER_GAP: "两份投喂间隔过短，请核对最短间隔设置。",
+  FEEDER_UNSAFE:
+    "喂食器暂不满足联动条件，请复核现场记录及「设备开关」中的设置。",
   FORBIDDEN: "当前没有此操作的权限，请刷新核对。",
   INPUT: "请核对时间、光照时长和备注字数。",
   SLOW_DOWN: "操作较频繁，请稍后再试。每个单元每分钟可分析一次。",
@@ -153,7 +164,15 @@ function Panel({ desk, unit }: { desk: Desk; unit: string }) {
     } catch (e) {
       if (id !== generation.current) return;
       const code = (e as Error).message;
-      if (["CONFLICT", "POWER_STALE", "FORBIDDEN"].includes(code)) {
+      if (
+        [
+          "CONFLICT",
+          "POWER_STALE",
+          "FEEDER_STALE",
+          "FEEDER_UNSAFE",
+          "FORBIDDEN",
+        ].includes(code)
+      ) {
         show(undefined);
         setView(undefined);
       }

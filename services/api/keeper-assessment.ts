@@ -128,7 +128,15 @@ export async function prepareAssessment(
     frame,
     facts,
     count: row.unit.count,
-    schedule: ctx.schedule,
+    // The observation model only understands a basic reminder schedule.
+    // It must not receive or produce a feeder authorization.
+    schedule: {
+      lightOn: ctx.schedule.lightOn,
+      lightOff: ctx.schedule.lightOff,
+      oxygenAt: ctx.schedule.oxygenAt,
+      mealAt: ctx.schedule.mealAt,
+      note: ctx.schedule.note,
+    },
     reference: speciesReference(facts.species),
     history: await measurements(sql, pet, kit, now),
   };

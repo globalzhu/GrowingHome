@@ -30,6 +30,38 @@ private final class FeedFixture: URLProtocol {
             precondition(request.httpMethod == "POST")
             precondition(request.value(forHTTPHeaderField:"Origin") == PetService.origin)
             payload = "{\"token\":\"sample\",\"home\":" + home + "}"
+        case "/app/v1/keeper/plan":
+            let room = "9e0b29ac-ef1c-464c-961f-aa61cf9679cc"
+            precondition(request.value(forHTTPHeaderField:"Authorization") == "Bearer sample")
+            if request.httpMethod == "POST" {
+                let body = jsonBody(request)
+                precondition(body["channel"] as? String == room && body["pet"] as? String == "one")
+                precondition(body["kit"] as? String == "k" && body["revision"] as? Int == 3)
+                precondition(body["action"] as? String == "smart" && body["smartToken"] as? String == "devices")
+                precondition(body["approvalToken"] as? String == "plan" && body["mealAt"] as? String == "10:00")
+                precondition(body["confirmed"] as? Bool == true && body["start"] as? Bool == true)
+                let smart = body["smart"] as! [String: Any]
+                precondition(Set(smart.keys) == ["feed","baskOn","baskOff","weekdays","extraTimes"])
+                precondition(smart["extraTimes"] as? [String] == ["12:00","14:00","16:00"])
+                precondition(smart["weekdays"] as? [Int] == [1,2,3,4,5,6,7] && smart["feed"] as? Bool == true)
+                payload = #"{"plan":null}"#
+            } else {
+                precondition(url.query == "pet=one&channel=" + room)
+                payload = #"""
+                  {"plan":{"kit":"k","unit":"缸","species":"东部锦龟","age":"成龟","revision":3,"enabled":false,
+                    "canEdit":true,"canEnable":true,"canSuggest":false,"online":true,"ready":true,"hasPump":true,
+                    "requiresConsent":true,"canReview":true,"canAssess":true,"assessmentCurrent":false,
+                    "approvalToken":"plan","outlets":[],"reason":"","basis":[],"tasks":[],"history":[],"suggestions":[],
+                    "lightOn":"08:00","lightOff":"20:00","mealAt":"11:00","oxygenAt":"06:00","note":"",
+                    "painted":{"canEdit":true,"token":"devices","hold":false,"baskReady":true,
+                      "lightReason":"","baskReason":"","oxygenReason":"","feedReason":"",
+                      "recommended":{"lightOn":"08:00","lightOff":"20:00","mealAt":"10:00","oxygenAt":"06:00",
+                        "smart":{"feed":true,"baskOn":"09:00","baskOff":"19:00","weekdays":[1,2,3,4,5,6,7],
+                                 "extraTimes":["12:00","14:00","16:00"]}},
+                      "feeder":{"ready":true,"linked":false,"active":false,"automatic":false,"seconds":0.5,
+                                "dailyLimit":4,"minGapMinutes":90,"reason":"","times":[],"weekdays":[]}}}}
+                  """#
+            }
         case "/app/v1/unit-power/feeder":
             precondition(request.httpMethod == "POST" && request.value(forHTTPHeaderField:"Authorization") == "Bearer sample")
             precondition(url.query == "pet=one&channel=9e0b29ac-ef1c-464c-961f-aa61cf9679cc")
@@ -159,6 +191,24 @@ private final class ScaleFeedFixture: URLProtocol {
         config.protocolClasses = [FeedFixture.self]
         let service = PetService(configuration:config)
         let channel = "9e0b29ac-ef1c-464c-961f-aa61cf9679cc"
+        let care = try await service.keeperPlan(pet: "one", token: "sample", channel: channel)!
+        let preset = care.painted!.recommended
+        let clock = preset.draft(note: care.note)
+        let dispenser = care.painted!.feeder!
+        precondition(care.smart == nil && preset.smart.issue(clock, feeder: dispenser) == nil)
+        precondition(preset.smart.portions == 4 && dispenser.dailyTarget(4).contains("2 秒"))
+        precondition(preset.smart.times(clock) == ["10:00", "12:00", "14:00", "16:00"])
+        for extra in [["10:59"], ["11:20"], ["19:00"], ["12:00", "11:30"], ["12:00","14:00","16:00","18:00"]] {
+            var draft = preset.smart
+            draft.extraTimes = extra
+            precondition(draft.issue(clock, feeder: dispenser) != nil)
+        }
+        let single = try JSONDecoder().decode(KeeperPlan.Smart.self, from: Data(
+            #"{"feed":true,"baskOn":"09:00","baskOff":"19:00","weekdays":[1]}"#.utf8))
+        precondition(single.extraTimes.isEmpty && single.portions == 1)
+        _ = try await service.changePlan(pet: "one", token: "sample", plan: care,
+            edit: .smart(clock, preset.smart, start: true), channel: channel)
+        print("PASS: owner plan scopes four calibrated pulses to a room, enforces daylight and minimum intervals")
         let unit = try await service.powerUnit(pet: "one", channel: channel, token: "sample")!
         precondition(unit.observed == 1_797_212_812_345)
         precondition(unit.feeder == nil, "Older room responses omit feeder telemetry")

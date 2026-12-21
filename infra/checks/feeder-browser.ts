@@ -7,6 +7,7 @@ import { chromium, type Browser } from "playwright-core";
 import { build } from "vite";
 import { operations } from "../../packages/contracts/operations";
 import { feederReport } from "../../services/api/unit-feeder";
+import { edgePoll } from "../../services/api/unit-power";
 import { nonce, uuid } from "../../services/api/base";
 import { database } from "../../services/api/db";
 import { server } from "../../services/api/server";
@@ -111,9 +112,9 @@ try {
     unit: {
       name,
       container: "GH-002-0001",
-      species: "剃刀龟",
+      species: "东部锦龟",
       age: "成年",
-      count: 1,
+      count: 3,
       purpose: "occupied",
       habitat: "water",
       length: 60,
@@ -353,9 +354,130 @@ try {
   await rows.first().getByText("1037 毫秒").waitFor();
   await button("收起记录").click();
   assert.equal(await rows.count(), 1);
+
+  // Add a simulated four-outlet strip to the same in-memory enclosure. The
+  // earlier emergency stop must prevent the smart schedule taking over food.
+  const strip = "fixture-strip";
+  const assets = ["heat", "air", "lamp"];
+  const baskingAsset = "basking";
+  const relay = "test-relay";
+  await db.tx(async (sql) => {
+    const parts = [strip, ...assets, baskingAsset];
+    for (const [i, id] of parts.entries()) {
+      const plan = ["GH-039", "GH-027", "GH-044", "GH-045", "GH-030"][i];
+      await sql(
+        "insert into equipment_plans values($1,1,'{}') on conflict do nothing",
+        [plan],
+      );
+      const location = i
+        ? `${name} · 排插 ${strip} · 插孔 ${i} · 涂鸦 ${relay} / switch_${i}`
+        : name + " · 涂鸦 CT3AM · " + relay;
+      await sql("insert into equipment_assets values($1,$2,$3)", [
+        id,
+        plan,
+        JSON.stringify({
+          state: "installed",
+          location,
+          inventory: { in_stock: true, condition: "normal" },
+        }),
+      ]);
+    }
+    await sql(
+      "update gh_unit_kits set data=jsonb_set(data,'{parts}',$2::jsonb) where id=$1",
+      [kit, JSON.stringify(parts.map((asset) => ({ asset, role: "use" })))],
+    );
+  });
+  const power = await setup("unitPowerPair", {
+    strip,
+    assets,
+    baskingAsset,
+    device: relay,
+  });
+  now = Math.max(Date.now(), now + 1);
+  const sample = await db.tx((sql) =>
+    edgePoll(
+      sql,
+      "Bearer " + power.key,
+      {
+        device: relay,
+        at: now,
+        heatReady: false,
+        states: [true, false, true, false],
+      },
+      now,
+    ),
+  );
+  assert.equal(sample.command, null);
+  await page.getByText("小比兜 · 关爱计划", { exact: true }).click();
+  await button("智能饲养计划").click();
+  const dialog = page.getByRole("dialog", { name: "智能饲养计划" });
+  const start = dialog.getByLabel("变更生效后自动执行");
+  const saveSmart = dialog.getByRole("button", { name: "保存并启用" });
+  const checked = dialog.getByLabel(/我已核对插孔/);
+  await start.check();
+  await dialog.getByLabel("联动喂食器").check();
+  assert.ok(await checked.isDisabled());
+  assert.ok(await saveSmart.isDisabled());
+  await dialog.getByRole("button", { name: "取消" }).click();
+  await report();
+  await button("喂食设置").click();
+  await half.check();
+  await panel.getByLabel("允许远程喂食").check();
+  await consent.check();
+  await enable.click();
+  await panel.getByText("设置已保存。").waitFor();
+  await button("刷新计划与记录").click();
+  await button("智能饲养计划").click();
+  await start.check();
+  await dialog.getByLabel("联动喂食器").check();
+  await dialog.locator('[name="baskOff"]').fill("09:30");
+  await dialog.getByText(/至少持续 1 小时/).waitFor();
+  assert.ok(await saveSmart.isDisabled());
+  await dialog.locator('[name="baskOff"]').fill("18:30");
+  await dialog.getByText(/全缸分 4 小份.*每次 0.5 秒.*电机共 2 秒/).waitFor();
+  await dialog.getByRole("button", { name: "移除第 4 份" }).click();
+  await dialog.getByRole("button", { name: "添加一份" }).click();
+  const last = dialog.getByLabel("第 4 份", { exact: true });
+  await last.fill("14:45");
+  await dialog.getByText(/请按先后顺序安排/).waitFor();
+  assert.ok(await saveSmart.isDisabled());
+  await last.fill("16:30");
+  await checked.check();
+  await dialog.getByRole("button", { name: "周三" }).click();
+  assert.ok(!(await checked.isChecked()));
+  assert.ok(await saveSmart.isDisabled());
+  await checked.check();
+  const [changed] = await Promise.all([
+    page.waitForResponse(
+      (r) =>
+        r.url() === host + path("keeperPlanEdit") &&
+        r.request().method() === "POST",
+    ),
+    saveSmart.click(),
+  ]);
+  assert.equal(changed.status(), 200);
+  const { plan: keeper } = await changed.json();
+  assert.equal(keeper.enabled, true);
+  assert.equal(keeper.smart.baskOff, "18:30");
+  assert.deepEqual(keeper.smart.weekdays, [1, 2, 4, 5, 6, 7]);
+  assert.deepEqual(
+    [keeper.mealAt, ...keeper.smart.extraTimes],
+    ["10:00", "12:00", "14:00", "16:30"],
+  );
+  assert.ok(keeper.painted.feeder.active);
+  await button("调整智能计划").waitFor();
+  assert.equal(await button("调整关爱计划").count(), 0);
+  await panel.getByText(/智能饲养计划已关联.*联动已启用/).waitFor();
+  await button("暂停自动执行").click();
+  await panel.getByText(/智能饲养计划已关联.*联动已暂停/).waitFor();
+  await button("启用自动执行").click();
+  assert.equal(await dialog.locator('[name="baskOff"]').inputValue(), "18:30");
+  assert.equal(await last.inputValue(), "16:30");
+  assert.ok(await saveSmart.isDisabled());
+  await dialog.getByRole("button", { name: "取消" }).click();
   assert.deepEqual(errors, []);
   console.log(
-    "PASS isolated feeder setup, 1 s and 0.5 s targets, quota, stop, Beijing millisecond readbacks, missing samples and cursor navigation",
+    "PASS isolated feeder setup, 1 s and 0.5 s targets, quota, stop, Beijing millisecond readbacks, missing samples, cursor navigation and smart schedule takeover",
   );
 } finally {
   await browser?.close();

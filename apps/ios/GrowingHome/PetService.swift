@@ -576,6 +576,102 @@ struct KeeperPlan: Decodable {
       summary(pump: pump) + (note.isEmpty ? "" : "\n" + note)
     }
   }
+  struct Smart: Codable, Equatable {
+    var baskOn, baskOff: String
+    var weekdays: [Int]
+    var extraTimes: [String]
+    var feed: Bool
+
+    init(from decoder: Decoder) throws {
+      let data = try decoder.container(keyedBy: CodingKeys.self)
+      baskOn = try data.decode(String.self, forKey: .baskOn)
+      baskOff = try data.decode(String.self, forKey: .baskOff)
+      weekdays = try data.decode([Int].self, forKey: .weekdays)
+      extraTimes = try data.decodeIfPresent([String].self, forKey: .extraTimes) ?? []
+      feed = try data.decode(Bool.self, forKey: .feed)
+    }
+    var portions: Int { 1 + extraTimes.count }
+    func times(_ draft: Draft) -> [String] { [draft.mealAt] + extraTimes }
+    func mealLabel(_ draft: Draft) -> String {
+      guard feed else { return "仅观察 · " + draft.mealAt }
+      return Self.dayLabel(weekdays) + " " + times(draft).joined(separator: "、")
+    }
+    static let days = ["一", "二", "三", "四", "五", "六", "日"]
+    static func dayLabel(_ days: [Int]) -> String {
+      if Set(days) == Set(1...7) { return "每天" }
+      if days.isEmpty { return "未选日期" }
+      return "周" + days.sorted().compactMap { (1...7).contains($0) ? Self.days[$0 - 1] : nil }.joined(separator: "、")
+    }
+    func issue(_ draft: Draft, feeder: Painted.Feeder? = nil) -> String? {
+      guard draft.validTimes, let on = Draft.minutes(draft.lightOn), let off = Draft.minutes(draft.lightOff),
+            off - on >= 600 else { return "请在 06:00–22:00 之间安排 10–12 小时照明。" }
+      guard let start = Draft.minutes(baskOn), let end = Draft.minutes(baskOff),
+            on <= start, end <= off, end - start >= 60 else { return "请在照明时段内安排至少 1 小时晒背。" }
+      if feed {
+        let limit = feeder?.portionLimit ?? 4
+        let gap = max(60, feeder?.minGapMinutes ?? 60)
+        guard portions <= limit else { return "该喂食器每天最多允许投喂 \(limit) 次。" }
+        var previous: Int?
+        for time in times(draft) {
+          guard let minute = Draft.minutes(time), minute >= start, minute < end else {
+            return "请把每次投喂安排在晒背灯开启后、关闭前。"
+          }
+          if let previous, minute - previous < gap {
+            return "请按先后顺序安排投喂，至少间隔 \(gap) 分钟。"
+          }
+          previous = minute
+        }
+      }
+      guard !weekdays.isEmpty, Set(weekdays).count == weekdays.count,
+            weekdays.allSatisfy({ (1...7).contains($0) }) else { return "请至少选择一个投喂日。" }
+      return nil
+    }
+    func summary(_ draft: Draft) -> String {
+      let food = feed ? mealLabel(draft) + " 投喂" : "\(draft.mealAt) 观察进食，不联动喂食器"
+      return "照明 \(draft.lightOn)–\(draft.lightOff) · 晒背 \(baskOn)–\(baskOff)\n"
+        + "\(draft.oxygenAt) 检查并按需开启氧气泵，夜间不停氧\n" + food
+    }
+  }
+  struct Painted: Decodable {
+    struct Recommended: Decodable {
+      let lightOn, lightOff, mealAt, oxygenAt: String
+      let smart: Smart
+      func draft(note: String) -> Draft {
+        Draft(lightOn: lightOn, lightOff: lightOff, mealAt: mealAt, oxygenAt: oxygenAt, note: note)
+      }
+    }
+    struct Feeder: Decodable {
+      let ready, linked, active, automatic: Bool
+      let dailyLimit, minGapMinutes: Int?
+      let reason: String
+      let seconds: Double?
+      let times: [String]
+      let weekdays: [Int]
+      var portionLimit: Int {
+        guard let dailyLimit, dailyLimit > 0 else { return 4 }
+        return min(4, dailyLimit)
+      }
+      var duration: String? {
+        switch seconds {
+        case 0.5: "0.5 秒"
+        case 1: "1 秒"
+        default: nil
+        }
+      }
+      func dailyTarget(_ portions: Int) -> String {
+        guard let duration, let seconds else { return "投喂时长待核实" }
+        let total = (Double(portions) * seconds).formatted(.number.precision(.fractionLength(0...1)))
+        return "每次 \(duration) × \(portions) 次 · 当日电机共 \(total) 秒"
+      }
+      var schedule: String {
+        automatic ? Smart.dayLabel(weekdays) + " " + times.joined(separator: "、") : "定时喂食已暂停"
+      }
+    }
+    let canEdit, hold, baskReady: Bool
+    let token, lightReason, baskReason, oxygenReason, feedReason: String
+    let recommended: Recommended
+    let feeder: Feeder?
+  }
   struct Preview: Decodable {
     let lightOn, lightOff, mealAt, oxygenAt, note, explanation, model: String
     var draft: Draft { Draft(lightOn: lightOn, lightOff: lightOff, mealAt: mealAt, oxygenAt: oxygenAt, note: note) }
@@ -585,6 +681,7 @@ struct KeeperPlan: Decodable {
     let at: Double
     let approved, required: Int
     let canApprove, canWithdraw, automatic: Bool
+    let smart: Smart?
     var draft: Draft { Draft(lightOn: lightOn, lightOff: lightOff, mealAt: mealAt, oxygenAt: oxygenAt, note: note) }
   }
   struct Assessment: Decodable {
@@ -596,6 +693,7 @@ struct KeeperPlan: Decodable {
   }
   enum Edit {
     case assess, save(Draft), adopt(Assessment), enable, pause, reset, suggest(String), resolve(String)
+    case smart(Draft, Smart, start: Bool)
     case approve(Pending), reject(Pending), withdraw(Pending)
   }
   let kit, unit, species, age: String
@@ -603,11 +701,13 @@ struct KeeperPlan: Decodable {
   let enabled, canEdit, canEnable, canSuggest, online, ready, hasPump: Bool
   let requiresConsent, canReview, canAssess, assessmentCurrent: Bool
   let pending: Pending?
+  let smart: Smart?
+  let painted: Painted?
   let assessment: Assessment?
   let observedAt: Double?
   let outlets: [Outlet]
   let approvalToken: String?
-  var mayStart: Bool { canEnable && ready && online && !enabled && pending == nil && approvalToken?.isEmpty == false }
+  var mayStart: Bool { smart == nil && canEnable && ready && online && !enabled && pending == nil && approvalToken?.isEmpty == false }
   let reason: String
   let basis: [String]
   let lightOn, lightOff, mealAt, oxygenAt, note: String
@@ -616,8 +716,17 @@ struct KeeperPlan: Decodable {
   let suggestions: [Suggestion]
   var draft: Draft { Draft(lightOn: lightOn, lightOff: lightOff, mealAt: mealAt, oxygenAt: oxygenAt, note: note) }
   var baskingNotice: String? {
-    guard outlets.contains(where: { $0.outlet == 4 }) else { return nil }
+    guard smart == nil, outlets.contains(where: { $0.outlet == 4 }) else { return nil }
     return "照明计划只控制 S3 照明灯。S4 晒背灯需手动开关。"
+  }
+  func startIssue(_ settings: Smart) -> String? {
+    guard canEnable else { return "你可以调整并保存计划，启用设备还需管理员授权。" }
+    guard ready, online, painted?.baskReady == true else { return "请先核对插排和晒背灯安装情况，等待读数更新。" }
+    guard settings.feed else { return nil }
+    guard painted?.hold == false else { return "近两天有拒食记录，暂缓自动投喂。请先核对个体情况。" }
+    guard let feeder = painted?.feeder else { return "请管理员先配置并校准喂食器。" }
+    guard feeder.ready, feeder.duration != nil else { return feeder.reason.isEmpty ? "请管理员核对喂食器状态和时长。" : feeder.reason }
+    return nil
   }
   var saveImpact: String {
     if !canEdit { return "提交给照护者审核，现有计划保持不变。" }
@@ -805,9 +914,10 @@ final class PetService: NSObject, URLSessionTaskDelegate {
     return try JSONDecoder().decode(KeeperGrowthPage.self, from: data)
   }
   private struct PlanResponse: Decodable { let plan: KeeperPlan? }
-  func keeperPlan(pet: String, token: String) async throws -> KeeperPlan? {
+  func keeperPlan(pet: String, token: String, channel: String? = nil) async throws -> KeeperPlan? {
     guard pet.wholeMatch(of: #/[a-zA-Z0-9_-]{1,60}/#) != nil else { throw Issue.api("INPUT") }
-    let data = try await send("keeper/plan?pet=" + pet, token: token)
+    let scope = try channel.map { try powerScope(pet: pet, channel: $0) } ?? "?pet=" + pet
+    let data = try await send("keeper/plan" + scope, token: token)
     return try JSONDecoder().decode(PlanResponse.self, from: data).plan
   }
   func assessPlan(pet: String, token: String, plan: KeeperPlan) async throws -> KeeperPlan? {
@@ -816,13 +926,17 @@ final class PetService: NSObject, URLSessionTaskDelegate {
     let data = try await send("keeper/plan/assess", token: token, encoded: JSONEncoder().encode(body))
     return try JSONDecoder().decode(PlanResponse.self, from: data).plan
   }
-  func changePlan(pet: String, token: String, plan: KeeperPlan, edit: KeeperPlan.Edit) async throws -> KeeperPlan? {
+  func changePlan(pet: String, token: String, plan: KeeperPlan, edit: KeeperPlan.Edit,
+                  channel: String? = nil) async throws -> KeeperPlan? {
     struct Body: Encodable {
       let pet, kit: String
       let revision: Int
       var action: String
       var lightOn, lightOff, mealAt, oxygenAt, note, id, approvalToken: String?
       var assessmentAt: Double?
+      var channel, smartToken: String?
+      var smart: KeeperPlan.Smart?
+      var start, confirmed: Bool?
       mutating func save(_ draft: KeeperPlan.Draft, token: String?) throws {
         guard draft.validTimes, draft.note.utf16.count <= 180 else { throw Issue.api("INPUT") }
         action = "save"; approvalToken = token
@@ -830,9 +944,15 @@ final class PetService: NSObject, URLSessionTaskDelegate {
         mealAt = draft.mealAt; oxygenAt = draft.oxygenAt; note = draft.note
       }
     }
-    var body = Body(pet: pet, kit: plan.kit, revision: plan.revision, action: "")
+    var body = Body(pet: pet, kit: plan.kit, revision: plan.revision, action: "", channel: channel)
     switch edit {
     case .assess: throw Issue.api("INPUT")
+    case .smart(let draft, let smart, let start):
+      guard let painted = plan.painted, painted.canEdit, plan.pending == nil, plan.approvalToken != nil,
+            smart.issue(draft, feeder: painted.feeder) == nil, !start || plan.startIssue(smart) == nil else { throw Issue.api("INPUT") }
+      try body.save(draft, token: plan.approvalToken)
+      body.action = "smart"; body.smart = smart; body.smartToken = painted.token
+      body.start = start; body.confirmed = start
     case .save(let draft):
       try body.save(draft, token: plan.approvalToken)
     case .adopt(let analysis):
@@ -845,7 +965,12 @@ final class PetService: NSObject, URLSessionTaskDelegate {
       body.action = "enable"; body.approvalToken = plan.approvalToken
     case .pause: body.action = "pause"
     case .reset: body.action = "reset"; body.approvalToken = plan.approvalToken
-    case .approve(let pending): body.action = "approve"; body.id = pending.id
+    case .approve(let pending):
+      body.action = "approve"; body.id = pending.id
+      if pending.smart != nil {
+        guard let painted = plan.painted else { throw Issue.api("CONFLICT") }
+        body.smartToken = painted.token
+      }
     case .reject(let pending): body.action = "reject"; body.id = pending.id
     case .withdraw(let pending): body.action = "withdraw"; body.id = pending.id
     case .suggest(let note): body.action = "suggest"; body.note = note

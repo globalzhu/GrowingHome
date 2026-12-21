@@ -301,6 +301,11 @@ function Editor({
         });
       }}
     >
+      {control.linked && (
+        <p className="feed-prompt">
+          保存这里的独立设置将解除智能饲养计划与喂食器的联动。如只调整投喂日期和时间，请在「小比兜 · 关爱计划」中修改。
+        </p>
+      )}
       <div className="feed-row">
         <label>
           <input
@@ -612,6 +617,12 @@ export function UnitFeeder({
         {seconds === 0.5 && !editing && halfNote}
         实际克数未测。请核对出粮和现场喂食，涂鸦或手工喂食不会自动计入。
       </small>
+      {c.linked && (
+        <small>
+          智能饲养计划已关联 · {c.active ? "联动已启用" : "联动已暂停"}。
+          暂停喂食或紧急关停会解除联动。
+        </small>
+      )}
       {c.latest && <p>最近操作 · {c.latest}</p>}
       <div className="feed-row">
         <button

@@ -77,3 +77,5 @@ GH_TRIAL_LOCAL_PORT=4191 GH_UI_FIXTURE_FILE="$PWD/.tools/mobile-ui-fixture-4191/
 运行 `GH_CAMERA_SIM="$SIM_UDID" FFMPEG="$FFMPEG" node_modules/.bin/tsx infra/checks/unit-camera.ts --ios`，指定已启动并装有 Debug 版的隔离模拟器和本机 FFmpeg 路径。可用 `GH_UI_TEST_OUTPUT` 单独指定测试构建与结果目录。脚本在内存库创建摄像头、同缸爱宠、会员和模拟排插，使用本机回环地址发送视频及排插读数。仅该模拟器用例可操作夹具中的设备。
 
 `testUnitCameraPlayback` 核对首页水印后登录，点预览进入直播间，展开设备面板，检查加热保护、取消氧气泵操作、开启照明灯并等待回读。收起面板时直播继续播放，返回后仍在原预览卡。服务端断言最终只有照明灯改变状态。
+
+在上述独立验收模拟器上运行 `GH_CAMERA_SIM="$SIM_UDID" FFMPEG="$FFMPEG" node --import tsx infra/checks/unit-camera.ts --ios --smart`，使用内存库、模拟排插和半秒喂食器。验收从直播间设备进入东锦智能计划、修改星期并保存四份时刻，确认未授权执行时不会发出开关指令。

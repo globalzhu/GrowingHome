@@ -2,6 +2,7 @@ import { DAY, day, deny, sha, uuid } from "./base";
 import type { SQL, Row } from "./db";
 import type { KeeperSchedule } from "../../packages/contracts/keeper-plan";
 import { activeProfiles } from "./trial-people";
+import { syncSmartFeeder } from "./unit-feeder";
 
 // The existing keeper diary and care days use Beijing time. No local host TZ.
 const zone = 8 * 3600000;
@@ -9,16 +10,43 @@ export const minutes = (value: string) =>
   Number(value.slice(0, 2)) * 60 + Number(value.slice(3));
 export function validateTiming(s: KeeperSchedule) {
   const duration = minutes(s.lightOff) - minutes(s.lightOn);
-  if (duration < 480 || duration > 720) deny(422, "INPUT");
+  const smart = s.smart;
+  if (duration < (smart ? 600 : 480) || duration > 720) deny(422, "INPUT");
+  if (
+    smart &&
+    (smart.baskOn < s.lightOn ||
+      smart.baskOff > s.lightOff ||
+      minutes(smart.baskOff) - minutes(smart.baskOn) < 60 ||
+      (smart.feed &&
+        [s.mealAt, ...smart.extraTimes].some(
+          (t, i, times) =>
+            t < smart.baskOn ||
+            t >= smart.baskOff ||
+            (i > 0 && minutes(t) - minutes(times[i - 1]) < 60),
+        )) ||
+      new Set(smart.weekdays).size !== smart.weekdays.length)
+  )
+    deny(422, "INPUT");
   return s;
 }
-export function unitFacts(data: Row) {
+export function unitFacts(data: Row, schedule?: KeeperSchedule) {
   const unit = data.unit,
     species = String(unit.species ?? "未登记"),
     age = String(unit.age ?? "未登记");
   const dry = data.profile === "dry" || unit.habitat === "dry";
+  const painted =
+    !dry &&
+    data.profile !== "fish" &&
+    /^(?:东部锦龟|东锦龟?|eastern painted turtle|chrysemys picta picta)$/i.test(
+      species.trim(),
+    );
+  // Recognizing the short name 东锦 must not change a legacy default
+  // schedule's fingerprint or give an existing grant a new pump task.
   const turtle =
-    !dry && /龟|turtle|chrysemys/i.test(species) && !/陆龟|箱龟/.test(species);
+    (!!schedule?.smart && painted) ||
+    (!dry &&
+      /龟|turtle|chrysemys/i.test(species) &&
+      !/陆龟|箱龟/.test(species));
   const fish = !dry && (data.profile === "fish" || /鱼|fish/i.test(species));
   const young = /幼|苗|稚|juvenile|hatchling/i.test(age);
   const adult =
@@ -26,7 +54,7 @@ export function unitFacts(data: Row) {
   const wet =
     !dry &&
     (turtle || fish || ["water", "fish", "aquatic"].includes(data.profile));
-  return { species, age, turtle, fish, young, adult, wet };
+  return { species, age, turtle, fish, young, adult, wet, painted };
 }
 export function standard(data: Row): KeeperSchedule {
   const { turtle, fish, young } = unitFacts(data);
@@ -40,7 +68,7 @@ export function standard(data: Row): KeeperSchedule {
 }
 export function slots(data: Row, s: KeeperSchedule) {
   return [
-    ...(unitFacts(data).wet
+    ...(unitFacts(data, s).wet
       ? [
           {
             slot: "oxygen",
@@ -52,6 +80,24 @@ export function slots(data: Row, s: KeeperSchedule) {
         ]
       : []),
     { slot: "day", time: s.lightOn, title: "打开照明", outlet: 3, on: true },
+    ...(s.smart && unitFacts(data).painted
+      ? [
+          {
+            slot: "bask",
+            time: s.smart.baskOn,
+            title: "开启晒背灯",
+            outlet: 4,
+            on: true,
+          },
+          {
+            slot: "rest",
+            time: s.smart.baskOff,
+            title: "关闭晒背灯",
+            outlet: 4,
+            on: false,
+          },
+        ]
+      : []),
     {
       slot: "night",
       time: s.lightOff,
@@ -82,6 +128,18 @@ export function binding(r: Row, schedule: KeeperSchedule) {
       schedule.oxygenAt,
       r.reviewers,
       r.hardware,
+      // Preserve the exact legacy grant. Only explicit smart plans bind S4.
+      ...(schedule.smart
+        ? [
+            schedule.smart.baskOn,
+            schedule.smart.baskOff,
+            schedule.smart.weekdays,
+            schedule.smart.extraTimes,
+            schedule.smart.feed,
+            r.basking_asset,
+            r.bask_hardware,
+          ]
+        : []),
     ]),
   );
 }
@@ -91,6 +149,10 @@ export async function context(sql: SQL, kit: string) {
     `select k.id,k.revision kit_rev,k.data kit_data,
     p.kit_id,p.strip,p.device,p.assets,p.adopter,p.states,p.observed_ms,
     p.basking_asset,p.basking_kit_part,k.data#>>'{unit,name}' name,
+    (select jsonb_build_array(e.id,e.plan_id,e.data,
+        (select max(hx.revision) from equipment_history hx where hx.plan_id=e.plan_id and hx.asset_ids ? e.id))
+      from equipment_assets e where e.id=p.basking_asset) bask_hardware,
+    (select jsonb_build_array(f.asset,f.device) from gh_unit_feeder f where f.kit_id=k.id) feeder_identity,
     a.id operator,h.revision,h.data schedule,h.enabled_by,h.enabled_at,h.binding,h.rationale,h.consent_binding,
     (select coalesce(jsonb_agg(distinct coalesce(t.adopter,pr.public_id,'unavailable:'||x.user_id)
          order by coalesce(t.adopter,pr.public_id,'unavailable:'||x.user_id)) filter(where t.adopter is not null or x.user_id is not null),'[]'::jsonb)
@@ -118,6 +180,7 @@ export async function context(sql: SQL, kit: string) {
   const enabled = Boolean(
     r.enabled_by &&
     r.binding === fingerprint &&
+    (!schedule.smart || (r.basking_asset && unitFacts(r.kit_data).painted)) &&
     r.kit_data.phase !== "paused" &&
     (r.enabled_by === "admin" || r.enabled_by === r.operator),
   );
@@ -168,7 +231,8 @@ export async function suspend(sql: SQL, kit: string, now: number) {
     revision=revision+1,updated_ms=$2 where kit_id=$1 and enabled_by is not null returning kit_id`,
     [kit, now],
   );
-  if (changed.length)
+  if (changed.length) {
+    await syncSmartFeeder(sql, kit, now, 0, null);
     await planEvent(
       sql,
       kit,
@@ -176,6 +240,7 @@ export async function suspend(sql: SQL, kit: string, now: number) {
       "已暂停自动执行",
       "单元、成员或设备授权发生变化，请重新核对计划。",
     );
+  }
 }
 
 // Receipts belong to an existing command. Never infer successful execution from
@@ -253,6 +318,10 @@ export async function runDue(
       if (now - due >= 5 * 60000) {
         result = "已错过";
         detail = "计划窗口内未能下发，不补执行。";
+      } else if (task.outlet === 4 && states.length < 4) {
+        // edgePoll strips S4 on a failed installation check. Wait for a
+        // verified reading within this slot; never infer that a lamp is off.
+        continue;
       } else if (
         (
           await sql(

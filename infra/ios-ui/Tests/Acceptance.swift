@@ -1001,6 +1001,49 @@ import Vision
         XCTAssertTrue(preview.waitForExistence(timeout: 8))
     }
 
+    func testSmartCare() throws {
+        guard ProcessInfo.processInfo.environment["GH_TRIAL_LOCAL_PORT"] != nil else {
+            throw XCTSkip("Requires an isolated adopter and simulated devices")
+        }
+        try fixtureHome()
+        try fixtureLogin("NEUTRAL")
+        app.swipeUp()
+        XCTAssertTrue(app.staticTexts["live.status"].firstMatch.waitForExistence(timeout: 30))
+        tapInViewport(app.buttons["live.enter"])
+        tapInViewport(app.buttons["live.more"])
+        tapInViewport(app.buttons["live.power"])
+        let plan = app.buttons["live.power.plan"]
+        XCTAssertTrue(plan.waitForExistence(timeout: 8))
+        capture("smart-entry")
+        tapInViewport(plan)
+        let edit = app.buttons["keeper.smart.edit"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 8))
+        capture("smart-overview")
+        tapInViewport(edit)
+        func reveal(_ element: XCUIElement) {
+            for _ in 0..<5 {
+                if element.isHittable { return }
+                app.swipeUp()
+            }
+            XCTAssertTrue(element.isHittable)
+        }
+        let day = app.buttons["keeper.smart.day.7"]
+        reveal(day)
+        XCTAssertTrue(day.isSelected)
+        day.tap()
+        XCTAssertFalse(day.isSelected)
+        capture("smart-portions")
+        let save = app.buttons["keeper.smart.save"]
+        reveal(save)
+        XCTAssertFalse(app.buttons["keeper.smart.start"].isEnabled)
+        save.tap()
+        press("确认保存")
+        let notice = app.staticTexts["keeper.plan.notice"]
+        XCTAssertTrue(notice.waitForExistence(timeout: 8))
+        XCTAssertTrue(notice.label.contains("已保存"), notice.label)
+        capture("smart-saved")
+    }
+
     func testUnitCameraPlayback() throws {
         guard ProcessInfo.processInfo.environment["GH_TRIAL_LOCAL_PORT"] != nil else {
             throw XCTSkip("Requires the isolated unit camera relay")

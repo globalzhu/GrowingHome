@@ -4,7 +4,12 @@ import { request } from "node:http";
 import { garden } from "./companion-fixture";
 import { nonce, sha, uuid } from "../services/api/base";
 import { server } from "../services/api/server";
-import { feederReport } from "../services/api/unit-feeder";
+import {
+  feederReport,
+  smartFeeder,
+  syncSmartFeeder,
+} from "../services/api/unit-feeder";
+import { binding, context } from "../services/api/keeper-routine";
 import { edgePoll } from "../services/api/unit-power";
 
 const asset = "GH-040-0001",
@@ -276,6 +281,93 @@ async function controls(t: test.TestContext) {
     f.advance(Date.parse("2026-12-" + time + "+08:00") - f.now);
   return { f, kit, action, status, save, poll, acknowledge, at };
 }
+
+test("keeper meals retain the original ceiling, gap, duration and staff stop across edits", async (t) => {
+  const { f, kit, action, status, save, poll, at } = await controls(t);
+  at("11T09:59:57");
+  await f.rows(
+    `update gh_unit_kits set data=jsonb_set(data,'{unit,species}',to_jsonb('东部锦龟'::text)) where id=$1`,
+    [kit],
+  );
+  await f.rows(
+    `insert into equipment_assets values ('strip','GH-039','{}'),('bask','GH-030','{}')`,
+  );
+  await f.rows(
+    `insert into gh_unit_power(kit_id,strip,device,assets,key_hash,basking_asset) values($1,'strip','fixture-strip','[]','unused','bask')`,
+    [kit],
+  );
+  const show = () => f.db.tx((sql) => smartFeeder(sql, kit, f.now));
+  const pause = () =>
+    f.db.tx((sql) => syncSmartFeeder(sql, kit, f.now, 0, null));
+  const apply = (feederRevision: number, extraTimes: string[]) =>
+    f.db.tx(async (sql) => {
+      const { row, revision, schedule } = await context(sql, kit);
+      const meal = {
+        feederRevision,
+        mealAt: "10:00",
+        extraTimes,
+        weekdays: [5],
+      };
+      const data = {
+        ...schedule,
+        mealAt: meal.mealAt,
+        smart: {
+          baskOn: "09:00",
+          baskOff: "19:00",
+          weekdays: meal.weekdays,
+          extraTimes,
+          feed: true,
+        },
+      };
+      await sql(
+        `insert into gh_keeper_plans(kit_id,revision,data,enabled_by,enabled_at,binding,updated_ms)
+        values($1,$2,$3,'admin',$4,$5,$4) on conflict(kit_id) do update set revision=$2,data=$3,binding=$5`,
+        [kit, revision + 1, JSON.stringify(data), f.now, binding(row, data)],
+      );
+      await syncSmartFeeder(sql, kit, f.now, revision + 1, meal);
+    });
+  const four = ["12:00", "14:00", "16:00"];
+  await poll(1, { halfSecond: true });
+  await assert.rejects(apply(0, []), /FEEDER_UNSAFE/);
+  const source = { ...remote, seconds: 0.5, minGapMinutes: 120 };
+  await save(0, source);
+  await assert.rejects(apply(1, four), /FEEDER_PLAN/);
+  await assert.rejects(apply(1, ["11:30"]), /FEEDER_GAP/);
+  await save(1, { ...source, dailyLimit: 6 });
+  await assert.rejects(apply(1, four), /FEEDER_STALE/);
+  await assert.rejects(apply(2, [...four, "18:00"]), /FEEDER_PLAN/);
+  await apply(2, ["12:00"]);
+  assert.equal((await status()).plan.dailyLimit, 2);
+  assert.equal((await show())?.dailyLimit, 6);
+  await pause();
+  assert.equal((await show())?.active, false);
+  await apply(4, four);
+  const linked = await status();
+  assert.ok(linked.linked && linked.active);
+  assert.equal(linked.plan.seconds, 0.5);
+  assert.equal(linked.plan.dailyLimit, 4);
+  assert.equal(linked.plan.minGapMinutes, 120);
+  assert.equal(linked.manualLimit, 0);
+  await action("feed", 5, {}, 409);
+  await f.rows(
+    "update gh_keeper_plans set revision=revision+1 where kit_id=$1",
+    [kit],
+  );
+  assert.equal(await poll(3100, { halfSecond: true }), null);
+  assert.equal((await show())?.active, false);
+  await save(6, source);
+  await pause();
+  assert.equal((await show())?.linked, false);
+  assert.deepEqual((await status()).plan, source);
+  await action("stop", 7);
+  const stop = await poll(1, { halfSecond: true });
+  assert.equal(stop?.kind, "stop");
+  await poll(300, {
+    halfSecond: true,
+    receipt: { id: stop!.id, status: "off" },
+  });
+  await assert.rejects(apply(8, []), /FEEDER_UNSAFE/);
+});
 
 test("1-second remote pulses require confirmation, fresh matching hardware, dedupe and retain limits after editing", async (t) => {
   const { f, action, status, save, poll, acknowledge } = await controls(t);

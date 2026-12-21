@@ -69,6 +69,35 @@ const paused = (plan: Plan | null) =>
 export const current = (f: Monitor, now: number) =>
   Number(f.observed_ms) > now - freshMs && Number(f.observed_ms) <= now + 2000;
 
+// A keeper plan takes over the one existing scheduler. Keep the administrator's
+// hardware scope, original daily ceiling and keeper revision. Legacy dispatchers
+// reject the tagged scope. Any independent save, pause or stop replaces it.
+const keeperGrant = (f: Monitor) =>
+  /^keeper:([1-9]\d*):([1-9]|1[0-2]):([0-9a-f]{64})$/.exec(f.approval ?? "");
+const adminLimit = (f: Monitor) =>
+  Number(keeperGrant(f)?.[2] ?? f.plan?.dailyLimit ?? 0);
+const approved = (f: Monitor, scope: string) =>
+  f.approval === scope || keeperGrant(f)?.[3] === scope;
+
+async function keeperMatches(sql: SQL, f: Monitor) {
+  const grant = keeperGrant(f);
+  if (!grant || !f.plan?.automatic) return false;
+  const { context } = await import("./keeper-routine");
+  const { enabled, revision, schedule } = await context(sql, f.kit_id);
+  return (
+    enabled &&
+    revision === Number(grant[1]) &&
+    schedule.smart?.feed === true &&
+    [schedule.mealAt, ...(schedule.smart.extraTimes ?? [])].join() ===
+      f.plan.times.join() &&
+    f.plan.times.length === f.plan.dailyLimit &&
+    f.plan.dailyLimit <= Math.min(4, adminLimit(f)) &&
+    !f.plan.remote &&
+    f.plan.reserveAutomatic === true &&
+    schedule.smart.weekdays.join() === f.plan.weekdays.join()
+  );
+}
+
 function checkPlan(plan: Plan) {
   const { times, weekdays } = plan;
   if (
@@ -211,10 +240,100 @@ async function configure(
       f.kit_id,
       plan && JSON.stringify(plan),
       approval,
-      approval ? now : null,
+      approval && enabled(plan) ? now : null,
       review,
     ],
   );
+}
+
+async function smartBlock(sql: SQL, f: Monitor, scope: string, now: number) {
+  const r = await active(sql, f.kit_id);
+  if (f.review || (r?.status === "sent" && overdue(r, now)))
+    return "喂食结果待核实，请管理员现场复核。";
+  if (r) return "喂食器正等待回执，请稍后刷新。";
+  if (!f.plan || !approved(f, scope))
+    return "请管理员先核实出粮量并开启远程或定时喂食。";
+  if (!current(f, now)) return "喂食器暂无新读数。";
+  if (f.switch_on !== false || !supports(f, f.plan))
+    return "请核对喂食器关停状态和点动保护。";
+  const { feedingHold } = await import("./painted-care");
+  if (await feedingHold(sql, f.kit_id, now))
+    return "同缸近期有拒食记录，暂停自动投喂，请人工复核。";
+  return null;
+}
+
+export async function keeperFeederStatus(
+  sql: SQL,
+  f: Monitor,
+  scope: string,
+  now: number,
+) {
+  const blocked = await smartBlock(sql, f, scope, now);
+  const linked = !!keeperGrant(f);
+  const active = linked && approved(f, scope) && (await keeperMatches(sql, f));
+  return {
+    revision: f.revision,
+    ready: !blocked,
+    linked,
+    active,
+    automatic: linked ? active : !!f.plan?.automatic,
+    dailyLimit: adminLimit(f),
+    minGapMinutes: f.plan?.minGapMinutes ?? 0,
+    seconds: f.plan?.seconds ?? null,
+    times: f.plan?.times ?? [],
+    weekdays: f.plan?.weekdays ?? [],
+    reason:
+      blocked ??
+      (active
+        ? `智能饲养已接管，所选日期全缸每天分 ${f.plan!.times.length} 次投喂，远程手喂已关闭，错过不补喂。`
+        : `启用后将替换原喂食时间，关闭远程手喂。全缸每天最多分 ${Math.min(4, adminLimit(f))} 次投喂，错过不补喂。`),
+  };
+}
+
+export type KeeperMeal = {
+  feederRevision: number;
+  mealAt: string;
+  extraTimes?: string[];
+  weekdays: number[];
+};
+
+export async function configureKeeperFeeder(
+  sql: SQL,
+  f: Monitor,
+  scope: string | null,
+  now: number,
+  revision: number,
+  meal: KeeperMeal | null,
+) {
+  if (!meal) {
+    // A keeper pause may retain the calibrated pulse for an explicit restart.
+    // Never touch a replacement schedule authored on the staff console.
+    if (keeperGrant(f) && enabled(f.plan))
+      await configure(sql, f, paused(f.plan), f.approval, f.review, now);
+    return;
+  }
+  if (f.revision !== meal.feederRevision) deny(409, "FEEDER_STALE");
+  if (!scope || !f.plan || (await smartBlock(sql, f, scope, now)))
+    deny(409, "FEEDER_UNSAFE");
+  const times = [meal.mealAt, ...(meal.extraTimes ?? [])];
+  const limit = adminLimit(f);
+  if (times.length > Math.min(4, limit)) deny(422, "FEEDER_PLAN");
+  const plan = feederPlan.parse({
+    ...f.plan,
+    times,
+    weekdays: meal.weekdays,
+    dailyLimit: times.length,
+    // Enforce the gap across edits as well as between scheduled slots.
+    minGapMinutes: Math.max(60, f.plan.minGapMinutes),
+    remote: false,
+    automatic: true,
+    reserveAutomatic: true,
+  });
+  checkPlan(plan);
+  const approval = `keeper:${revision}:${limit}:${scope}`;
+  if (!(await keeperMatches(sql, { ...f, plan, approval })))
+    deny(409, "FEEDER_STALE");
+  await configure(sql, f, plan, approval, false, now);
 }
 function describe(r: Run, now: number) {
   const kind = r.kind === "feed" ? "喂食" : "关停";
@@ -288,7 +407,7 @@ function reason(
   if (f.pulse !== 1) return "尚未确认设备支持安全的 1 秒点动";
   if (!p || !(auto ? p.automatic : p.remote)) return "未开启远程喂食";
   if (!supports(f, p)) return "缸边机未确认支持当前喂食时长";
-  if (f.approval !== scope) return "设备或授权有变，请管理员重新确认";
+  if (!approved(f, scope)) return "设备或授权有变，请管理员重新确认";
   if (!p.weekdays.includes(weekday(now))) return "今天未安排喂食";
   if (quota.used >= Math.min(quota.ceiling ?? p.dailyLimit, p.dailyLimit))
     return "已达今日次数上限";
@@ -313,17 +432,26 @@ export async function control(
   const r = await active(sql, f.kit_id);
   const pending = Boolean(r && !overdue(r, now));
   const review = f.review || Boolean(r?.status === "sent" && !pending);
+  const linked = !!keeperGrant(f);
+  const managed =
+    linked && !review && approved(f, scope) && (await keeperMatches(sql, f));
   const quota = await usage(sql, f.kit_id, now);
   const why = review
     ? "请管理员核实现场"
     : pending
       ? "等待设备回执"
-      : reason(f, scope, now, quota);
+      : linked
+        ? managed
+          ? "智能饲养已接管，远程手喂已关闭"
+          : "智能饲养投喂已暂停"
+        : reason(f, scope, now, quota);
   return {
     revision: f.revision,
+    linked,
+    active: managed,
     pulse: current(f, now) ? f.pulse : null,
     halfSecond: current(f, now) && f.half_second,
-    plan: review ? paused(f.plan) : f.plan,
+    plan: review || (linked && !managed) ? paused(f.plan) : f.plan,
     usedCount: quota.used,
     manualUsed: quota.manual,
     manualLimit: manualLimit(f.plan, quota),
@@ -531,7 +659,10 @@ export async function dispatch(
   if (r?.kind === "stop" && r.status === "queued")
     return sample ? send(sql, r, now, null) : ok;
   if (f.switch_on) return alert();
-  if (enabled(f.plan) && (f.approval !== scope || !supports(f, f.plan))) {
+  if (
+    (enabled(f.plan) || keeperGrant(f)) &&
+    (!approved(f, scope) || !supports(f, f.plan))
+  ) {
     await configure(sql, f, paused(f.plan), null, f.review, now);
     return ok;
   }
@@ -574,6 +705,13 @@ export async function dispatch(
         r.actor !== "automatic"
       )
         await keepSlot();
+      return ok;
+    }
+    if (
+      keeperGrant(f) &&
+      (!(await keeperMatches(sql, f)) || (await smartBlock(sql, f, scope, now)))
+    ) {
+      await configure(sql, f, paused(f.plan), f.approval, f.review, now);
       return ok;
     }
     const quota = await usage(sql, kit, now);

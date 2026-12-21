@@ -1,14 +1,26 @@
 import SwiftUI
 
 struct KeeperPlanView: View {
-  let channel: PetChannel
-  let token: String
-  private var pet: String { channel.petIdentity }
+  private let channel: PetChannel?
+  private let pet, token: String
+  private let room, expectedKit: String?
+  init(channel: PetChannel, token: String, focusHealth: Bool = false) {
+    self.channel = channel; self.pet = channel.petIdentity; self.token = token
+    self.room = nil; self.expectedKit = nil; self.focusHealth = focusHealth
+  }
+  init(live: LiveVisit, kit: String) {
+    self.channel = nil; self.pet = live.pet; self.token = live.token
+    self.room = live.channel; self.expectedKit = kit
+  }
   @State private var plan: KeeperPlan?
   @State private var loading = true
   @State private var saving = false
   @State private var assessing = false
-  @State private var editing = false
+  private enum Editor: Identifiable {
+    case regular, smart
+    var id: Self { self }
+  }
+  @State private var editor: Editor?
   @State private var unavailable: String?
   @State private var notice: String?
   @State private var analysisError: String?
@@ -50,22 +62,26 @@ struct KeeperPlanView: View {
         }.padding(.horizontal, 16).padding(.vertical, 12)
       }
       .background(PetPalette.canvas).foregroundStyle(PetPalette.text).tint(PetPalette.accent)
-      .navigationTitle("关爱计划").navigationBarTitleDisplayMode(.inline)
+      .navigationTitle(room == nil ? "关爱计划" : "智能饲养计划").navigationBarTitleDisplayMode(.inline)
       .onChange(of: plan?.kit) { old, new in
         if focusHealth, old == nil, new != nil { reader.scrollTo("health", anchor: .top) }
       }
       .onChange(of: notice) { if notice != nil { reader.scrollTo("notice", anchor: .top) } }
-      .refreshable { guard !busy, !editing, confirmation == nil else { return }; await refresh() }
+      .refreshable { guard !busy, editor == nil, confirmation == nil else { return }; await refresh() }
       .task(id: phase) {
         guard phase == .active else { return }
-        if !saving, !assessing, !editing, confirmation == nil { await refresh() }
+        if !saving, !assessing, editor == nil, confirmation == nil { await refresh() }
         while !Task.isCancelled {
           do { try await Task.sleep(for: .seconds(10)) } catch { break }
-          if plan != nil, !busy, !editing, confirmation == nil { await refresh(quiet: true) }
+          if plan != nil, !busy, editor == nil, confirmation == nil { await refresh(quiet: true) }
         }
       }
-      .sheet(isPresented: $editing) {
-        if let plan {
+      .sheet(item: $editor) { kind in
+        if kind == .smart, let plan, let painted = plan.painted {
+          KeeperSmartEditor(plan: plan, painted: painted) { edit in
+            await change(edit, for: plan)
+          }
+        } else if let plan {
           KeeperPlanEditor(pet: pet, token: token, plan: plan, submit: { edit in
             await change(edit, for: plan)
           }, stale: { await reloadChanged("计划或权限已变化，请按最新安排重新调整。") })
@@ -84,22 +100,34 @@ struct KeeperPlanView: View {
 
   @ViewBuilder private func content(_ plan: KeeperPlan) -> some View {
     if saving { ProgressView("正在确认变更") }
-    overview(plan).disabled(busy)
     if let pending = plan.pending {
       CareReview(plan: plan, pending: pending) { confirm($0, plan) }.disabled(busy)
     }
-    KeeperDevices(plan: plan, refreshing: loading, refresh: {
-      Task { await refresh() }
-    }, toggle: { confirm(plan.enabled ? .pause : .enable, plan) }).disabled(busy)
-    KeeperObservationCard(plan: plan, assessing: assessing, problem: analysisError, assess: {
-      confirm(.assess, plan)
-    }, adopt: { confirm(.adopt($0), plan) }).disabled(busy).id("health")
-    CareAgenda(plan: plan)
-    if !plan.suggestions.isEmpty { suggestions(plan).disabled(busy) }
+    if let painted = plan.painted, room != nil || plan.smart != nil {
+      KeeperSmartOverview(plan: plan, painted: painted, edit: {
+        openEditor(smart: true)
+      }, pause: { confirm(.pause, plan) }).disabled(busy)
+    } else if let channel {
+      overview(plan, channel: channel).disabled(busy)
+    }
+    if room == nil {
+      KeeperDevices(plan: plan, refreshing: loading, refresh: {
+        Task { await refresh() }
+      }, toggle: { confirm(plan.enabled ? .pause : .enable, plan) }).disabled(busy)
+      KeeperObservationCard(plan: plan, assessing: assessing, problem: analysisError, assess: {
+        confirm(.assess, plan)
+      }, adopt: { confirm(.adopt($0), plan) }).disabled(busy).id("health")
+      if !plan.suggestions.isEmpty { suggestions(plan).disabled(busy) }
+    }
+    if room == nil || plan.smart != nil || plan.enabled { CareAgenda(plan: plan) }
     history(plan)
   }
 
-  private func overview(_ plan: KeeperPlan) -> some View {
+  private func openEditor(smart: Bool) {
+    request = UUID(); editor = smart ? .smart : .regular
+  }
+
+  private func overview(_ plan: KeeperPlan, channel: PetChannel) -> some View {
     VStack(alignment: .leading, spacing: 14) {
       HStack(spacing: 12) {
         PetPortrait(card: channel, primary: nil).frame(width: 54, height: 54).clipShape(Circle())
@@ -114,9 +142,9 @@ struct KeeperPlanView: View {
       HStack {
         Text("每日光照 · 北京时间").font(.caption).foregroundStyle(PetPalette.secondary)
         Spacer(minLength: 4)
-        if plan.pending == nil && (plan.canEdit || plan.canSuggest) {
+        if plan.smart == nil && plan.pending == nil && (plan.canEdit || plan.canSuggest) {
           Button {
-            request = UUID(); editing = true
+            openEditor(smart: false)
           } label: {
             Label(plan.canEdit ? "调整计划" : "提建议", systemImage: "slider.horizontal.3")
               .font(.footnote.bold()).frame(minHeight: 44).padding(.horizontal, 12)
@@ -124,10 +152,15 @@ struct KeeperPlanView: View {
           }.buttonStyle(.plain).accessibilityIdentifier("keeper.plan.edit")
         }
       }
+      if plan.painted?.canEdit == true && plan.pending == nil {
+        Button { openEditor(smart: true) } label: {
+          Label("智能饲养计划", systemImage: "sparkles").frame(maxWidth: .infinity, minHeight: 36)
+        }.buttonStyle(.bordered).accessibilityIdentifier("keeper.smart.edit")
+      }
       DisclosureGroup {
         VStack(alignment: .leading, spacing: 8) {
           ForEach(plan.basis.indices, id: \.self) { index in Text(plan.basis[index]) }
-          if plan.canEdit && plan.pending == nil {
+          if plan.smart == nil && plan.canEdit && plan.pending == nil {
             Button("恢复推荐计划") { confirm(.reset, plan) }.frame(minHeight: 44)
           }
         }.font(.footnote).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
@@ -195,12 +228,19 @@ struct KeeperPlanView: View {
         + (plan.baskingNotice.map { "\n" + $0 } ?? "")
         + "\n加温和喂食需人工完成，不自动停氧。"
         + (plan.requiresConsent ? "需同意的安排会先等待认养人确认。" : "")
-    case .pause: return "将停止后续自动执行，当前设备开关状态保持不变。" + (plan.pending == nil ? "" : "待确认的变更也会失效。")
+    case .pause:
+      return "将停止后续自动执行，当前设备开关状态保持不变。"
+        + (plan.smart == nil ? "" : "请核对关灯安排。关联投喂会暂停，独立喂食计划不变。")
+        + (plan.pending == nil ? "" : "待确认的变更也会失效。")
     case .reset: return "将用推荐安排替换当前计划，清除共享备注。\n" + plan.saveImpact
     case .resolve: return "只标记处理进度。如需采纳建议，请另行调整并保存关爱计划。"
     case .assess: return "将发送近期最多 3 帧已授权画面、环境读数和脱敏档案给后台选中的模型。结果与照护者共享，不会更改计划或操作设备。"
     case .adopt(let assessment): return assessment.recommendation.suggestion(pump: plan.hasPump) + "\n" + plan.saveImpact
-    case .approve(let pending): return pending.draft.suggestion(pump: plan.hasPump) + "\n" + pending.impact
+    case .approve(let pending):
+      if let smart = pending.smart {
+        return smart.summary(pending.draft) + "\n" + pending.impact + "\n" + plan.smartImpact(smart, start: pending.automatic)
+      }
+      return pending.draft.suggestion(pump: plan.hasPump) + "\n" + pending.impact
     case .reject, .withdraw: return "将结束本次申请，原有计划保持不变。"
     default: return ""
     }
@@ -212,8 +252,11 @@ struct KeeperPlanView: View {
     if !quiet { loading = true; notice = nil; analysisError = nil }
     defer { if !quiet && request == id { loading = false } }
     do {
-      let fresh = try await PetService.shared.keeperPlan(pet: pet, token: token)
+      let fresh = try await PetService.shared.keeperPlan(pet: pet, token: token, channel: room)
       guard request == id, !Task.isCancelled else { return }
+      if let expectedKit, fresh?.kit != expectedKit || fresh?.painted?.canEdit != true {
+        plan = nil; unavailable = "直播间或认养权限已变化，请重新进入设备面板。"; return
+      }
       plan = fresh; unavailable = nil
     } catch {
       guard request == id, !Task.isCancelled else { return }
@@ -223,7 +266,7 @@ struct KeeperPlanView: View {
     }
   }
   private func reloadChanged(_ message: String) async {
-    editing = false
+    editor = nil
     await refresh()
     notice = message
   }
@@ -253,16 +296,16 @@ struct KeeperPlanView: View {
     saving = true
     defer { saving = false }
     do {
-      let updated = try await PetService.shared.changePlan(pet: pet, token: token, plan: source, edit: edit)
-      editing = false
+      let updated = try await PetService.shared.changePlan(pet: pet, token: token, plan: source, edit: edit, channel: room)
+      editor = nil
       guard let updated, updated.kit == source.kit else {
         await reloadChanged("饲养单元已有变化，请核对最新安排。"); return
       }
       plan = updated
       switch edit {
-      case .save, .adopt, .reset, .approve:
+      case .save, .adopt, .reset, .approve, .smart:
         notice = updated.pending != nil ? "等待其他认养人同意，原计划继续有效。" :
-          updated.enabled ? "关爱计划已更新，自动执行已开启。" : "关爱计划已更新，自动执行已暂停。"
+          updated.enabled ? "计划已更新，自动执行已开启。" : "计划已保存，自动执行已暂停。"
       case .withdraw: notice = "变更已撤回，原计划继续有效。"
       case .reject: notice = "已拒绝变更，原计划继续有效。"
       case .suggest: notice = "建议已提交，等待照护者处理。"
@@ -277,6 +320,8 @@ struct KeeperPlanView: View {
       switch error {
       case PetService.Issue.api("CONFLICT"): message = "计划、设备或成员信息有变，请核对最新安排。"
       case PetService.Issue.api("POWER_STALE"): message = "设备状态未满足执行条件，请核对设备联动。"
+      case PetService.Issue.api("FEEDER_UNSAFE"), PetService.Issue.api("FEEDER_STALE"):
+        message = "喂食设置或状态已变动，请核对喂食器和进食记录。"
       case PetService.Issue.api("FORBIDDEN"): message = "操作权限已变化，请核对当前授权。"
       case PetService.Issue.api("INPUT"): message = "请检查时间范围和备注后重试。"
       case PetService.Issue.api("SLOW_DOWN"): message = "提交过于频繁，请稍后再试。"

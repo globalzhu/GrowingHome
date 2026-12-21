@@ -12,6 +12,43 @@ export const keeperSchedule = z.strictObject({
   oxygenAt: time.default("06:00"),
   note: text.trim().max(180),
 });
+// Keep the model draft and legacy editor on the basic, non-feeding schema.
+const smart = z.strictObject({
+  baskOn: time,
+  baskOff: time,
+  weekdays: z.array(z.int().min(1).max(7)).min(1).max(7),
+  extraTimes: z.array(time).max(3),
+  feed: z.boolean(),
+});
+export const storedSchedule = keeperSchedule.extend({
+  smart: smart.optional(),
+});
+const painted = z.object({
+  canEdit: z.boolean(),
+  token: text,
+  recommended: keeperSchedule.extend({ smart }),
+  lightReason: text,
+  baskReason: text,
+  oxygenReason: text,
+  feedReason: text,
+  hold: z.boolean(),
+  baskReady: z.boolean(),
+  feeder: z
+    .object({
+      revision: count,
+      ready: z.boolean(),
+      linked: z.boolean(),
+      active: z.boolean(),
+      automatic: z.boolean(),
+      dailyLimit: count,
+      minGapMinutes: count,
+      seconds: optionalNumber,
+      times: z.array(text),
+      weekdays: z.array(count),
+      reason: text,
+    })
+    .nullable(),
+});
 export const keeperAssessment = z.object({
   at,
   model: text,
@@ -29,7 +66,7 @@ export const keeperAssessment = z.object({
 export type KeeperAssessment = z.infer<typeof keeperAssessment>;
 const edit = { revision: count };
 const change = { ...edit, approvalToken: text.length(64).optional() };
-const pending = keeperSchedule.extend({
+const pending = storedSchedule.extend({
   id: text,
   at,
   approved: count,
@@ -40,6 +77,16 @@ const pending = keeperSchedule.extend({
   reason: text,
 });
 export const keeperPlanEdit = z.discriminatedUnion("action", [
+  z.strictObject({
+    action: z.literal("smart"),
+    ...edit,
+    ...keeperSchedule.shape,
+    smart,
+    start: z.boolean(),
+    confirmed: z.boolean(),
+    smartToken: text.length(64),
+    approvalToken: text.length(64),
+  }),
   z.strictObject({
     action: z.literal("save"),
     ...change,
@@ -55,6 +102,7 @@ export const keeperPlanEdit = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("reset"), ...change }),
   z.strictObject({
     action: z.enum(["approve", "reject", "withdraw"]),
+    smartToken: text.length(64).optional(),
     ...edit,
     id: z.uuid(),
   }),
@@ -91,7 +139,8 @@ export const keeperPlan = z.object({
   pending: pending.nullable(),
   reason: text,
   basis: z.array(text),
-  ...keeperSchedule.shape,
+  ...storedSchedule.shape,
+  painted: painted.optional(),
   tasks: z.array(
     z.object({ time: text, title: text, detail: text, mode: text }),
   ),
@@ -167,7 +216,7 @@ const growth = z.object({
 export type KeeperGrowthView = z.infer<typeof growth>;
 export type KeeperPlanView = z.infer<typeof view>;
 export type KeeperPlanEdit = z.infer<typeof keeperPlanEdit>;
-export type KeeperSchedule = z.infer<typeof keeperSchedule>;
+export type KeeperSchedule = z.infer<typeof storedSchedule>;
 export function keeperPlanRoutes(route: typeof import("./registry").route) {
   const path = "/admin/v1/units/{id}/keeper-plan";
   return {

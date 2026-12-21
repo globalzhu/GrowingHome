@@ -23,6 +23,10 @@ struct UnitPowerPanel: View {
     let kind: Feeder.Action
   }
   @State private var showFeeder = false
+  @State private var planKit: String?
+  private struct RoomPlan: Identifiable { let id: String }
+  @State private var showingPlan: RoomPlan?
+  @State private var noSwitches = false
   @State private var feederTick = Date()
   @State private var lastStopTarget: Feeder.Target?
   @State private var feedConfirmation: Feeder.Portion?
@@ -47,6 +51,7 @@ struct UnitPowerPanel: View {
   @Environment(\.verticalSizeClass) private var sizeClass
 
   private var compact: Bool { sizeClass == .compact }
+  private var canPlan: Bool { planKit != nil && (unit == nil || unit?.kit == planKit) }
   private var twoRows: Bool { !compact && (unit?.outlets.count ?? 0) > 3 }
   private var rowHeight: CGFloat { compact ? 48 : twoRows ? 54 : 62 }
   private var busy: Bool { sending || pending != nil || unit?.latest?.waiting == true }
@@ -69,6 +74,7 @@ struct UnitPowerPanel: View {
   }
 
   private var notice: String {
+    if canPlan, noSwitches { return "可调整计划，设备操作需单独授权" }
     guard let unit else { return readIssue ?? "正在读取设备状态…" }
     if let pending {
       if sending { return "正在提交\(pending.outlet.label)操作…" }
@@ -99,6 +105,19 @@ struct UnitPowerPanel: View {
         }
         Spacer(minLength: 0)
         if compact && (unit != nil || lastStopTarget != nil) { feederStatus.layoutPriority(1) }
+        if canPlan {
+          Button {
+            confirmation = nil
+            if let planKit { showingPlan = RoomPlan(id: planKit) }
+          } label: {
+            HStack(spacing: 4) {
+              Image(systemName: "sparkles")
+              Text(compact ? "计划" : "智能饲养计划")
+            }.font(.caption.bold()).foregroundStyle(PetPalette.mediaShade)
+              .padding(.horizontal, 9).frame(height: 30).background(PetPalette.sun, in: Capsule())
+              .frame(minHeight: 44).contentShape(Rectangle())
+          }.fixedSize().accessibilityLabel("智能饲养计划").accessibilityIdentifier("live.power.plan")
+        }
         refresh
       }
       if let unit {
@@ -127,6 +146,13 @@ struct UnitPowerPanel: View {
     }
     .overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(.white.opacity(0.14)).allowsHitTesting(false) }
     .task(id: reload) { await observe() }
+    .task(id: reload) {
+      // Device control and adoption are independent grants. A plan can be
+      // editable even when this account has no switches in the live room.
+      let plan = try? await PetService.shared.keeperPlan(pet: pet, token: token, channel: channel)
+      guard !Task.isCancelled else { return }
+      planKit = plan?.painted?.canEdit == true ? plan?.kit : nil
+    }
     .onChange(of: playing) {
       if !playing {
         confirmation = nil
@@ -140,6 +166,12 @@ struct UnitPowerPanel: View {
       feederDetails
         .presentationDetents([.height(390), .large])
         .presentationDragIndicator(.visible)
+    }
+    .sheet(item: $showingPlan, onDismiss: { reload += 1 }) { target in
+      NavigationStack {
+        KeeperPlanView(live: LiveVisit(token: token, pet: pet, channel: channel), kit: target.id)
+          .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { showingPlan = nil } } }
+      }.tint(PetPalette.accent)
     }
   }
 
@@ -165,7 +197,7 @@ struct UnitPowerPanel: View {
       HStack(spacing: 4) {
         if refreshing { ProgressView().controlSize(.mini).tint(PetPalette.sun) }
         else { Image(systemName: "arrow.clockwise") }
-        Text("刷新")
+        if !canPlan { Text("刷新") }
       }.font(.caption.bold()).foregroundStyle(PetPalette.sun)
         .padding(.horizontal, 9).frame(height: 30)
         .background(PetPalette.sun.opacity(0.14), in: Capsule())
@@ -181,7 +213,7 @@ struct UnitPowerPanel: View {
         Text("要\(action(outlet))\(outlet.label)吗？").font(.subheadline.weight(.medium))
           .lineLimit(2).fixedSize(horizontal: false, vertical: true)
         if outlet.outlet == 4 && outlet.on == false {
-          Text("S4 需手动关灯").font(.caption).foregroundStyle(PetPalette.sun)
+          Text("请核对晒台温度和关灯安排").font(.caption).foregroundStyle(PetPalette.sun)
         }
       }
       Spacer(minLength: 0)
@@ -244,6 +276,7 @@ struct UnitPowerPanel: View {
         lastStopTarget = current?.feederTarget
         if pending == nil && unit?.outlets != current?.outlets { feedback = nil }
         unit = current
+        noSwitches = current == nil
         if let current {
           readIssue = nil
           if let confirmation, !current.outlets.contains(confirmation) || busy { self.confirmation = nil }
@@ -271,6 +304,7 @@ struct UnitPowerPanel: View {
         guard !Task.isCancelled, cycle == reload else { return }
         refreshing = false
         unit = nil
+        noSwitches = false
         confirmation = nil
         cancelFeedConfirmation("设备状态读取失败，本次未发送。请重新确认。")
         // A transient read error must not remove the emergency stop. The server
@@ -331,19 +365,20 @@ private extension UnitPowerPanel {
       if lastStopTarget != nil {
         let control = unit?.feeder?.control
         let paused = control?.plan?.remote == false
+        let scheduled = paused && control?.plan?.automatic == true
         HStack(spacing: 12) {
           Button {
             confirmation = nil
             showFeeder = true
           } label: {
             HStack(spacing: 6) {
-              Image(systemName: paused ? "pause.circle.fill" : "fork.knife.circle.fill")
+              Image(systemName: scheduled ? "clock.fill" : paused ? "pause.circle.fill" : "fork.knife.circle.fill")
                 .font(.title3).foregroundStyle(PetPalette.sun)
               VStack(alignment: .leading, spacing: 2) {
-                Text(power == true ? "喂食器已通电" : paused ? "远程喂食已暂停" :
-                     power == false ? "喂食器已关" : "喂食器暂无读数")
+                Text(power == true ? "喂食器已通电" : power == nil ? "喂食器暂无读数" :
+                     scheduled ? "定时喂食已开启" : paused ? "远程喂食已暂停" : "喂食器已关")
                   .font(.caption.bold())
-                Text(power == true ? "请及时关停" : paused ? "查看原因" : "投喂详情").font(.caption2)
+                Text(power == true ? "请及时关停" : paused && !scheduled ? "查看原因" : "投喂详情").font(.caption2)
               }.foregroundStyle(power == true ? PetPalette.sun : .white)
               Image(systemName: "chevron.right").font(.caption2)
             }.frame(minHeight: 44).contentShape(Rectangle())

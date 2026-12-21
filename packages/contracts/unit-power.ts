@@ -67,6 +67,8 @@ export const feederPlan = z.strictObject({
 });
 export const feederControl = z.object({
   revision,
+  linked: z.boolean(),
+  active: z.boolean(),
   pulse: seconds.nullable(),
   halfSecond: z.boolean(),
   plan: feederPlan.nullable(),

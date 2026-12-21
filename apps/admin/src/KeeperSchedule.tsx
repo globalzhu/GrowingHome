@@ -5,6 +5,7 @@ import type {
 } from "../../../packages/contracts/keeper-plan";
 import { Modal } from "./SupportCommon";
 import { keeperTime } from "./KeeperArchive";
+import { feedingDays, mealTimes, portions, SmartDialog } from "./KeeperSmart";
 
 export type Plan = NonNullable<KeeperPlanView["plan"]>;
 const fields = {
@@ -14,7 +15,7 @@ const fields = {
   mealAt: "人工喂养观察",
 };
 type TimeField = keyof typeof fields;
-type Schedule = Record<TimeField | "note", string>;
+type Schedule = Record<TimeField | "note", string> & Pick<Plan, "smart">;
 const times = (p: Plan) =>
   (Object.keys(fields) as TimeField[]).filter(
     (k) => k !== "oxygenAt" || p.hasPump,
@@ -27,6 +28,7 @@ const schedule = (p: Schedule): Schedule => ({
   note: p.note,
 });
 const titles = {
+  smart: "智能饲养计划",
   save: "调整关爱计划",
   apply: "核对小比兜的建议",
   reset: "恢复推荐日程",
@@ -37,8 +39,20 @@ const titles = {
 export type Dialog = keyof typeof titles;
 
 function Differences({ plan, next }: { plan: Plan; next: Schedule }) {
-  const changed = times(plan).filter((k) => next[k] !== plan[k]);
-  if (!changed.length && next.note === plan.note)
+  const changed = times(plan).filter(
+    (k) => next[k] !== plan[k] && !(k === "mealAt" && next.smart?.feed),
+  );
+  const bask = (s: Schedule["smart"]) =>
+    s ? s.baskOn + "–" + s.baskOff : "手动";
+  const feeder = (s: Schedule) =>
+    s.smart?.feed
+      ? feedingDays(s.smart.weekdays) + " " + mealTimes(s).join("、")
+      : "不联动";
+  const smartChanges = [
+    ["晒背灯", bask(plan.smart), bask(next.smart)],
+    ["联动喂食", feeder(plan), feeder(next)],
+  ].filter(([, old, value]) => old !== value);
+  if (!changed.length && !smartChanges.length && next.note === plan.note)
     return <p>与现行计划一致。</p>;
   return (
     <dl className="care-diff">
@@ -47,6 +61,14 @@ function Differences({ plan, next }: { plan: Plan; next: Schedule }) {
           <dt>{fields[k]}</dt>
           <dd>
             <del>{plan[k]}</del> → <b>{next[k]}</b>
+          </dd>
+        </div>
+      ))}
+      {smartChanges.map(([name, old, value]) => (
+        <div key={name}>
+          <dt>{name}</dt>
+          <dd>
+            <del>{old}</del> → <b>{value}</b>
           </dd>
         </div>
       ))}
@@ -86,6 +108,21 @@ export function PlanDialog({
 }) {
   const [draft, setDraft] = useState(() => schedule(plan));
   const [suggestion, suggest] = useState("");
+  if (action === "smart" || (action === "enable" && plan.smart)) {
+    return (
+      plan.painted && (
+        <SmartDialog
+          plan={plan}
+          painted={plan.painted}
+          enabling={action === "enable"}
+          busy={busy}
+          error={error}
+          close={close}
+          submit={submit}
+        />
+      )
+    );
+  }
   const { revision, approvalToken, pending, assessment } = plan;
   const propose = ["save", "apply", "reset"].includes(action);
   const minutes = (s: string) =>
@@ -124,7 +161,13 @@ export function PlanDialog({
           submit({ action, revision, note: suggestion.trim() });
         break;
       case "withdraw":
-        if (pending?.canWithdraw) submit({ action, revision, id: pending.id });
+        if (pending?.canWithdraw)
+          submit({
+            action,
+            revision,
+            id: pending.id,
+            ...(pending.smart && { smartToken: plan.painted?.token }),
+          });
         break;
       case "reset":
       case "enable":
@@ -222,7 +265,9 @@ export function PlanDialog({
                   ? plan.requiresConsent
                     ? "如认养人尚未确认现行计划，本次将发起审批。获同意后按设备条件自动执行。"
                     : "从下一项任务开始执行。"
-                  : "本单元暂无认养人。已绑定设备且满足条件时，保存后自动执行。"}
+                  : plan.smart
+                    ? "恢复普通计划后自动执行暂停。请核对灯具和喂食器。"
+                    : "本单元暂无认养人。已绑定设备且满足条件时，保存后自动执行。"}
             </b>
             <p>请核对插孔。{guardrails(plan)}</p>
           </div>
@@ -288,8 +333,31 @@ function Readings({ plan: p }: { plan: Plan }) {
           })}
         </div>
       )}
-      {p.outlets.some((o) => o.outlet === 4) && (
-        <small>照明计划只控制 3 号照明灯。4 号晒背灯需手动开关。</small>
+      {p.smart ? (
+        <small>
+          照明灯和晒背灯分别定时，不自动停氧，不操作加热棒。暂停计划不会立即关灯。
+        </small>
+      ) : (
+        p.outlets.some((o) => o.outlet === 4) && (
+          <small>照明计划只控制 3 号照明灯。4 号晒背灯需手动开关。</small>
+        )
+      )}
+      {p.smart?.feed && (
+        <p
+          className={
+            p.enabled && !p.painted?.feeder?.active ? "care-warn" : undefined
+          }
+        >
+          喂食器 · {feedingDays(p.smart.weekdays)} {mealTimes(p).join("、")} ·{" "}
+          {p.painted?.hold
+            ? "近期有拒食记录，暂停自动投喂"
+            : p.painted?.feeder?.active
+              ? "联动已启用"
+              : "联动未启用，请核对「设备开关」中的独立设置"}
+          <small>
+            {portions(mealTimes(p).length, p.painted?.feeder?.seconds)}
+          </small>
+        </p>
       )}
     </div>
   );
@@ -411,6 +479,13 @@ export function KeeperSchedule({
             )}
           </div>
           <Differences plan={p} next={q} />
+          {q.smart?.feed && (
+            <small>
+              {feedingDays(q.smart.weekdays)} {mealTimes(q).join("、")} ·{" "}
+              {portions(mealTimes(q).length, p.painted?.feeder?.seconds)}。
+              {q.automatic && "请核对全缸实际出粮量，避免额外手喂。"}
+            </small>
+          )}
           {q.reason && <p>{q.reason}</p>}
           <small>
             审批期间沿用原计划。
@@ -424,24 +499,35 @@ export function KeeperSchedule({
         <div className="stack">
           <div className="care-agenda">
             <div className="flow between">
-              <h3>每日安排</h3>
+              <h3>{p.smart ? "智能饲养计划" : "每日安排"}</h3>
               <div className="flow">
-                {!q && p.canEdit && (
+                {!q && p.painted?.canEdit && (
+                  <button
+                    className="major"
+                    disabled={disabled}
+                    onClick={() => open("smart")}
+                  >
+                    {p.smart ? "调整智能计划" : "智能饲养计划"}
+                  </button>
+                )}
+                {!q && p.canEdit && (!p.smart || !p.painted) && (
                   <>
                     <button
                       className="flat"
                       disabled={disabled}
                       onClick={() => open("reset")}
                     >
-                      恢复推荐
+                      {p.smart ? "恢复普通计划" : "恢复推荐"}
                     </button>
-                    <button
-                      className="major"
-                      disabled={disabled}
-                      onClick={() => open("save")}
-                    >
-                      调整关爱计划
-                    </button>
+                    {!p.smart && (
+                      <button
+                        className={p.painted?.canEdit ? undefined : "major"}
+                        disabled={disabled}
+                        onClick={() => open("save")}
+                      >
+                        调整关爱计划
+                      </button>
+                    )}
                   </>
                 )}
                 {p.canSuggest && !p.canEdit && (
@@ -497,14 +583,19 @@ export function KeeperSchedule({
               {a.origin && <small>原产地 · {a.origin}</small>}
               {a.habits && <small>习性 · {a.habits}</small>}
               <p>{a.reason}</p>
-              {p.assessmentCurrent && (
+              {p.assessmentCurrent && !p.smart && (
                 <Differences plan={p} next={a.recommendation} />
               )}
-              {p.canEdit && changed && p.assessmentCurrent && !p.pending && (
-                <button disabled={disabled} onClick={() => open("apply")}>
-                  核对并采用建议
-                </button>
-              )}
+              {p.smart && <small>分析仅供参考，调整请使用智能饲养计划。</small>}
+              {!p.smart &&
+                p.canEdit &&
+                changed &&
+                p.assessmentCurrent &&
+                !p.pending && (
+                  <button disabled={disabled} onClick={() => open("apply")}>
+                    核对并采用建议
+                  </button>
+                )}
             </div>
           )}
         </div>
@@ -519,7 +610,13 @@ export function KeeperSchedule({
                   </button>
                 ) : (
                   <button
-                    disabled={disabled || !p.ready || !p.approvalToken || !!q}
+                    disabled={
+                      disabled ||
+                      !p.ready ||
+                      !p.approvalToken ||
+                      !!q ||
+                      (!!p.smart && !p.painted?.canEdit)
+                    }
                     onClick={() => open("enable")}
                   >
                     启用自动执行
