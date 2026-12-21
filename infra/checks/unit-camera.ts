@@ -528,6 +528,11 @@ async function checkCamera() {
   await page.getByText(/暂无本单元的近期实测数据/).waitFor();
   assert.deepEqual(analyses, []);
   assert.deepEqual(probes, []);
+  const reportProbe = (sql: Context["sql"], device: string, value: number) =>
+    sql(
+      "insert into care_telemetry_raw(pet,device,gateway,at_ms,readings,origin,recorded_ms,trusted_field) values('unit-probe',$1,'gw-fixture',$2,$3,'telemetry',$2,true)",
+      [device, Date.now(), JSON.stringify({ temperature_c: value, humidity_percent: 65 })],
+    );
   await db.tx(async (sql) => {
     await sql(
       "insert into pets(id,habitat,name,species,zone,policy) values('unit-probe','unit-probe','夹具','剃刀龟','water','{}')",
@@ -535,19 +540,8 @@ async function checkCamera() {
     await sql(
       `update equipment_assets set data=data||'{"device_id":"probe-fixture","gateway_id":"gw-fixture"}'::jsonb where id='GH-003-0001'`,
     );
-    for (const [device, value] of [
-      ["probe-fixture", 24.25],
-      ["outside-unit", 99],
-    ]) {
-      await sql(
-        "insert into care_telemetry_raw(pet,device,gateway,at_ms,readings,origin,recorded_ms,trusted_field) values('unit-probe',$1,'gw-fixture',$2,$3,'telemetry',$2,true)",
-        [
-          device,
-          Date.now(),
-          JSON.stringify({ temperature_c: value, humidity_percent: 65 }),
-        ],
-      );
-    }
+    await reportProbe(sql, "probe-fixture", 24.25);
+    await reportProbe(sql, "outside-unit", 99);
   });
   edge = start();
   async function onAir() {
@@ -1035,6 +1029,9 @@ async function checkCamera() {
     ),
   );
   await pause(Math.max(0, accepted.at + 30050 - Date.now()));
+  // A full iOS run can outlast the ten-minute telemetry window. Supply a
+  // fresh sample so this check reaches the model even before the next JPEG.
+  await db.tx((sql) => reportProbe(sql, "probe-fixture", 24.25));
   analysisAvailable = false;
   await runAnalysis.click();
   await page.getByText(/模型服务未返回有效分析/).waitFor();
