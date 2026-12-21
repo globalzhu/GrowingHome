@@ -17,18 +17,19 @@ with tempfile.TemporaryDirectory() as work:
                     root / "infra/checks/native/LivePlaybackCheck.swift", "-o", check], check=True)
     stream = Path(work) / "app/v1/live-stream/camera"
     stream.mkdir(parents=True)
-    timeout = 110
-    # Leave room for the seven-segment lookahead at the end of the run.
-    duration = str(timeout + 10)
+    timeout = 135
+    # Match the camera's seven two-second fragments, including enough footage
+    # to serve a full window right up to the end of the run.
+    duration = str(timeout + 16)
     for variant, size in (("index", "2304x1296"), ("balanced", "1280x720"), ("standard", "854x480"),
                           ("smooth", "640x360")):
         subprocess.run([os.getenv("FFMPEG", "ffmpeg"), "-v", "error", "-f", "lavfi",
                         "-i", f"smptebars=size={size}:rate=10", "-t", duration, "-c:v", "libx264",
-                        "-preset", "ultrafast", "-threads", "3", "-g", "10", "-f", "hls", "-hls_time", "1",
+                        "-preset", "ultrafast", "-threads", "3", "-g", "20", "-f", "hls", "-hls_time", "2",
                         variant + ".m3u8"], cwd=stream, check=True)
     subprocess.run([os.getenv("FFMPEG", "ffmpeg"), "-v", "error", "-f", "lavfi",
                     "-i", "sine=frequency=440:sample_rate=48000", "-t", duration, "-c:a", "aac",
-                    "-f", "hls", "-hls_time", "1", "audio.m3u8"], cwd=stream, check=True)
+                    "-f", "hls", "-hls_time", "2", "audio.m3u8"], cwd=stream, check=True)
     started = time.monotonic()
 
     class Handler(SimpleHTTPRequestHandler):
@@ -62,10 +63,13 @@ with tempfile.TemporaryDirectory() as work:
                     name = "audio"
                 elif name == "auto":
                     name = "balanced"  # Distinguish the old default from the 2K source.
-                first = int(time.monotonic() - started)
+                # A fresh broadcast becomes viewable with just two fragments.
+                # Let it grow naturally before sliding the seven-fragment window.
+                end = 2 + int((time.monotonic() - started) / 2)
+                first = max(0, end - 7)
                 prefix = "../camera/" if outage else ""
-                data = (f"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:{first}\n" +
-                        "".join(f"#EXTINF:1.000,\n{prefix}{name}{n}.ts\n" for n in range(first, first + 7))).encode()
+                data = (f"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:{first}\n" +
+                        "".join(f"#EXTINF:2.000,\n{prefix}{name}{n}.ts\n" for n in range(first, end))).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/vnd.apple.mpegurl")
                 self.send_header("Content-Length", str(len(data)))

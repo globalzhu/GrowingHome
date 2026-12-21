@@ -47,6 +47,7 @@ struct UnitLivePlayer: View {
   @State private var display: LiveDisplay?
   @State private var clean = false
   @State private var startedChannel: String?
+  @State private var bufferingNotice: LiveVisit?
   @StateObject private var room = LiveSocial()
   @State private var draft = ""
   @State private var reply: LiveMessage?
@@ -72,11 +73,12 @@ struct UnitLivePlayer: View {
     if next.playing, startedChannel != stream.channel { startedChannel = stream.channel }
   }
 
-  private var attendance: LiveVisit? {
-    guard !preview, player != nil, scene == .active, let channel = stream.channel,
+  private var startedVisit: LiveVisit? {
+    guard player != nil, scene == .active, let channel = stream.channel,
           startedChannel == channel else { return nil }
     return LiveVisit(token: token, pet: pet, channel: channel)
   }
+  private var attendance: LiveVisit? { preview ? nil : startedVisit }
   private var animation: Animation? { reduceMotion ? nil : .easeOut(duration: 0.18) }
   private var resolution: String? {
     guard playing, imageSize.width > 0, imageSize.height > 0 else { return nil }
@@ -87,6 +89,9 @@ struct UnitLivePlayer: View {
   }
 
   var body: some View {
+    // Delay only the overlay after the first visible frame. A quality change
+    // can replace the player while the same room is still waiting for video.
+    let buffering = playing ? nil : startedVisit
     GeometryReader { geometry in
       let wide = geometry.size.width > geometry.size.height
       // The full-screen player ignores keyboard safe areas.
@@ -126,7 +131,7 @@ struct UnitLivePlayer: View {
           else { framing = false }
         })
           .frame(width: geometry.size.width, height: geometry.size.height)
-        if player == nil || !playing {
+        if !playing && (buffering == nil || bufferingNotice == buffering) {
           VStack(spacing: 12) {
             if player == nil && stream.message == "尚未开播" {
               Image(systemName: "moon.stars").font(.largeTitle)
@@ -173,6 +178,13 @@ struct UnitLivePlayer: View {
     .task(id: Connection(scene: scene, pet: pet, token: token)) {
       guard !hubPreview, !Task.isCancelled, scene == .active else { return }
       await stream.watch(pet: pet, token: token, muted: muted)
+    }
+    .task(id: buffering) {
+      guard !Task.isCancelled else { return }
+      bufferingNotice = nil
+      guard let buffering else { return }
+      do { try await Task.sleep(for: .milliseconds(900)) } catch { return }
+      if !Task.isCancelled { bufferingNotice = buffering }
     }
     .task(id: attendance) {
       guard let attendance else { return }

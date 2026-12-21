@@ -111,8 +111,11 @@ enum TrialMediaAudio { static func configurePlayback() {} }
     try await Task.sleep(for: .milliseconds(150))
     precondition(stream.player === original && service.requests == 1)
     try await wait { original?.timeControlStatus == .playing && layer.isReadyForDisplay }
+    precondition(stream.player === original, "A new two-fragment broadcast caused a premature restart")
     precondition(stream.quality == .auto && original?.currentItem?.presentationSize == source)
     precondition((original?.currentItem?.asset as? AVURLAsset)?.url.lastPathComponent == "index.m3u8")
+    precondition(original?.currentItem?.preferredForwardBufferDuration == 8)
+    precondition(original?.currentItem?.configuredTimeOffsetFromLive.seconds == 8)
     let before = changes, count = service.requests
     try await wait { service.requests > count }
     precondition(changes == before, "Unchanged room data invalidated the UI")
@@ -178,6 +181,7 @@ enum TrialMediaAudio { static func configurePlayback() {} }
     try await wait { layer.isReadyForDisplay && stream.player?.timeControlStatus == .playing }
     precondition(stream.player === recovered, "Slow first frame was interrupted")
     precondition(stream.player?.currentItem?.presentationSize.height == 360)
+    precondition(recovered?.currentItem?.configuredTimeOffsetFromLive.seconds == 8)
     precondition(defaults.string(forKey: "live.quality") == "auto")
     stream.reportDisplay(audio, ready: false)
     try await Task.sleep(for: .seconds(8))

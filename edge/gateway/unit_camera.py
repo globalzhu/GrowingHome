@@ -1,7 +1,7 @@
 """Relay a unit camera to its HTTPS ingest endpoint. Requires Python 3 and FFmpeg."""
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timedelta, timezone
 import http.client
 import argparse
@@ -187,22 +187,33 @@ class SegmentUpload:
             cls = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
             self.connection = cls(url.hostname, url.port, timeout=5)
 
-    def put(self, suffix, body, media_type):
+    def put(self, suffix, body, media_type, *, timeout=5):
         headers = {"Authorization": "Bearer " + self.key, "Content-Type": media_type}
         if self.connection is None:
             req = request.Request(self.endpoint + suffix, body, headers, method="PUT")
             try:
-                with self.opener.open(req, timeout=5) as response:
+                with self.opener.open(req, timeout=timeout) as response:
                     status = response.status
             except error.HTTPError as exc:
                 status = exc.code
                 exc.close()
+            except error.URLError as exc:
+                if isinstance(exc.reason, (socket.timeout, TimeoutError)):
+                    raise TimeoutError("Upload timed out") from None
+                raise
         else:
             try:
+                if self.connection.timeout != timeout:
+                    self.connection.timeout = timeout
+                    if self.connection.sock is not None:
+                        self.connection.sock.settimeout(timeout)
                 self.connection.request("PUT", self.path + suffix, body, headers)
                 response = self.connection.getresponse()
                 response.read()
                 status = response.status
+            except (socket.timeout, TimeoutError):
+                self.close()
+                raise TimeoutError("Upload timed out") from None
             except (OSError, http.client.HTTPException):
                 self.close()
                 raise OSError("Upload connection interrupted") from None
@@ -214,6 +225,11 @@ class SegmentUpload:
     def close(self):
         if self.connection:
             self.connection.close()
+
+
+def make_uploader(config, fixture):
+    endpoint = ingest_endpoint(config["endpoint"], fixture)
+    return SegmentUpload(endpoint, config["key"], bool(fixture or config.get("direct_ingest")))
 
 
 def send_snapshot(ffmpeg, uploader, suffix, body):
@@ -228,6 +244,21 @@ def send_snapshot(ffmpeg, uploader, suffix, body):
     except (OSError, subprocess.TimeoutExpired):
         # The video publisher checks channel authorization on every segment.
         pass
+
+
+@contextmanager
+def snapshot_sender(config, fixture):
+    # One in-flight image per channel, even across encoder restarts. Only
+    # shutdown waits for the last image before closing its upload connection.
+    with closing(make_uploader(config, fixture)) as uploader, ThreadPoolExecutor(max_workers=1) as worker:
+        pending = None
+
+        def submit(suffix, body):
+            nonlocal pending
+            if pending is None or pending.done():
+                pending = worker.submit(send_snapshot, config.get("ffmpeg", "ffmpeg"), uploader, suffix, body)
+
+        yield submit
 
 
 def encoding_args(config, overlay=""):
@@ -279,6 +310,10 @@ def next_segment(playlist, last):
     # Recheck after every blocking PUT. Preserve consecutive segments during
     # short stalls, but never replay an entire stale playlist after an outage.
     parts = re.findall(r"#EXTINF:([\d.]+),[^\n]*\npart-(\d+)\.ts", playlist)
+    # A single delayed PUT can leave three complete segments. Send the
+    # extra one only if it prevents a discontinuity in an existing stream.
+    if last >= 0 and len(parts) >= 3 and int(parts[-3][1]) == last + 1:
+        return parts[-3][0], last + 1
     return next(((duration, int(seq)) for duration, seq in parts[-2:] if int(seq) > last), None)
 
 
@@ -394,11 +429,8 @@ def stop_encoder(proc):
         proc.wait()
 
 
-def relay(config, fixture=None, adaptive=None):
-    endpoint = ingest_endpoint(config["endpoint"], fixture)
-    direct = bool(fixture or config.get("direct_ingest"))
-    video = SegmentUpload(endpoint, config["key"], direct)
-    snapshots = SegmentUpload(endpoint, config["key"], direct)
+def relay(config, fixture=None, adaptive=None, snapshots=None):
+    video = make_uploader(config, fixture)
     if fixture:
         source = ["-re", "-stream_loop", "-1", "-i", str(Path(fixture).resolve())]
     else:
@@ -407,6 +439,8 @@ def relay(config, fixture=None, adaptive=None):
             raise ValueError("Expected local RTSP camera")
         source = ["-rtsp_transport", "tcp", "-timeout", "8000000", "-i", camera]
     with tempfile.TemporaryDirectory(prefix="unit-camera-") as root, ExitStack() as cleanup:
+        if snapshots is None:
+            snapshots = cleanup.enter_context(snapshot_sender(config, fixture))
         mic = cleanup.enter_context(microphone(config))
         overlay = ""
         label = Path(root, "water.txt")
@@ -425,8 +459,6 @@ def relay(config, fixture=None, adaptive=None):
         proc = subprocess.Popen(args, cwd=root, stdin=mic.stdin if mic else None,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         cleanup.callback(stop_encoder, proc)
-        worker = ThreadPoolExecutor(max_workers=1)
-        snapshot = None
         last_report = time.monotonic()
         sent = skipped = retries = sent_bytes = 0
         max_gap = max_upload = media_seconds = 0.0
@@ -458,9 +490,9 @@ def relay(config, fixture=None, adaptive=None):
                     updated = ""
                 if updated and updated != manifest:
                     manifest, last_change = updated, now
-                elif now - last_change > 20:
-                    # FFmpeg may still be alive when the input stops delivering
-                    # frames. Let the supervisor re-open the source.
+                elif now - last_change >= (10 if manifest else 20):
+                    # Allow a longer cold start. Once live, leave time to
+                    # reopen RTSP before the server expires the channel at 18s.
                     print("video stalled; restarting capture", file=sys.stderr, flush=True)
                     return
                 segment = next_segment(manifest, last)
@@ -472,7 +504,18 @@ def relay(config, fixture=None, adaptive=None):
                 try:
                     body = Path(root, f"part-{seq}.ts").read_bytes()
                     suffix = f"/{seq}?duration={duration}"
-                    video.put(suffix, body, "video/mp2t")
+                    try:
+                        video.put(suffix, body, "video/mp2t")
+                    except (socket.timeout, TimeoutError):
+                        # A lost acknowledgement on an otherwise healthy link
+                        # need not restart RTSP and every subsequent quality step.
+                        # The server accepts the same sequence again. Reconnect
+                        # once, leaving room for fallback before the 18 s expiry.
+                        if (not adaptive or adaptive.pressure or failure_start is not None
+                                or last_ack is None or seq != last + 1 or time.monotonic() - last_ack > 8):
+                            raise
+                        retries += 1
+                        video.put(suffix, body, "video/mp2t", timeout=1.5)
                 except PermissionError:
                     raise
                 except OSError:
@@ -502,8 +545,8 @@ def relay(config, fixture=None, adaptive=None):
                 last_ack = now
                 last = seq
                 sent += 1
-                if last % 3 == 0 and (snapshot is None or snapshot.done()):
-                    snapshot = worker.submit(send_snapshot, args[0], snapshots, suffix, body)
+                if last % 3 == 0:
+                    snapshots(suffix, body)
                 if now - last_report >= 30:
                     kbps = 8 * sent_bytes / max(1, media_seconds) / 1000
                     print(f"video segments={sent} skipped={skipped} retries={retries} max_ack_gap={max_gap:.1f}s"
@@ -514,30 +557,29 @@ def relay(config, fixture=None, adaptive=None):
                     max_gap = max_upload = media_seconds = 0.0
                     last_report = now
         finally:
-            worker.shutdown(wait=True, cancel_futures=True)
             video.close()
-            snapshots.close()
 
 
 def serve(config, fixture=None):
     adaptive = AdaptiveVideo(config) if config.get("adaptive_video") is True else None
     backoff = 2
-    while True:
-        started = time.monotonic()
-        if adaptive:
-            adaptive.reset()
-        # On a profile change, close the previous RTSP connection before
-        # starting the next one; epoch-based HLS sequences mark a discontinuity.
-        if relay(adaptive.current if adaptive else config, fixture, adaptive):
-            backoff = 2
-            continue
-        if adaptive and not adaptive.level and adaptive.lower("source interrupted"):
-            continue
-        if time.monotonic() - started >= 45:
-            backoff = 2
-        time.sleep(backoff)
-        if adaptive:
-            backoff = min(30, backoff * 2)
+    with snapshot_sender(config, fixture) as snapshots:
+        while True:
+            started = time.monotonic()
+            if adaptive:
+                adaptive.reset()
+            # On a profile change, close the previous RTSP connection before
+            # starting the next one; epoch-based HLS sequences mark a discontinuity.
+            if relay(adaptive.current if adaptive else config, fixture, adaptive, snapshots):
+                backoff = 2
+                continue
+            if adaptive and not adaptive.level and adaptive.lower("source interrupted"):
+                continue
+            if time.monotonic() - started >= 45:
+                backoff = 2
+            time.sleep(backoff)
+            if adaptive:
+                backoff = min(30, backoff * 2)
 
 
 if __name__ == "__main__":

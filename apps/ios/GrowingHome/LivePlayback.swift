@@ -324,8 +324,13 @@ final class LivePlayback: ObservableObject {
       return
     }
     let item = AVPlayerItem(url: directory.appendingPathComponent(mode.file))
+    // The live window holds seven 2 s segments. Leave four available ahead
+    // of the playhead, including one extra for a late upload or playlist poll.
+    // A larger download buffer alone cannot fetch unpublished segments.
+    let reserve: TimeInterval = 8
+    item.configuredTimeOffsetFromLive = CMTime(seconds: reserve, preferredTimescale: 600)
+    item.preferredForwardBufferDuration = reserve
     item.automaticallyPreservesTimeOffsetFromLive = true
-    item.preferredForwardBufferDuration = recovering ? 6 : 4
     let next = AVPlayer(playerItem: item)
     next.automaticallyWaitsToMinimizeStalling = true
     next.isMuted = true

@@ -7,9 +7,10 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import unit_camera as camera
 
@@ -158,6 +159,29 @@ class Esp32Audio(unittest.TestCase):
 
 
 class Capture(unittest.TestCase):
+    def test_direct_and_wrapped_socket_timeouts_support_a_short_retry(self):
+        video = camera.SegmentUpload(CONFIG["endpoint"], "fixture", True)
+        connection = video.connection = Mock(timeout=5)
+        connection.getresponse.side_effect = [socket.timeout(), Mock(status=204), Mock(status=204)]
+        args = ("/1", b"part", "video/mp2t")
+        with self.assertRaises(TimeoutError):
+            video.put(*args)
+        connection.close.assert_called_once()
+        video.put(*args, timeout=1.5)
+        self.assertEqual(connection.timeout, 1.5)
+        video.put(*args)
+        self.assertEqual(connection.timeout, 5)
+        connection.sock.settimeout.assert_called_with(5)
+
+        proxy = camera.SegmentUpload(CONFIG["endpoint"], "fixture", False)
+        proxy.opener = Mock()
+        proxy.opener.open.side_effect = camera.error.URLError(socket.timeout())
+        with self.assertRaises(TimeoutError):
+            proxy.put(*args)
+        proxy.opener.open.side_effect = camera.error.URLError("other")
+        with self.assertRaises(camera.error.URLError):
+            proxy.put(*args)
+
     @patch("unit_camera.time.time", return_value=16 * 3600 + 15)
     def test_water_label_uses_sample_time_even_at_constant_temperature(self, clock):
         with tempfile.TemporaryDirectory() as root:
@@ -328,7 +352,7 @@ class Capture(unittest.TestCase):
         clock.monotonic.return_value = 1
         relay.side_effect = [None] * 8 + [PermissionError()]
         with self.assertRaises(PermissionError):
-            camera.serve(MAIN)
+            camera.serve(MAIN, "local.mp4")
         self.assertEqual(relay.call_args_list[0].args[0]["rtsp"], MAIN["rtsp"])
         self.assertTrue(all(c.args[0]["rtsp"].endswith("/stream2") for c in relay.call_args_list[1:]))
         self.assertEqual([c.args[0] for c in clock.sleep.call_args_list], [2, 4, 8, 16, 30, 30, 30])
@@ -337,7 +361,56 @@ class Capture(unittest.TestCase):
         self.assertEqual(camera.next_segment(playlist(8, 9, 10), 8), ("2.000", 9))
         self.assertEqual(camera.next_segment(playlist(8, 9, 10), 9), ("2.000", 10))
         self.assertIsNone(camera.next_segment(playlist(8, 9, 10), 10))
+        self.assertEqual(camera.next_segment(playlist(8, 9, 10, 11), 8), ("2.000", 9))
+        self.assertEqual(camera.next_segment(playlist(8, 9, 10, 11), 7), ("2.000", 10))
         self.assertEqual(camera.next_segment(playlist(20, 21, 22, 23), 10), ("2.000", 22))
+
+    @patch("unit_camera.SegmentUpload")
+    @patch("unit_camera.subprocess.Popen")
+    @patch("unit_camera.time")
+    def test_isolated_timeout_replays_once_then_catches_up_or_falls_back(self, clock, proc, upload):
+        def publish(*args, cwd, **kwargs):
+            root = Path(cwd)
+            for seq in range(10, 15):
+                (root / f"part-{seq}.ts").write_bytes(str(seq).encode())
+            (root / "live.m3u8").write_text(playlist(10, 11))
+            return proc.return_value
+
+        for lapse, failure in [(5, None), (5, TimeoutError()), (5, PermissionError()), (7, None)]:
+            with self.subTest(lapse=lapse, failure=failure):
+                sent = []
+                policy = camera.AdaptiveVideo(MAIN)
+                clock.monotonic.return_value = 0
+                proc.side_effect = publish
+                proc.return_value.poll.side_effect = [None] * 5 + [0]
+
+                def put(suffix, body, content_type, *, timeout=5):
+                    sent.append((int(body), timeout))
+                    if len(sent) == 2:
+                        # The next fragment closes two seconds after the first.
+                        clock.monotonic.return_value += 2 + lapse
+                        raise TimeoutError()
+                    if len(sent) == 3:
+                        if failure:
+                            raise failure
+                        Path(proc.call_args.kwargs["cwd"], "live.m3u8").write_text(playlist(11, 12, 13, 14))
+                    clock.monotonic.return_value += .5
+
+                upload.return_value.put.side_effect = put
+                if isinstance(failure, PermissionError):
+                    with self.assertRaises(PermissionError):
+                        camera.relay(MAIN, "local.mp4", policy, snapshots=lambda *_: None)
+                else:
+                    camera.relay(MAIN, "local.mp4", policy, snapshots=lambda *_: None)
+                expected = [(10, 5), (11, 5)]
+                if lapse == 5:
+                    expected.append((11, 1.5))
+                if lapse == 5 and not failure:
+                    expected.extend([(12, 5), (13, 5), (14, 5)])
+                self.assertEqual(sent, expected)
+                fallback = isinstance(failure, TimeoutError) or lapse > 5
+                self.assertEqual(policy.current["max_video_width"], 426 if fallback else 2304)
+        clock.sleep.assert_not_called()
 
     @patch("unit_camera.SegmentUpload")
     @patch("unit_camera.subprocess.Popen")
@@ -421,13 +494,72 @@ class Capture(unittest.TestCase):
     @patch("unit_camera.SegmentUpload")
     @patch("unit_camera.subprocess.Popen")
     @patch("unit_camera.time")
-    def test_stuck_encoder_is_reaped(self, clock, proc, upload):
-        clock.monotonic.side_effect = [0, 1, 21]
-        proc.return_value.poll.side_effect = [None, None, 0]
+    def test_cold_encoder_gets_twenty_seconds_to_start(self, clock, proc, upload):
+        clock.monotonic.side_effect = [0, 19.9, 20]
+        proc.return_value.poll.side_effect = [None, None]
         camera.relay(CONFIG, "local.mp4")
         clock.sleep.assert_called_once_with(.1)
         proc.return_value.terminate.assert_called_once()
         upload.return_value.put.assert_not_called()
+
+    @patch("unit_camera.SegmentUpload")
+    @patch("unit_camera.subprocess.Popen")
+    @patch("unit_camera.time")
+    def test_live_encoder_is_reaped_after_ten_seconds_without_a_segment(self, clock, proc, upload):
+        def publish(*args, cwd, **kwargs):
+            Path(cwd, "part-1.ts").write_bytes(b"fixture")
+            Path(cwd, "live.m3u8").write_text(playlist(1))
+            return proc.return_value
+
+        proc.side_effect = publish
+        clock.monotonic.side_effect = [0, 4, 4, 13.9, 14]
+        proc.return_value.poll.side_effect = [None] * 3
+        camera.relay(CONFIG, "local.mp4")
+        clock.sleep.assert_called_once_with(.1)
+        proc.return_value.terminate.assert_called_once()
+        upload.return_value.put.assert_called_once()
+
+    @patch("unit_camera.send_snapshot")
+    @patch("unit_camera.SegmentUpload")
+    @patch("unit_camera.subprocess.Popen")
+    def test_reconnect_does_not_wait_for_or_queue_behind_a_slow_snapshot(self, proc, upload, send):
+        started, release = threading.Event(), threading.Event()
+        completed = []
+        images, primary, backup = Mock(), Mock(), Mock()
+        upload.side_effect = [images, primary, backup]
+
+        def snapshot(*args):
+            started.set()
+            completed.append(release.wait(3))
+
+        def publish(*args, cwd, **kwargs):
+            if proc.call_count == 2:
+                self.assertTrue(started.wait(3))
+                self.assertFalse(completed)
+                primary.close.assert_called_once()
+                images.close.assert_not_called()
+            numbers = (3,) if proc.call_count == 1 else (6, 7)
+            for seq in numbers:
+                Path(cwd, f"part-{seq}.ts").write_bytes(bytes([seq]))
+            Path(cwd, "live.m3u8").write_text(playlist(*numbers))
+            return proc.return_value
+
+        def put(suffix, body, media_type):
+            if body == bytes([7]):
+                release.set()
+                raise PermissionError("revoked")
+
+        proc.side_effect = publish
+        proc.return_value.poll.side_effect = [None, 1, None, None]
+        send.side_effect = snapshot
+        backup.put.side_effect = put
+        with self.assertRaisesRegex(PermissionError, "revoked"):
+            camera.serve(MAIN, "local.mp4")
+        self.assertEqual(completed, [True])
+        send.assert_called_once_with("ffmpeg", images, "/3?duration=2.000", bytes([3]))
+        self.assertEqual(backup.put.call_count, 2)
+        backup.close.assert_called_once()
+        images.close.assert_called_once()
 
     @unittest.skipUnless(FFMPEG, "FFmpeg required for local HLS encoding")
     def test_independently_decodable_segments(self):
