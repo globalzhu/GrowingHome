@@ -3,11 +3,17 @@ import UIKit
 
 // UIKit owns movement samples. SwiftUI receives discrete commands and the profile drawer alone observes its offset.
 struct FeedTouchSurface: UIViewRepresentable {
+  enum Slide {
+    case drag(CGFloat)
+    case finish(commit: Bool)
+  }
+
   let video: Bool
+  let album: (page: Int, count: Int)?
   let tap, love, menu: () -> Void
   let focus: (Bool) -> Void
   let boost: (Bool, Bool) -> Void
-  let slide: (CGFloat, Bool, Bool) -> Void
+  let slide: (_ right: Bool, _ phase: Slide) -> Void
 
   func makeCoordinator() -> Coordinator { Coordinator(self) }
   func makeUIView(context: Context) -> UIView {
@@ -24,10 +30,16 @@ struct FeedTouchSurface: UIViewRepresentable {
     var actions: FeedTouchSurface
     private let pan = UIPanGestureRecognizer(), hold = UILongPressGestureRecognizer()
     private var origin = CGPoint.zero, speeding = false, locking = false
-    private var sign: CGFloat = 1
+    private var right = false
     init(_ actions: FeedTouchSurface) { self.actions = actions }
     func install(on view: UIView) {
       let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
+      pan.maximumNumberOfTouches = 1
+      pan.addTarget(self, action: #selector(panned))
+      pan.delegate = self
+      view.addGestureRecognizer(pan)
+      view.addGestureRecognizer(tap)
+      guard actions.album == nil else { return }
       let love = UITapGestureRecognizer(target: self, action: #selector(loved))
       love.numberOfTapsRequired = 2
       tap.require(toFail: love)
@@ -35,9 +47,7 @@ struct FeedTouchSurface: UIViewRepresentable {
       hold.minimumPressDuration = 0.38
       hold.allowableMovement = 9
       hold.addTarget(self, action: #selector(held))
-      pan.maximumNumberOfTouches = 1
-      pan.addTarget(self, action: #selector(panned))
-      for gesture in [tap, love, hold, pan, pinch] as [UIGestureRecognizer] {
+      for gesture in [love, hold, pinch] as [UIGestureRecognizer] {
         view.addGestureRecognizer(gesture)
         gesture.delegate = self
       }
@@ -45,14 +55,20 @@ struct FeedTouchSurface: UIViewRepresentable {
     func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
       if gesture === pan {
         let v = pan.velocity(in: pan.view)
-        return abs(v.x) > abs(v.y) * 1.5
+        guard abs(v.x) > abs(v.y) * 1.5 else { return false }
+        // Keep the initial direction even if a drag reverses back through zero.
+        right = v.x > 0
+        if let album = actions.album {
+          // Let the native page view handle every in-bounds photo change.
+          return right ? album.page == 0 : album.page == album.count - 1
+        }
       }
       return true
     }
     func gestureRecognizer(
       _ gesture: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer
     ) -> Bool {
-      guard let list = other.view as? UICollectionView, other === list.panGestureRecognizer else {
+      guard let list = other.view as? UIScrollView, other === list.panGestureRecognizer else {
         return false
       }
       return gesture === pan || gesture === hold
@@ -90,13 +106,14 @@ struct FeedTouchSurface: UIViewRepresentable {
     }
     @objc private func panned() {
       guard let view = pan.view else { return }
-      if pan.state == .began { sign = pan.velocity(in: view).x >= 0 ? 1 : -1 }
+      let sign: CGFloat = right ? 1 : -1
       let progress = max(0, min(1, pan.translation(in: view).x * sign / max(1, view.bounds.width)))
       switch pan.state {
-      case .began, .changed: actions.slide(progress * sign, false, false)
+      case .began, .changed: actions.slide(right, .drag(progress))
       case .ended:
-        actions.slide(progress * sign, true, progress > 0.28 || pan.velocity(in: view).x * sign > 640)
-      case .cancelled, .failed: actions.slide(0, true, false)
+        let velocity = pan.velocity(in: view).x * sign
+        actions.slide(right, .finish(commit: velocity > 640 || (progress > 0.28 && velocity > -640)))
+      case .cancelled, .failed: actions.slide(right, .finish(commit: false))
       default: break
       }
     }
@@ -157,10 +174,11 @@ struct FeedAuthorDrawer: View {
                        open: open, busy: busy, back: back, follow: follow, adopt: adopt,
                        keeper: keeper, select: select)
           .id(id)
+          .frame(width: geo.size.width, height: geo.size.height)
           .offset(x: slide.side * geo.size.width * (1 - slide.fraction))
           .accessibilityHidden(!open)
       }
-    }.allowsHitTesting(slide.item != nil && slide.fraction > 0.99)
+    }.allowsHitTesting(open)
   }
 }
 

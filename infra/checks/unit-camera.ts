@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createServer, request } from "node:http";
 import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { spawn, execFile } from "node:child_process";
+import { once } from "node:events";
 import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -10,6 +11,7 @@ import { chromium } from "playwright-core";
 import { database } from "../../services/api/db";
 import {
   nonce,
+  sign,
   uuid,
   type Runtime,
   type Context,
@@ -19,6 +21,12 @@ import { unitKits } from "../../services/api/unit-kits";
 import { edgePoll, powerAdmin } from "../../services/api/unit-power";
 import { server } from "../../services/api/server";
 import { inviteDigest } from "../../services/api/mobile-trial";
+
+const gestures = process.argv.includes("--gestures");
+if (gestures) {
+  assert.ok(process.argv.includes("--ios") && process.env.GH_CAMERA_SIM, "--gestures requires --ios and GH_CAMERA_SIM");
+  assert.ok(!process.argv.includes("--portrait"), "Gesture checks use the landscape tank fixture");
+}
 
 const origin = "https://petgrowing.com",
   fixture = uuid(),
@@ -156,6 +164,7 @@ let pendingTimeout: (() => void) | undefined;
 let roomStep: ((step: string) => Promise<void>) | undefined;
 const simulatorTickets = new Set<string>();
 const simulatorPlaylists = new Set<string>();
+const second = gestures ? { kit: uuid(), channel: uuid(), asset: "GH-005-0002" } : undefined;
 let switchAttempts = 0;
 const bridge = createServer((req, res) => {
   const path = (req.url ?? "/").replace("/trial-check/" + fixture, "");
@@ -189,6 +198,17 @@ const bridge = createServer((req, res) => {
     pendingTimeout = undefined;
     res.once("close", signal);
     return;
+  }
+  // Feed two independent HLS windows from the same local video encoder.
+  if (second && req.method === "PUT" && req.headers["content-type"] === "video/mp2t" &&
+      path.startsWith("/app/v1/camera-ingest/")) {
+    const target = backend + "/app/v1/camera-ingest/" + second.channel + path.slice(path.lastIndexOf("/"));
+    const mirror = request(target, {
+      method: "PUT",
+      headers: { ...req.headers, host: "petgrowing.com", authorization: "Bearer " + sign(env.secret, "unit-ingest:" + second.channel) },
+    }, r => r.resume());
+    mirror.on("error", error => console.error("Second fixture camera", error.message));
+    req.pipe(mirror);
   }
   const f = request(
     backend + path,
@@ -358,7 +378,7 @@ async function powerFixture(adopter: string) {
   }
   return { start, close };
 }
-try {
+async function checkCamera() {
   const context = await browser.newContext();
   const page = await context.newPage();
   await context.route("**/*", async (route) => {
@@ -430,6 +450,56 @@ try {
       ],
       { stdio: "inherit" },
     );
+  async function launchUI(test: string) {
+    const file = join(tmp, "ui.json");
+    await writeFile(
+      file,
+      JSON.stringify({
+        fixture,
+        invite,
+        neutral: { email, password, id: home.me.id },
+      }),
+      { mode: 0o600 },
+    );
+    const sim = process.env.GH_CAMERA_SIM!;
+    assert.ok(sim);
+    return spawn("infra/ios-ui/run", ["sim", sim, test], {
+      stdio: "inherit",
+      env: { ...process.env, GH_UI_FIXTURE_FILE: file, GH_TRIAL_LOCAL_PORT: String(port) },
+    });
+  }
+  // Reuse the published camera, sibling pages and real relay without the
+  // analysis, simulated strip or synchronized second viewer in the full run.
+  if (second) {
+    await db.tx(async sql => {
+      await sql(
+        "insert into equipment_assets select $1,plan_id,jsonb_set(data,'{id}',to_jsonb($1::text)) from equipment_assets where id=$2",
+        [second.asset, asset],
+      );
+      await sql("insert into gh_unit_kits values($1,1,$2)", [
+        second.kit, JSON.stringify({ phase: "draft", parts: [{ asset: second.asset, role: "use" }] }),
+      ]);
+      await sql("insert into gh_unit_live values($1,$2,$3,true,1)", [second.kit, second.asset, second.channel]);
+    });
+    // Keep the second unit private until the single-room gestures have passed.
+    roomStep = async step => {
+      assert.equal(step, "publish-second");
+      await db.tx(sql => sql("insert into gh_unit_live_pages values('guppy',$1)", [second.kit]));
+      assert.equal((await status("guppy")).channel, second.channel);
+    };
+    edge = start();
+    await onAir();
+    const run = await launchUI("testUnitCameraGestures");
+    const [result] = await once(run, "exit");
+    assert.equal(result, 0);
+    for (const pet of ["razor", "guppy"]) {
+      assert.ok([...simulatorTickets].some(path => path.startsWith("/app/v1/live-stream/" + pet + "/")),
+        "Missing simulator HLS playback for " + pet);
+    }
+    assert.equal(switchAttempts, 0);
+    console.log("PASS live preview, single-room boundaries, clean screen, zoom and switching between two cameras");
+    return;
+  }
   delete process.env.DASHSCOPE_API_KEY;
   await page.getByText("智能养殖", { exact: true }).click();
   const selector = page.getByLabel("所有饲养单元的分析模型");
@@ -858,30 +928,7 @@ try {
       }
       completed++;
     };
-    const file = join(tmp, "ui.json");
-    await writeFile(
-      file,
-      JSON.stringify({
-        fixture,
-        invite,
-        neutral: { email, password, id: home.me.id },
-      }),
-      { mode: 0o600 },
-    );
-    const sim = process.env.GH_CAMERA_SIM!;
-    assert.ok(sim);
-    const run = spawn(
-      "infra/ios-ui/run",
-      ["sim", sim, "testUnitCameraPlayback"],
-      {
-        stdio: "inherit",
-        env: {
-          ...process.env,
-          GH_UI_FIXTURE_FILE: file,
-          GH_TRIAL_LOCAL_PORT: String(port),
-        },
-      },
-    );
+    const run = await launchUI("testUnitCameraPlayback");
     let finished = false, nextReading = 0;
     const exited = new Promise((r) => run.once("exit", code => { finished = true; r(code); }));
     try {
@@ -1026,6 +1073,9 @@ try {
   console.log(
     "PASS disconnect/reconnect, camera removal revokes HLS and queued snapshots, PC stop and multi-window draft recovery",
   );
+}
+try {
+  await checkCamera();
 } finally {
   edge?.kill();
   model.close();

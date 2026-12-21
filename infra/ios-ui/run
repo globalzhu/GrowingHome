@@ -27,10 +27,12 @@ common=(-project infra/ios-ui/Acceptance.xcodeproj -scheme Acceptance -configura
   -destination "$dest" -parallel-testing-enabled NO -derivedDataPath "$out/build-$sdk"
   "GH_APP_BUNDLE=$app" "${opt[@]}")
 skip=()
-# The device controls in this test require the local camera and simulated strip.
-if [[ "${3:-}" != testUnitCameraPlayback || -z "${GH_UI_FIXTURE_FILE:-}" || -z "${GH_TRIAL_LOCAL_PORT:-}" || $sdk != iphonesimulator ]]; then
-  skip+=(-skip-testing:Acceptance/Acceptance/testUnitCameraPlayback)
-fi
+# The camera tests each require their own local relay and isolated simulator.
+for test in testUnitCameraPlayback testUnitCameraGestures; do
+  if [[ "${3:-}" != "$test" || -z "${GH_UI_FIXTURE_FILE:-}" || -z "${GH_TRIAL_LOCAL_PORT:-}" || $sdk != iphonesimulator ]]; then
+    skip+=("-skip-testing:Acceptance/Acceptance/$test")
+  fi
+done
 # Consumes a fresh fixture invitation, independently of testInvitedMemberJourney.
 if [[ "${3:-}" != testAccountSettings || -z "${GH_UI_FIXTURE_FILE:-}" || -z "${GH_TRIAL_LOCAL_PORT:-}" || $sdk != iphonesimulator ]]; then
   skip+=(-skip-testing:Acceptance/Acceptance/testAccountSettings)

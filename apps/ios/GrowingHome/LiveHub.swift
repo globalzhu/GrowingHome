@@ -228,17 +228,19 @@ struct LiveHub: View {
     return ZStack {
       Color.black
       UnitLivePlayer(stream: stream, pet: pet.id, token: token, note: nil, title: room.displayName,
-                     hubPreview: true, hubFill: fill)
-        .id(pet.id).allowsHitTesting(false)
-      Button { open(card) } label: {
-        Color.clear.contentShape(Rectangle())
-      }.accessibilityIdentifier("live.hub.open").accessibilityLabel("进入" + room.displayName + "的直播间")
-        .simultaneousGesture(DragGesture(minimumDistance: 32).onEnded { drag in
-          let dy = drag.translation.height
-          guard abs(dy) > abs(drag.translation.width), let i = list.firstIndex(where: { $0.id == entry.id }) else { return }
-          let next = i + (dy < 0 ? 1 : -1)
-          if list.indices.contains(next) { focus = list[next].id }
-        })
+                     enterRoom: { open(card) }, hubSwipe: { direction in
+                       switch direction {
+                       case .left: directory = true
+                       case .right: open(card)
+                       case .up, .down:
+                         guard let i = list.firstIndex(where: { $0.id == entry.id }) else { return }
+                         let next = i + (direction == .up ? 1 : -1)
+                         if list.indices.contains(next) { focus = list[next].id }
+                         else if direction == .up { open(card) }
+                         else { directory = true }
+                       }
+                     }, hubFill: fill)
+        .id(pet.id)
       VStack(alignment: .leading) {
         if showRank {
           LiveContributionCard(leaders: room.leaders ?? [], gifts: room.gifts ?? 0, hearts: room.hearts ?? 0)

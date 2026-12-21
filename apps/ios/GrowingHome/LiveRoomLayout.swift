@@ -157,6 +157,10 @@ struct LiveCanvas: UIViewRepresentable {
   let mode: LiveFraming
   let source: CGSize
   let motion: LiveMotion
+  let hubPreview: Bool
+  let dragRoom: ((CGFloat, Bool) -> Void)?
+  let clean: Bool
+  let navigate: (PageSwipe) -> Void
   let tap: () -> Void
   let reset: () -> Void
   private var enabled: Bool { source.width > 0 && source.height > 0 }
@@ -176,7 +180,7 @@ struct LiveCanvas: UIViewRepresentable {
     view.isMultipleTouchEnabled = true
     view.isAccessibilityElement = true
     view.accessibilityTraits = .button
-    view.accessibilityIdentifier = "live.canvas"
+    view.accessibilityIdentifier = hubPreview ? "live.hub.open" : "live.canvas"
     context.coordinator.install(on: view)
     return view
   }
@@ -187,12 +191,13 @@ struct LiveCanvas: UIViewRepresentable {
     coordinator.canvas = self
     coordinator.doubleTap.isEnabled = enabled
     coordinator.pinch.isEnabled = enabled
-    coordinator.pan.isEnabled = enabled
     view.accessibilityLabel = title
     let crop = motion.crop
     let value = crop.zoom.map { String(format: "缩放 %.1f×", $0) } ?? mode.title
     view.accessibilityValue = "\(value)，水平位置 \(Int((crop.x * 100).rounded()))%"
-    view.accessibilityHint = enabled ? "双指缩放，拖动画面，双击还原" : nil
+    view.accessibilityHint = enabled
+      ? "上下滑切换直播，右滑清屏，左滑恢复或打开广场。双指缩放，慢拖取景，双击还原"
+      : nil
   }
 
   final class Coordinator: NSObject, UIGestureRecognizerDelegate {
@@ -203,6 +208,7 @@ struct LiveCanvas: UIViewRepresentable {
     private var original = LiveMotion.Crop()
     private var anchor = CGPoint.zero
     private var originalZoom: CGFloat = 1
+    private var navigation: PageSwipe?
 
     init(_ canvas: LiveCanvas) { self.canvas = canvas }
 
@@ -231,14 +237,34 @@ struct LiveCanvas: UIViewRepresentable {
 
     func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
       guard gesture === pan else { return true }
-      guard canvas.enabled, let view = pan.view else { return false }
+      guard let view = pan.view else { return false }
+      let velocity = pan.velocity(in: view)
+      let horizontal = abs(velocity.x) > abs(velocity.y) * 1.25
+      navigation = horizontal ? (velocity.x > 0 ? .right : .left) : (velocity.y > 0 ? .down : .up)
+      if canvas.hubPreview { return true }
+      // Inline previews leave vertical movement to the mixed feed.
+      guard canvas.enabled else { return horizontal || canvas.dragRoom != nil }
       let crop = canvas.motion.crop
       let frame = frame(crop, in: view.bounds)
-      let velocity = pan.velocity(in: view)
-      if abs(velocity.x) > abs(velocity.y) { return frame.width > view.bounds.width + 1 }
-      // At the top and bottom edges, vertical drags can page to the next room.
-      return crop.zoom != nil && frame.height > view.bounds.height + 1 &&
-        (velocity.y > 0 ? crop.y > 0 : crop.y < 1)
+      let point = pan.location(in: view), delta = pan.translation(in: view)
+      let origin = CGPoint(x: point.x - delta.x, y: point.y - delta.y)
+      // Decide once, before moving the crop. Margins, edge swipes and fast flicks
+      // always navigate. A slow drag inside the picture can only pan available pixels.
+      let edge = min(48, view.bounds.width * 0.12)
+      let inside = frame.contains(origin) && origin.x > edge && origin.x < view.bounds.width - edge
+      if horizontal {
+        let canMove = frame.width > view.bounds.width + 1 && (velocity.x > 0 ? crop.x > 0 : crop.x < 1)
+        if inside && canMove && abs(velocity.x) < 800 && !(canvas.clean && velocity.x < 0) {
+          navigation = nil
+        }
+        return true
+      }
+      if inside && abs(velocity.y) < 800 && crop.zoom != nil && frame.height > view.bounds.height + 1
+        && (velocity.y > 0 ? crop.y > 0 : crop.y < 1) {
+        navigation = nil
+        return true
+      }
+      return canvas.dragRoom != nil
     }
 
     func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
@@ -249,7 +275,22 @@ struct LiveCanvas: UIViewRepresentable {
     private func clamp(_ value: CGFloat) -> CGFloat { min(1, max(0, value)) }
 
     @objc private func dragged(_ gesture: UIPanGestureRecognizer) {
-      guard let view = gesture.view, canvas.enabled else { return }
+      guard let view = gesture.view else { return }
+      if let navigation {
+        if let dragRoom = canvas.dragRoom, navigation == .up || navigation == .down {
+          let dy = gesture.translation(in: view.window).y
+          switch gesture.state {
+          case .began, .changed: dragRoom(dy, false)
+          case .ended: dragRoom(PageSwipe(gesture) == navigation ? dy : 0, true)
+          case .cancelled, .failed: dragRoom(0, true)
+          default: break
+          }
+        } else if gesture.state == .ended, PageSwipe(gesture) == navigation {
+          canvas.navigate(navigation)
+        }
+        return
+      }
+      guard canvas.enabled else { return }
       if gesture.state == .began { original = canvas.motion.crop }
       guard gesture.state == .began || gesture.state == .changed || gesture.state == .ended else { return }
       let frame = frame(original, in: view.bounds)

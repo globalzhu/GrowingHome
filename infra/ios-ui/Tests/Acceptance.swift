@@ -399,6 +399,14 @@ import Vision
         XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: changed, evaluatedWith: nil)], timeout: 8), .completed)
         follow.tap()
         capture("pet-profile")
+        let filter = app.buttons["profile.filter"]
+        let resting = filter.frame.midY
+        point(0.52, 0.59).press(forDuration: 0.06, thenDragTo: point(0.52, 0.22))
+        XCTAssertLessThan(filter.frame.midY, resting - 50, "Even a short gallery must scroll past the cover")
+        XCTAssertTrue(app.buttons["profile.back"].isHittable)
+        capture("pet-profile-scrolled")
+        point(0.52, 0.29).press(forDuration: 0.06, thenDragTo: point(0.52, 0.86))
+        XCTAssertTrue(follow.isHittable)
         app.buttons["profile.filter"].tap()
         press("图文")
         XCTAssertFalse(app.buttons["profile.work.razor"].exists)
@@ -428,6 +436,10 @@ import Vision
         app.buttons["profile.search"].tap()
         let work = app.buttons["profile.work.razor"]
         XCTAssertTrue(work.waitForExistence(timeout: 6))
+        point(0.78, 0.35).press(forDuration: 0.06, thenDragTo: point(0.18, 0.35))
+        XCTAssertTrue(app.buttons["profile.works.back"].waitForExistence(timeout: 6))
+        point(0.2, 0.44).press(forDuration: 0.06, thenDragTo: point(0.82, 0.44))
+        XCTAssertTrue(work.waitForExistence(timeout: 6))
         tapInViewport(work)
         XCTAssertTrue(app.buttons["profile.works.back"].waitForExistence(timeout: 6))
         app.buttons["profile.works.back"].tap()
@@ -437,7 +449,9 @@ import Vision
         XCTAssertFalse(app.buttons["profile.follow"].exists)
         tapInViewport(app.buttons["pet.avatar.razor"])
         XCTAssertTrue(app.buttons["profile.follow"].waitForExistence(timeout: 6))
-        tapInViewport(app.buttons["profile.back"])
+        point(0.2, 0.35).press(forDuration: 0.06, thenDragTo: point(0.82, 0.35))
+        XCTAssertTrue(name.waitForExistence(timeout: 6))
+        XCTAssertTrue(follow.waitForNonExistence(timeout: 4))
     }
 
     func testRelatedFeedReturn() throws {
@@ -451,9 +465,13 @@ import Vision
         pager.swipeUp()
         XCTAssertTrue(app.buttons["keeper.open.painted-3"].waitForExistence(timeout: 5))
         capture("related-video")
-        back.tap()
+        point(0.20, 0.40).press(forDuration: 0.05, thenDragTo: point(0.82, 0.40))
         XCTAssertTrue(app.buttons["keeper.open.razor"].waitForExistence(timeout: 5))
         pager.swipeUp()
+        XCTAssertTrue(app.staticTexts["1 / 2 · 图文"].waitForExistence(timeout: 5))
+        point(0.8, 0.4).press(forDuration: 0.1, thenDragTo: point(0.15, 0.4))
+        XCTAssertTrue(app.staticTexts["2 / 2 · 图文"].waitForExistence(timeout: 5))
+        point(0.15, 0.4).press(forDuration: 0.1, thenDragTo: point(0.8, 0.4))
         XCTAssertTrue(app.staticTexts["1 / 2 · 图文"].waitForExistence(timeout: 5))
         point(0.8, 0.4).press(forDuration: 0.1, thenDragTo: point(0.15, 0.4))
         XCTAssertTrue(app.staticTexts["2 / 2 · 图文"].waitForExistence(timeout: 5))
@@ -794,7 +812,7 @@ import Vision
         XCTAssertTrue(app.staticTexts["live.status"].exists)
     }
 
-    private func checkLandscapeSourceFraming() {
+    private func checkLandscapeSourceFraming(whileZoomed: (() -> Void)? = nil) {
         let canvas = app.buttons["live.canvas"]
         let fit = app.buttons["live.framing.fit"]
         let balanced = app.buttons["live.framing.balanced"]
@@ -810,7 +828,8 @@ import Vision
         capture("unit-camera-full-tank")
         tapInViewport(fill)
         expectValue(canvas, "铺满，水平位置 50%")
-        point(0.73, 0.45).press(forDuration: 0.10, thenDragTo: point(0.29, 0.45))
+        point(0.73, 0.45).press(forDuration: 0.10, thenDragTo: point(0.29, 0.45),
+                                withVelocity: .slow, thenHoldForDuration: 0.12)
         let moved = NSPredicate(format: "value BEGINSWITH %@ AND value != %@", "铺满", "铺满，水平位置 50%")
         let shifted = XCTNSPredicateExpectation(predicate: moved, object: canvas)
         XCTAssertEqual(XCTWaiter.wait(for: [shifted], timeout: 6), .completed, "Drag did not move the crop")
@@ -825,8 +844,11 @@ import Vision
         XCTAssertEqual(XCTWaiter.wait(for: [zoomed], timeout: 6), .completed, "Pinch did not change the zoom")
         let scale = app.staticTexts["live.framing.zoom"]
         XCTAssertTrue(scale.waitForExistence(timeout: 4))
-        checkLiveFrames([scale, fit, balanced, fill, app.buttons["live.rank"]])
+        // The gesture-only fixture has no peer sending gifts to populate the rank.
+        let rank = app.buttons["live.rank"]
+        checkLiveFrames([scale, fit, balanced, fill] + (whileZoomed == nil || rank.exists ? [rank] : []))
         capture("unit-camera-zoom")
+        whileZoomed?()
         point(0.5, 0.5).doubleTap()
         expectValue(canvas, "全缸，水平位置 50%")
         XCTAssertFalse(scale.exists)
@@ -862,6 +884,123 @@ import Vision
         capture("unit-camera-power-restored")
     }
 
+    private func cameraFixtureBase() throws -> String {
+        let env = ProcessInfo.processInfo.environment
+        let port = try XCTUnwrap(env["GH_TRIAL_LOCAL_PORT"])
+        let fixtureID = try XCTUnwrap(env["GH_TRIAL_FIXTURE"])
+        return "http://127.0.0.1:" + port + "/trial-check/" + fixtureID + "/test/"
+    }
+
+    private func signalCamera(_ step: String) throws {
+        let url = try XCTUnwrap(URL(string: cameraFixtureBase() + "room-peer/" + step))
+        let timeout: TimeInterval = step == "hub" ? 24 : 12
+        var request = URLRequest(url: url, timeoutInterval: timeout)
+        request.httpMethod = "POST"
+        let done = expectation(description: "isolated room step " + step)
+        URLSession.shared.dataTask(with: request) { _, response, error in
+            XCTAssertNil(error)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204, step)
+            done.fulfill()
+        }.resume()
+        wait(for: [done], timeout: timeout + 3)
+    }
+
+    func testUnitCameraGestures() throws {
+        guard ProcessInfo.processInfo.environment["GH_TRIAL_LOCAL_PORT"] != nil else {
+            throw XCTSkip("Requires the isolated unit camera relay")
+        }
+        try fixtureHome()
+        try fixtureLogin("NEUTRAL")
+        press("直播")
+        let preview = app.buttons["live.hub.open"]
+        let close = app.buttons["live.close"]
+        let canvas = app.buttons["live.canvas"]
+        let playing = app.staticTexts["live.status"]
+        func checkPlaza(file: StaticString = #filePath, line: UInt = #line) {
+            let dismiss = app.buttons["live.plaza.close"]
+            XCTAssertTrue(dismiss.waitForExistence(timeout: 6), file: file, line: line)
+            XCTAssertTrue(app.buttons["live.plaza.room.razor"].waitForExistence(timeout: 5), file: file, line: line)
+            let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'live.plaza.room.'"))
+            XCTAssertEqual(rows.count, 1, "Sibling pages must share one room", file: file, line: line)
+            tapInViewport(dismiss)
+            XCTAssertTrue(dismiss.waitForNonExistence(timeout: 6))
+        }
+        func checkCleanScreen(from x: CGFloat, file: StaticString = #filePath, line: UInt = #line) {
+            guard let before = canvas.value as? String else {
+                XCTFail("Missing live camera framing", file: file, line: line)
+                return
+            }
+            point(x, 0.48).press(forDuration: 0.06, thenDragTo: point(0.78, 0.48))
+            XCTAssertTrue(close.waitForNonExistence(timeout: 5), file: file, line: line)
+            XCTAssertFalse(app.buttons["live.power"].exists)
+            XCTAssertTrue(canvas.exists, "The room must stay open", file: file, line: line)
+            expectValue(canvas, before)
+            point(1 - x, 0.48).press(forDuration: 0.06, thenDragTo: point(0.22, 0.48))
+            XCTAssertTrue(close.waitForExistence(timeout: 5), file: file, line: line)
+            XCTAssertTrue(playing.waitForExistence(timeout: 8))
+            expectValue(canvas, before)
+        }
+        XCTAssertTrue(preview.waitForExistence(timeout: 15))
+        func hub(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+            preview.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y))
+        }
+        hub(0.8, 0.5).press(forDuration: 0.06, thenDragTo: hub(0.22, 0.5))
+        checkPlaza()
+        XCTAssertTrue(preview.waitForExistence(timeout: 8))
+        XCTAssertFalse(close.exists)
+        hub(0.5, 0.32).press(forDuration: 0.06, thenDragTo: hub(0.5, 0.76))
+        checkPlaza()
+        XCTAssertTrue(preview.waitForExistence(timeout: 8))
+        XCTAssertFalse(close.exists)
+        hub(0.5, 0.72).press(forDuration: 0.06, thenDragTo: hub(0.5, 0.29))
+        XCTAssertTrue(close.waitForExistence(timeout: 8))
+        XCTAssertTrue(playing.waitForExistence(timeout: 30))
+        tapInViewport(app.buttons["live.framing.fit"])
+        expectValue(canvas, "全缸，水平位置 50%")
+        checkCleanScreen(from: 0.24)
+        point(0.76, 0.48).press(forDuration: 0.06, thenDragTo: point(0.22, 0.48))
+        checkPlaza()
+        XCTAssertTrue(close.waitForExistence(timeout: 6))
+        point(0.5, 0.66).press(forDuration: 0.06, thenDragTo: point(0.5, 0.30))
+        checkPlaza()
+        XCTAssertTrue(playing.waitForExistence(timeout: 8))
+        checkLandscapeSourceFraming {
+            self.tapInViewport(self.app.buttons["live.more"])
+            XCTAssertTrue(self.app.buttons["live.power"].waitForExistence(timeout: 5))
+            checkCleanScreen(from: 0.05)
+            XCTAssertTrue(self.app.staticTexts["live.framing.zoom"].exists)
+        }
+        point(0.5, 0.34).press(forDuration: 0.06, thenDragTo: point(0.5, 0.71))
+        XCTAssertTrue(close.waitForNonExistence(timeout: 6))
+        XCTAssertTrue(preview.waitForExistence(timeout: 8))
+        XCTAssertFalse(canvas.exists)
+
+        // A second camera goes live while the hub is open. Switching previews
+        // must stay outside the room, then paging must start a new live visit.
+        try signalCamera("publish-second")
+        let first = app.buttons["live.hub.pet.razor"], second = app.buttons["live.hub.pet.guppy"]
+        XCTAssertTrue(second.waitForExistence(timeout: 20))
+        hub(0.5, 0.72).press(forDuration: 0.06, thenDragTo: hub(0.5, 0.29))
+        XCTAssertTrue(second.wait(for: \.isSelected, toEqual: true, timeout: 6))
+        XCTAssertFalse(close.exists)
+        hub(0.5, 0.32).press(forDuration: 0.06, thenDragTo: hub(0.5, 0.76))
+        XCTAssertTrue(first.wait(for: \.isSelected, toEqual: true, timeout: 6))
+        tapInViewport(preview)
+        func expectRoom(_ title: String) {
+            let follow = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@", "live.follow", "关注" + title))
+            XCTAssertTrue(follow.firstMatch.waitForExistence(timeout: 30), "Missing visit to " + title)
+            XCTAssertTrue(playing.waitForExistence(timeout: 8))
+        }
+        expectRoom("栗子、同缸伙伴")
+        point(0.5, 0.66).press(forDuration: 0.06, thenDragTo: point(0.5, 0.30))
+        expectRoom("星点")
+        capture("unit-camera-swiped-second")
+        point(0.5, 0.34).press(forDuration: 0.06, thenDragTo: point(0.5, 0.71))
+        expectRoom("栗子、同缸伙伴")
+        tapInViewport(close)
+        XCTAssertTrue(preview.waitForExistence(timeout: 8))
+    }
+
     func testUnitCameraPlayback() throws {
         guard ProcessInfo.processInfo.environment["GH_TRIAL_LOCAL_PORT"] != nil else {
             throw XCTSkip("Requires the isolated unit camera relay")
@@ -887,23 +1026,7 @@ import Vision
         XCTAssertTrue(app.buttons["live.close"].waitForExistence(timeout: 8))
         XCTAssertTrue(playing.waitForExistence(timeout: 30))
         checkLivePicture("preview-to-room")
-        let env = ProcessInfo.processInfo.environment
-        let port = try XCTUnwrap(env["GH_TRIAL_LOCAL_PORT"])
-        let fixtureID = try XCTUnwrap(env["GH_TRIAL_FIXTURE"])
-        let fixtureBase = "http://127.0.0.1:" + port + "/trial-check/" + fixtureID + "/test/"
-        func signal(_ step: String) throws {
-            let url = try XCTUnwrap(URL(string: fixtureBase + "room-peer/" + step))
-            let timeout: TimeInterval = step == "hub" ? 24 : 12
-            var request = URLRequest(url: url, timeoutInterval: timeout)
-            request.httpMethod = "POST"
-            let done = expectation(description: "isolated room step " + step)
-            URLSession.shared.dataTask(with: request) { _, response, error in
-                XCTAssertNil(error)
-                XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204, step)
-                done.fulfill()
-            }.resume()
-            wait(for: [done], timeout: timeout + 3)
-        }
+        let fixtureBase = try cameraFixtureBase()
         func showTools() {
             tapInViewport(app.buttons["live.more"])
             XCTAssertTrue(app.buttons["live.power"].waitForExistence(timeout: 6))
@@ -919,7 +1042,7 @@ import Vision
         let heater = app.buttons["live.power.1"], pump = app.buttons["live.power.2"]
         let lamp = app.buttons["live.power.3"]
         XCTAssertTrue(lamp.waitForExistence(timeout: 8))
-        try checkPowerRecovery([heater, pump, lamp], signal)
+        try checkPowerRecovery([heater, pump, lamp], signalCamera)
         XCTAssertFalse(heater.isEnabled)
         XCTAssertEqual(heater.value as? String, "启动保护中")
         XCTAssertTrue(pump.isEnabled)
@@ -975,7 +1098,7 @@ import Vision
         XCTAssertTrue(followed.wait(for: \.isSelected, toEqual: false, timeout: 5))
         assertAllRooms()
         tapInViewport(unitPreview)
-        try signal("hub")
+        try signalCamera("hub")
         XCTAssertFalse(closeLive.exists)
         tapInViewport(preview)
         XCTAssertTrue(closeLive.waitForExistence(timeout: 8))
@@ -991,7 +1114,7 @@ import Vision
         XCTAssertTrue(app.buttons["live.more"].exists)
         XCTAssertTrue(app.buttons["live.share"].waitForExistence(timeout: 5))
         capture("unit-camera-live-tab")
-        try checkRoomInteraction(signal)
+        try checkRoomInteraction(signalCamera)
         point(0.5, 0.5).tap()
         XCTAssertTrue(closeLive.waitForNonExistence(timeout: 4))
         point(0.5, 0.5).tap()
@@ -1486,12 +1609,18 @@ import Vision
         XCTAssertTrue(work.waitForExistence(timeout: 8))
         capture("friends-followed-works")
         work.tap()
-        app.buttons["feed.search.back"].tap()
-        press("认养人")
+        XCTAssertTrue(app.buttons["feed.search.back"].waitForExistence(timeout: 5))
+        point(0.18, 0.40).press(forDuration: 0.05, thenDragTo: point(0.81, 0.40))
+        XCTAssertTrue(work.waitForExistence(timeout: 6))
+        point(0.81, 0.52).press(forDuration: 0.05, thenDragTo: point(0.18, 0.52))
         let owner = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "内测演示认养人")).firstMatch
         XCTAssertTrue(owner.waitForExistence(timeout: 5))
         nav("消息")
         capture("inbox-notifications")
+        point(0.81, 0.39).press(forDuration: 0.05, thenDragTo: point(0.18, 0.39))
+        XCTAssertTrue(app.buttons["inbox.filter.私信"].wait(for: \.isSelected, toEqual: true, timeout: 5))
+        point(0.18, 0.39).press(forDuration: 0.05, thenDragTo: point(0.81, 0.39))
+        XCTAssertTrue(app.buttons["inbox.filter.全部"].wait(for: \.isSelected, toEqual: true, timeout: 5))
         let unread = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "notice.unread.")).firstMatch
         XCTAssertTrue(unread.waitForExistence(timeout: 6))
         let timestampID = unread.identifier.replacingOccurrences(of: "notice.unread.", with: "notice.time.")
@@ -1520,6 +1649,10 @@ import Vision
         nav("我")
         XCTAssertTrue(work.waitForExistence(timeout: 6))
         capture("profile-saved-works")
+        point(0.81, 0.39).press(forDuration: 0.05, thenDragTo: point(0.18, 0.39))
+        XCTAssertTrue(app.buttons["喜欢"].firstMatch.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        point(0.18, 0.39).press(forDuration: 0.05, thenDragTo: point(0.81, 0.39))
+        XCTAssertTrue(work.waitForExistence(timeout: 6))
         work.tap()
         XCTAssertTrue(app.buttons["已收藏"].waitForExistence(timeout: 6))
         app.buttons["feed.search.back"].tap()

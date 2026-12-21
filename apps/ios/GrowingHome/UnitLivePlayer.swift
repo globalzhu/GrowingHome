@@ -9,13 +9,16 @@ struct UnitLivePlayer: View {
   let title: String
   var insets: EdgeInsets = .init()
   var enterRoom: (() -> Void)? = nil
+  var previewBack: (() -> Void)? = nil
   var close: (() -> Void)? = nil
   var demo: Demo?
   var portrait: String? = nil
   var followChanged: ((String, Bool) -> Void)? = nil
   var showPlaza: (() -> Void)? = nil
   var watched: ((String) -> Void)? = nil
-  var hubPreview = false
+  var dragRoom: ((CGFloat, Bool) -> Void)? = nil
+  var hubSwipe: ((PageSwipe) -> Void)? = nil
+  private var hubPreview: Bool { hubSwipe != nil }
   var hubFill: Bool? = nil
   struct Demo {
     let kind: String
@@ -86,7 +89,7 @@ struct UnitLivePlayer: View {
   var body: some View {
     GeometryReader { geometry in
       let wide = geometry.size.width > geometry.size.height
-      // PetPager hosts an edge-to-edge controller without keyboard safe areas.
+      // The full-screen player ignores keyboard safe areas.
       // Keep the video full size and lift only the composer above the keyboard.
       let overlap = composing ? geometry.size.height - (keyboardTop ?? geometry.size.height) : 0
       let bottom = max(insets.bottom, overlap)
@@ -114,16 +117,15 @@ struct UnitLivePlayer: View {
           LinearGradient(colors: [.black.opacity(0.62), .clear, .clear, .black.opacity(0.65)],
                          startPoint: .top, endPoint: .bottom).allowsHitTesting(false)
         }
-        if !hubPreview {
-          LiveCanvas(title: preview ? "打开直播" : clean ? "恢复直播控件" : "清屏",
-                     mode: mode, source: preview ? .zero : imageSize,
-                     motion: motion, tap: tapVideo, reset: {
-            motion.reset()
-            if adjustable { preferred = .fit; framing = nil }
-            else { framing = false }
-          })
-            .frame(width: geometry.size.width, height: geometry.size.height)
-        }
+        LiveCanvas(title: hubPreview ? "进入" + title + "的直播间" : preview ? "打开直播" : clean ? "恢复直播控件" : "清屏",
+                   mode: mode, source: preview ? .zero : imageSize,
+                   motion: motion, hubPreview: hubPreview, dragRoom: dragRoom,
+                   clean: clean, navigate: swipeVideo, tap: tapVideo, reset: {
+          motion.reset()
+          if adjustable { preferred = .fit; framing = nil }
+          else { framing = false }
+        })
+          .frame(width: geometry.size.width, height: geometry.size.height)
         if player == nil || !playing {
           VStack(spacing: 12) {
             if player == nil && stream.message == "尚未开播" {
@@ -161,7 +163,7 @@ struct UnitLivePlayer: View {
           }
           .padding(.leading, insets.leading + 14).padding(.trailing, insets.trailing + 14)
           .padding(.top, insets.top + 8).padding(.bottom, bottom + 10)
-          .transition(.opacity)
+          .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
         }
       }
       .frame(width: geometry.size.width, height: geometry.size.height).clipped()
@@ -210,6 +212,22 @@ struct UnitLivePlayer: View {
       }
     }
     .onChange(of: muted) { stream.setMuted(muted) }
+  }
+
+  private func swipeVideo(_ direction: PageSwipe) {
+    if let hubSwipe { hubSwipe(direction); return }
+    guard direction == .left || direction == .right else { return }
+    if direction == .right, let previewBack { previewBack(); return }
+    if let enterRoom { enterRoom(); return }
+    let openDirectory = direction == .left && !clean
+    withAnimation(animation) {
+      composing = false
+      panel = nil
+      more = false
+      rankExpanded = false
+      clean = direction == .right
+    }
+    if openDirectory { showPlaza?() }
   }
 
   private func tapVideo() {

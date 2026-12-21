@@ -78,13 +78,25 @@ struct PetWorkProfile: View {
           .textFieldStyle(.roundedBorder).submitLabel(.search).padding(.horizontal).padding(.bottom, 8)
           .accessibilityIdentifier("profile.query")
       }
-      ScrollView {
-        VStack(alignment: .leading, spacing: 0) {
-          hero
-          details
-          gallery
+      GeometryReader { viewport in
+        ScrollView(.vertical) {
+          LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+            VStack(spacing: 0) {
+              hero
+              details
+            }.contentShape(Rectangle()).gesture(swipe())
+            Section {
+              // Even a single row can scroll up to the toolbar and back to the cover.
+              gallery.frame(minHeight: max(0, viewport.size.height - 52), alignment: .topLeading)
+                .background { Color.clear.contentShape(Rectangle()).gesture(swipe()) }
+            } header: {
+              galleryHeader.contentShape(Rectangle()).gesture(swipe())
+            }
+          }.frame(maxWidth: .infinity, alignment: .topLeading)
         }
-      }.scrollDismissesKeyboard(.interactively)
+        .scrollBounceBehavior(.always, axes: .vertical)
+        .scrollDismissesKeyboard(.interactively)
+      }
     }
     .background(PetPalette.canvas.ignoresSafeArea()).foregroundStyle(PetPalette.text).tint(PetPalette.accent)
     .task(id: open) {
@@ -180,32 +192,51 @@ struct PetWorkProfile: View {
     }.accessibilityElement(children: .combine)
   }
 
+  private func show(_ work: PetChannel, in items: [PetChannel]) {
+    editing = false
+    lastViewedID = work.id
+    select(work, items)
+  }
+
+  private func swipe(on tile: PetChannel? = nil) -> HorizontalSwipe {
+    HorizontalSwipe { right in
+      guard open else { return }
+      if right { editing = false; back(); return }
+      let items = matches
+      let target = tile?.id ?? lastViewedID ?? entry.id
+      if let work = items.first(where: { $0.id == target }) ?? items.first {
+        show(work, in: items)
+      }
+    }
+  }
+
+  private var galleryHeader: some View {
+    HStack {
+      Text("作品").font(.headline)
+      Spacer()
+      Menu {
+        Picker("作品类型", selection: $filter) {
+          ForEach(["全部", "视频", "图文", "直播"], id: \.self) { Text($0) }
+        }
+      } label: { Label(filter, systemImage: "line.3.horizontal.decrease") }
+        .frame(minHeight: 44).accessibilityIdentifier("profile.filter")
+    }.padding(.horizontal, 16).padding(.bottom, 8).background(PetPalette.canvas)
+  }
+
   private var gallery: some View {
     let items = matches
     return VStack(alignment: .leading, spacing: 8) {
-      HStack {
-        Text("作品").font(.headline)
-        Spacer()
-        Menu {
-          Picker("作品类型", selection: $filter) {
-            ForEach(["全部", "视频", "图文", "直播"], id: \.self) { Text($0) }
-          }
-        } label: { Label(filter, systemImage: "line.3.horizontal.decrease") }
-          .frame(minHeight: 44).accessibilityIdentifier("profile.filter")
-      }.padding(.horizontal, 16)
       if items.isEmpty && !loading && !searchLoading {
         Text(complete || (remoteSearch && searchCursor == nil && !searchFailed) ? "没有匹配的作品" : "已加载的作品中没有匹配项").font(.subheadline).foregroundStyle(PetPalette.secondary)
           .frame(maxWidth: .infinity).padding()
       }
       LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 2), count: 3), spacing: 2) {
         ForEach(items) { work in
-          Button {
-            lastViewedID = work.id
-            select(work, items)
-          } label: {
+          Button { show(work, in: items) } label: {
             PetWorkTile(work: work, justViewed: work.id == (lastViewedID ?? entry.id))
           }.buttonStyle(.plain).accessibilityLabel(kind(work) + "，" + (work.title ?? pet.displayName))
             .accessibilityIdentifier("profile.work." + work.id)
+            .gesture(swipe(on: work))
         }
       }
       if remoteSearch {

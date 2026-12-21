@@ -78,6 +78,9 @@ struct PetSocialPages: View {
   private var library: MemberCollections { collectionCache.collections(timeline, revision: revision) }
   @State private var friendsSection = "动态"
   @State private var inbox = "全部"
+  private let friendTabs = [("动态", "关注动态"), ("认养人", "认养人")]
+  private let inboxTabs = ["全部", "私信", "通知", "未读"]
+  private let profileTabs = [("收藏", "收藏"), ("点赞", "喜欢"), ("认养", "认养")]
   @State private var query = ""
   @State private var settings = false
   @State private var editingAvatar = false
@@ -126,6 +129,7 @@ struct PetSocialPages: View {
           }
         }.padding(.horizontal, 16).padding(.bottom, 18)
       }.id(tab).scrollDismissesKeyboard(.interactively).refreshable { await refresh() }
+        .gesture(HorizontalSwipe(action: changeSection))
     }.background(PetPalette.socialPaper.ignoresSafeArea()).foregroundStyle(PetPalette.text)
       .sheet(isPresented: $composing, onDismiss: { Task { await refresh() } }) {
         PetContactPicker(owners: library.contacts, recent: timeline.threads ?? [], token: token,
@@ -145,6 +149,20 @@ struct PetSocialPages: View {
           logout()
         }
       }
+  }
+
+  private func changeSection(right: Bool) {
+    func move(_ choices: [String], _ selection: Binding<String>) {
+      guard let index = choices.firstIndex(of: selection.wrappedValue) else { return }
+      let next = index + (right ? -1 : 1)
+      if choices.indices.contains(next) { selection.wrappedValue = choices[next] }
+    }
+    switch tab {
+    case .friends where !library.following.isEmpty: move(friendTabs.map(\.0), $friendsSection)
+    case .messages: move(inboxTabs, $inbox)
+    case .profile: move(profileTabs.map(\.0), $filter)
+    default: break
+    }
   }
 
   @ViewBuilder private var catalogueProgress: some View {
@@ -197,7 +215,7 @@ struct PetSocialPages: View {
           }
         }.scrollIndicators(.hidden)
       }
-      sections([("动态", "关注动态"), ("认养人", "认养人")], selected: $friendsSection)
+      sections(friendTabs, selected: $friendsSection)
       if friendsSection == "动态" { works(library.updates) }
     } else if timeline.nextCursor == nil {
       if library.suggestions.isEmpty { empty("还没有关注的爱宠", "heart") }
@@ -248,7 +266,7 @@ struct PetSocialPages: View {
     }
     let columns = typeSize.isAccessibilitySize ? 2 : 4
     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: columns), spacing: 6) {
-      ForEach(["全部", "私信", "通知", "未读"], id: \.self) { category in
+      ForEach(inboxTabs, id: \.self) { category in
         let active = inbox == category
         Button { inbox = category } label: {
           Text(category).font(.subheadline.weight(active ? .bold : .medium))
@@ -362,7 +380,7 @@ struct PetSocialPages: View {
         metric(library.liked.count, "喜欢", filter: "点赞")
       }.padding(.vertical, 10)
     }.background(PetPalette.surface).clipShape(.rect(cornerRadius: 22))
-    sections([("收藏", "收藏"), ("点赞", "喜欢"), ("认养", "认养")], selected: $filter)
+    sections(profileTabs, selected: $filter)
     if filter == "认养" {
       ForEach(library.adopted) { pet in
         VStack(alignment: .leading, spacing: 10) {

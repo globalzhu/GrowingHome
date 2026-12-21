@@ -314,6 +314,7 @@ struct PetFeed: View {
   private var feedScreen: some View {
     feedContent
       .accessibilityHidden(authorOpen)
+      .allowsHitTesting(!authorOpen)
       .overlay {
         FeedAuthorDrawer(slide: author, timeline: timeline, catalogueRevision: catalogueRevision, token: token, cards: allCards, preview: searchPreview,
                          open: authorOpen, busy: busy, back: closeAuthor,
@@ -696,7 +697,7 @@ struct PetFeed: View {
           UnitLivePlayer(stream: session.live, pet: c.petIdentity, token: token, note: c.liveNote,
                          title: c.title ?? c.displayName,
                          insets: EdgeInsets(top: 0, leading: 0, bottom: footerHeight, trailing: 0),
-                         enterRoom: { openLive(c) })
+                         enterRoom: { openLive(c) }, previewBack: hasDetailOrigin ? returnFromDetail : nil)
         } else if !signedIn {
           Button("登录观看直播") { account() }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -708,8 +709,9 @@ struct PetFeed: View {
               guard current?.id == c.id else { return }
               let previous = albumPosition.flatMap { $0.card == c.id ? $0.page : nil } ?? 0
               if previous != page { albumPosition = (c.id, page, page > previous ? 1 : -1) }
-            }), retry: updateCovers)
-            .simultaneousGesture(TapGesture().onEnded { if canEnterWork { enterWork(c) } })
+            }), retry: updateCovers) { page, count in
+              touchSurface(c, album: (page, count))
+            }
           if !quiet {
             caption(c).padding(.leading, 12).padding(.trailing, 66)
               .padding(.vertical, 8)
@@ -754,25 +756,50 @@ struct PetFeed: View {
       .accessibilityHidden(current?.id != c.id)
       .id(c.id)
   }
-  private func touchSurface(_ c: PetChannel) -> some View {
-    FeedTouchSurface(video: (c.format ?? "video") == "video", tap: {
-      if canEnterWork && !quiet { enterWork(c) } else { paused.toggle() }
+  private func touchSurface(_ c: PetChannel, album: (page: Int, count: Int)? = nil) -> FeedTouchSurface {
+    FeedTouchSurface(video: (c.format ?? "video") == "video", album: album, tap: {
+      if canEnterWork && !quiet { enterWork(c) }
+      else if album == nil { paused.toggle() }
     }, love: { act("heart", c) }, menu: { contextPet = c }, focus: { clean = $0 }, boost: { held, lock in
       guard current?.id == c.id else { return }
       boosting = held
       lockArmed = held && lock
       if !held && lock { lockedSpeed = true }
       playback.setSpeed(held || lockedSpeed ? 2 : chosenRate)
-    }, slide: { fraction, finished, commit in
-      if browsingRelated && fraction > 0 {
-        if finished && commit { leaveWork() }
+    }, slide: { right, phase in
+      guard current?.id == c.id else { return }
+      if right && hasDetailOrigin {
+        if case .finish(true) = phase { returnFromDetail() }
       } else if signedIn {
-        if finished {
+        switch phase {
+        case .drag(let fraction):
+          author.drag(c, right ? fraction : -fraction)
+        case .finish(let commit):
           author.settle(open: commit)
           authorOpen = commit
-        } else { author.drag(c, fraction) }
-      } else if finished && commit { account() }
+        }
+      } else if case .finish(true) = phase { account() }
     })
+  }
+  private var hasDetailOrigin: Bool { profileOrigin != nil || browsingRelated || searchOrigin != nil }
+  private func returnFromDetail() {
+    if let origin = profileOrigin {
+      searchPreview = origin.preview
+      feedMode = origin.mode
+      selected = origin.entry.id
+      restoreScroll += 1
+      profileOrigin = nil
+      openProfile(origin.entry)
+    } else if browsingRelated {
+      leaveWork()
+    } else if let origin = searchOrigin {
+      searchOrigin = nil
+      searchPreview = nil
+      tab = origin.tab
+      feedMode = origin.mode
+      selected = origin.id
+      restoreScroll += 1
+    }
   }
   private func openProfile(_ channel: PetChannel) {
     guard signedIn else { account(); return }
@@ -826,7 +853,7 @@ struct PetFeed: View {
   }
   private var workHeader: some View {
     HStack {
-      Button(action: leaveWork) {
+      Button(action: returnFromDetail) {
         Label("返回", systemImage: "chevron.backward").font(.subheadline.bold())
           .padding(.horizontal, 12).frame(height: 44).background(.black.opacity(0.35), in: Capsule())
       }.accessibilityIdentifier("feed.related.back")
@@ -882,29 +909,13 @@ struct PetFeed: View {
           Button { hubDirectory = true } label: {
             Image(systemName: "line.3.horizontal").font(.title3).frame(width: 44, height: 44)
           }.accessibilityLabel("直播广场").accessibilityIdentifier("live.hub.directory").padding(.leading, 8)
-        } else if let origin = profileOrigin {
-          Button {
-            searchPreview = origin.preview
-            feedMode = origin.mode
-            selected = origin.entry.id
-            restoreScroll += 1
-            profileOrigin = nil
-            author.drag(origin.entry, -1)
-            author.settle(open: true)
-            authorOpen = true
-          } label: {
+        } else if profileOrigin != nil {
+          Button(action: returnFromDetail) {
             Image(systemName: "chevron.backward").frame(width: 44, height: 44)
           }.accessibilityLabel("返回爱宠作品").accessibilityIdentifier("profile.works.back")
             .padding(.leading, 8)
         } else if let origin = searchOrigin {
-          Button {
-            searchOrigin = nil
-            searchPreview = nil
-            tab = origin.tab
-            feedMode = origin.mode
-            selected = origin.id
-            restoreScroll += 1
-          } label: {
+          Button(action: returnFromDetail) {
             Image(systemName: "chevron.backward").frame(width: 44, height: 44)
           }.accessibilityLabel(origin.tab == .profile ? "返回我的内容" : origin.tab == .friends ? "返回朋友" : "返回搜索前的位置").accessibilityIdentifier("feed.search.back")
             .padding(.leading, 8)
@@ -1861,6 +1872,7 @@ private struct TrialAlbum: View {
   let online: Bool
   @Binding var selection: Int
   let retry: () -> Void
+  let surface: (_ page: Int, _ count: Int) -> FeedTouchSurface
   var body: some View {
     GeometryReader { geo in
       let pages = channel.pages ?? []
@@ -1868,23 +1880,27 @@ private struct TrialAlbum: View {
         ForEach(Array(pages.enumerated()), id: \.offset) { i, p in
           ZStack {
             PetPalette.mediaBackdrop
+            // Keep retry in front of the gesture surface so the same tap cannot open a work.
+            surface(i, pages.count)
             if let url = p.url {
               TrialPosterPhoto(shelf: shelf, url: url) { image in
                 if let image {
                   Image(uiImage: image).resizable().scaledToFit()
                     .frame(width: geo.size.width, height: geo.size.height).clipped()
+                    .allowsHitTesting(false)
                     .accessibilityLabel("第 \(i+1) 张图片").accessibilityIdentifier("album.image.\(channel.id).\(i)")
                 } else if !online {
-                  Text("等待网络").foregroundStyle(.white).offset(y: -70)
+                  Text("等待网络").foregroundStyle(.white).offset(y: -70).allowsHitTesting(false)
                 } else if shelf.failed.contains(url) {
                   Button("重新加载图片", action: retry).buttonStyle(.bordered).offset(y: -70)
                 } else {
-                  ProgressView().tint(.white).offset(y: -70)
+                  ProgressView().tint(.white).offset(y: -70).allowsHitTesting(false)
                 }
               }
             } else if p.image == "dawn" || p.image == "dusk" {
               Image(p.image == "dusk" ? "BloomDusk.jpg" : "BloomPoster.jpg").resizable()
                 .scaledToFit().frame(width: geo.size.width, height: geo.size.height).clipped()
+                .allowsHitTesting(false)
             }
           }.tag(i)
         }

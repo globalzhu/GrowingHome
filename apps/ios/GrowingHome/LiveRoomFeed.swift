@@ -16,31 +16,48 @@ struct LiveRoomFeed: View {
   let watched: (String) -> Void
   @State private var selected: String?
   @State private var plaza = false
+  @State private var offset: CGFloat = 0
+  @State private var settling = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
-    let cards = [entry] + rooms.compactMap { room -> PetChannel? in
-      guard !room.contains(entry.petIdentity), let pet = room.pets.first else { return nil }
-      return room.card(for: pet)
-    }
+    // Keep the entry's place in the directory, including when a sibling is its cover.
+    let cards = roomCards
     let ids = cards.map(\.petIdentity)
     let current = selected.flatMap { ids.contains($0) ? $0 : nil } ?? entry.petIdentity
+    let index = ids.firstIndex(of: current) ?? 0
+    let card = cards[index]
     GeometryReader { safe in
-      PetPager(ids: ids, selected: current, revision: 0, visible: true, refresh: {}, select: { selected = $0 }) { index in
-        let card = cards[index]
-        if card.petIdentity == current {
+      GeometryReader { screen in
+        let height = screen.size.height
+        ZStack {
           UnitLivePlayer(stream: stream, pet: current, token: token, note: card.liveNote,
-                         title: rooms.first { $0.contains(current) }?.displayName ?? card.displayName, insets: safe.safeAreaInsets, close: close,
+                         title: title(card), insets: safe.safeAreaInsets, close: close,
                          demo: card.capability.map { kind in
                            .init(kind: kind, busy: busy, feedback: feedback) { action(kind, card) }
                          }, portrait: card.portrait ?? PetPortrait.page(card, primary: catalogue.exactCard(current))?.image,
-                         followChanged: followChanged, showPlaza: { plaza = true }, watched: watched)
-            .environment(\.memberAvatarToken, token)
-        } else { Color.black }
+                         followChanged: followChanged, showPlaza: { plaza = true }, watched: watched,
+                         dragRoom: { dy, ended in
+                           drag(dy, ended: ended, ids: ids, index: index, height: height)
+                         })
+            .id(current)
+          // The neighboring page is a cover. It never joins a room or creates a player.
+          if index > 0 { cover(cards[index - 1]).offset(y: -height) }
+          if index + 1 < cards.count { cover(cards[index + 1]).offset(y: height) }
+        }
+        .offset(y: offset)
+        .allowsHitTesting(!settling)
       }
+      .clipped()
       .ignoresSafeArea()
       .statusBarHidden()
       .persistentSystemOverlays(.hidden)
-    }.background(Color.black)
+    }
+    .ignoresSafeArea(.keyboard)
+    .environment(\.memberAvatarToken, token)
+    .foregroundStyle(.white)
+    .preferredColorScheme(.dark)
+    .background(Color.black)
     .sheet(isPresented: $plaza) {
       LivePlaza(rooms: rooms, current: current, catalogue: catalogue, refresh: refresh) { room in
         if !room.contains(current) {
@@ -57,6 +74,54 @@ struct LiveRoomFeed: View {
     .onChange(of: ids) {
       if let selected, !ids.contains(selected) { self.selected = nil }
     }
+  }
+
+  private func title(_ card: PetChannel) -> String {
+    rooms.first { $0.contains(card.petIdentity) }?.displayName ?? card.displayName
+  }
+
+  private func cover(_ card: PetChannel) -> some View {
+    VStack(spacing: 16) {
+      PetPortrait(card: card, primary: catalogue.exactCard(card.petIdentity))
+        .frame(width: 96, height: 96).clipShape(Circle())
+      Text(title(card)).font(.title3.bold())
+      Label("直播中", systemImage: "waveform").font(.subheadline).foregroundStyle(PetPalette.sun)
+    }.frame(maxWidth: .infinity, maxHeight: .infinity).background(.black)
+      .allowsHitTesting(false).accessibilityHidden(true)
+  }
+
+  private func drag(_ dy: CGFloat, ended: Bool, ids: [String], index: Int, height: CGFloat) {
+    guard !settling else { return }
+    let next = index + (dy < 0 ? 1 : -1)
+    let hasRoom = ids.indices.contains(next)
+    if !ended {
+      offset = hasRoom ? min(height, max(-height, dy)) : dy * 0.18
+      return
+    }
+    guard dy != 0 && hasRoom else {
+      withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { offset = 0 }
+      if dy > 0 { close() }
+      if dy < 0 { plaza = true }
+      return
+    }
+    // Keep the current visit until the cover has reached the center.
+    settling = true
+    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+      offset = dy < 0 ? -height : height
+    } completion: {
+      selected = ids[next]
+      offset = 0
+      settling = false
+    }
+  }
+
+  private var roomCards: [PetChannel] {
+    var cards = rooms.compactMap { room -> PetChannel? in
+      if room.contains(entry.petIdentity) { return entry }
+      return room.pets.first.map { room.card(for: $0) }
+    }
+    if !cards.contains(where: { $0.petIdentity == entry.petIdentity }) { cards.insert(entry, at: 0) }
+    return cards
   }
 }
 
