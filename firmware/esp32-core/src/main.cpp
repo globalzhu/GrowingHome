@@ -20,6 +20,9 @@
 
 #include "config.h"
 #include "secrets.h"
+#ifdef GH_LIVE_MIC
+#include "microphone.h"
+#endif
 
 WiFiClient netClient;
 PubSubClient mqtt(netClient);
@@ -139,19 +142,24 @@ float readPh() {
 }
 
 // ---------------------------------------------------------------- 传感器初始化
-void initSensors() {
-  Wire.begin(PIN_SDA, PIN_SCL);
+void discoverWaterProbes() {
   ds.begin();
-  probeCount = min(2, (int)ds.getDeviceCount());
-  for (int i = 0; i < probeCount; i++) {
-    ds.getAddress(probes[i], i);
+  probeCount = 0;
+  for (int i = 0; i < min(2, (int)ds.getDeviceCount()); i++) {
+    if (!ds.getAddress(probes[i], i)) break;
     ds.setResolution(probes[i], 11);
+    ++probeCount;
   }
   if (probeCount == 2 && memcmp(probes[0], probes[1], 8) > 0) {  // 按地址排序，保证 1/2 号固定
     DeviceAddress tmp;
     memcpy(tmp, probes[0], 8); memcpy(probes[0], probes[1], 8); memcpy(probes[1], tmp, 8);
   }
   ds.setWaitForConversion(false);
+}
+
+void initSensors() {
+  Wire.begin(PIN_SDA, PIN_SCL);
+  discoverWaterProbes();
   hasSht = sht.begin(0x44);
   hasMlx = mlx.begin();
   hasLtr = ltr.begin();
@@ -295,7 +303,12 @@ void ensureMqtt() {
 
 // ---------------------------------------------------------------- 主流程
 void setup() {
+#ifdef GH_LIVE_MIC
+  Serial.setTxBufferSize(4096);
+  Serial.begin(921600);
+#else
   Serial.begin(115200);
+#endif
   pinMode(PIN_LED, OUTPUT);
   for (int i = 0; i < INPUT_COUNT; i++) pinMode(inputs[i].pin, INPUT_PULLUP);
   if (ENABLE_RELAYS)
@@ -318,6 +331,9 @@ void setup() {
   mqtt.setBufferSize(1024);
   mqtt.setKeepAlive(30);
   mqtt.setCallback(onMessage);
+#ifdef GH_LIVE_MIC
+  mic::begin();
+#endif
 }
 
 void loop() {
@@ -336,6 +352,8 @@ void loop() {
 
   // DS18B20 非阻塞：先请求转换，500 ms 后读取
   if (!dsPending && now - lastDsRequest >= telemetryInterval - 600) {
+    // 启动时总线未就绪则重扫；已有探头的地址和次序保持固定。
+    if (probeCount == 0) discoverWaterProbes();
     ds.requestTemperatures();
     lastDsRequest = now;
     dsPending = true;
@@ -358,4 +376,7 @@ void loop() {
   // 状态灯：正常 1 秒慢闪；联锁触发 200 ms 快闪；未连上 MQTT 常亮
   uint32_t period = interlock ? 200 : 1000;
   digitalWrite(PIN_LED, !mqtt.connected() ? HIGH : ((now / period) % 2 ? HIGH : LOW));
+#ifdef GH_LIVE_MIC
+  mic::poll(millis());
+#endif
 }

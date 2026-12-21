@@ -1,15 +1,22 @@
 """Relay a unit camera to its HTTPS ingest endpoint. Requires Python 3 and FFmpeg."""
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta, timezone
 import http.client
 import argparse
 import json
+import os
 from pathlib import Path
 import re
+import select
 import sys
 import signal
+import socket
+import stat
 import subprocess
 import tempfile
+import threading
 import time
 from urllib import error, parse, request
 
@@ -32,6 +39,118 @@ def ingest_endpoint(endpoint, fixture=None):
 
 BEIJING = timezone(timedelta(hours=8))
 AUDIO_KBPS = 80
+PCM_SILENCE = bytes(640)  # 20 ms of mono s16le at 16 kHz
+PCM_INPUT = ["-f", "s16le", "-ar", "16000", "-ac", "1", "-probesize", "32",
+             "-analyzeduration", "1", "-thread_queue_size", "2",
+             "-use_wallclock_as_timestamps", "1", "-i", "pipe:0"]
+
+
+def microphone_path(config):
+    if config.get("audio") is not True or "esp32_audio_socket" not in config:
+        return None
+    path = config["esp32_audio_socket"]
+    if (not isinstance(path, str) or not os.path.isabs(path) or "\0" in path
+            or len(os.fsencode(path)) >= 104):
+        raise ValueError("Expected an absolute ESP32 audio socket path under 104 bytes")
+    return Path(path)
+
+
+def bind_microphone(receiver, path):
+    # A killed publisher can leave its inode behind. Never unlink a live peer,
+    # a symlink, a regular file, or a socket belonging to another user.
+    if os.path.lexists(path):
+        old = path.lstat()
+        if not stat.S_ISSOCK(old.st_mode) or old.st_uid != os.getuid():
+            raise ValueError("Unexpected file at ESP32 audio socket path")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as probe:
+            try:
+                probe.connect(str(path))
+            except ConnectionRefusedError:
+                if os.path.samestat(old, path.lstat()):
+                    path.unlink()
+            else:
+                raise ValueError("ESP32 audio socket already in use")
+    # Create the socket with mode 0600 before starting any publisher threads.
+    previous = os.umask(0o177)
+    try:
+        receiver.bind(str(path))
+    finally:
+        os.umask(previous)
+
+
+class Microphone:
+    def __init__(self, receiver, stdin, writer):
+        self.receiver, self.stdin, self.writer = receiver, stdin, writer
+        self.stop = threading.Event()
+        self.worker = threading.Thread(target=self.feed, name="esp32-audio")
+        self.counts = self.reported = (0, 0)
+
+    def report(self):
+        frames, active = self.counts
+        old, old_active = self.reported
+        self.reported = frames, active
+        return f" esp32_frames={frames - old} esp32_active={active - old_active}"
+
+    def feed(self):
+        # Absorb short serial bursts without letting old audio accumulate.
+        # RTSP setup and segment uploads can block independently of this clock.
+        packets = deque(maxlen=3)
+        deadline = time.monotonic()
+        frames = active = 0
+        while not self.stop.wait(max(0, deadline - time.monotonic())):
+            now = time.monotonic()
+            expired = now - deadline >= .06
+            if expired:
+                packets.clear()
+                deadline = now
+            deadline += .02
+            for _ in range(32):
+                try:
+                    packet = self.receiver.recv(len(PCM_SILENCE) + 1)
+                except BlockingIOError:
+                    break
+                if not expired and len(packet) == len(PCM_SILENCE):
+                    packets.append(packet)
+            frame = packets.popleft() if packets else None
+            # Keep at most one unread frame in the pipe even during RTSP
+            # retries. Do not allow a blocked encoder to delay shutdown.
+            if select.select([self.stdin], [], [], 0)[0]:
+                continue
+            if os.write(self.writer, frame or PCM_SILENCE) != len(PCM_SILENCE):
+                return
+            if frame is not None:
+                frames += 1
+                active += frame != frame[:2] * (len(frame) // 2)
+                self.counts = frames, active
+
+
+@contextmanager
+def microphone(config):
+    path = microphone_path(config)
+    if path is None:
+        yield None
+        return
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as receiver:
+        receiver.setblocking(False)
+        bind_microphone(receiver, path)
+        identity = path.lstat()
+        try:
+            with ExitStack() as cleanup:
+                stdin, writer = os.pipe()
+                cleanup.callback(os.close, stdin)
+                cleanup.callback(os.close, writer)
+                os.set_blocking(writer, False)
+                mic = Microphone(receiver, stdin, writer)
+                mic.worker.start()
+                cleanup.callback(mic.worker.join)
+                cleanup.callback(mic.stop.set)
+                yield mic
+        finally:
+            try:
+                if os.path.samestat(identity, path.lstat()):
+                    path.unlink()
+            except FileNotFoundError:
+                pass
 
 
 def water_label(config):
@@ -111,8 +230,12 @@ def encoding_args(config, overlay=""):
         raise ValueError("Expected video bitrate ceiling between 128 and 5200 kbps")
     if not 320 <= width <= 2304 or width % 2:
         raise ValueError("Expected an even video width between 320 and 2304")
-    audio = (["-map", "0:a:0?", "-c:a", "aac", "-ac", "1", "-ar", "48000", "-b:a", f"{AUDIO_KBPS}k"]
-             if config.get("audio") is True else ["-an"])
+    audio = ["-an"]
+    if config.get("audio") is True:
+        # An explicitly selected microphone never falls back to camera audio.
+        audio = (["-map", "1:a:0", "-af", "aresample=async=1:first_pts=0"]
+                 if microphone_path(config) else ["-map", "0:a:0?"])
+        audio += ["-c:a", "aac", "-ac", "1", "-ar", "48000", "-b:a", f"{AUDIO_KBPS}k"]
     # Avoid duplicating frames from e.g. 15 fps cameras. The fallback covers
     # sources without a usable nominal rate. Keep the existing 20 fps ceiling.
     # Resolve the actual camera dimensions on connection, including substreams.
@@ -248,6 +371,15 @@ class AdaptiveVideo:
         return False
 
 
+def stop_encoder(proc):
+    proc.terminate()
+    try:
+        proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
 def relay(config, fixture=None, adaptive=None):
     endpoint = ingest_endpoint(config["endpoint"], fixture)
     direct = bool(fixture or config.get("direct_ingest"))
@@ -260,7 +392,8 @@ def relay(config, fixture=None, adaptive=None):
         if parse.urlsplit(camera).scheme != "rtsp":
             raise ValueError("Expected local RTSP camera")
         source = ["-rtsp_transport", "tcp", "-timeout", "8000000", "-i", camera]
-    with tempfile.TemporaryDirectory(prefix="unit-camera-") as root:
+    with tempfile.TemporaryDirectory(prefix="unit-camera-") as root, ExitStack() as cleanup:
+        mic = cleanup.enter_context(microphone(config))
         overlay = ""
         label = Path(root, "water.txt")
         previous = None
@@ -273,9 +406,11 @@ def relay(config, fixture=None, adaptive=None):
                 Path(root, "overlay-font").symlink_to(font)
                 overlay += ":fontfile=overlay-font"
         args = [config.get("ffmpeg", "ffmpeg"), "-nostdin", "-loglevel", "error",
-                "-threads", "2", *source, *encoding_args(config, overlay)]
+                "-threads", "2", *source, *(PCM_INPUT if mic else []), *encoding_args(config, overlay)]
         # FFmpeg error output can contain camera credentials.
-        proc = subprocess.Popen(args, cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        proc = subprocess.Popen(args, cwd=root, stdin=mic.stdin if mic else None,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        cleanup.callback(stop_encoder, proc)
         worker = ThreadPoolExecutor(max_workers=1)
         snapshot = None
         last_report = time.monotonic()
@@ -291,6 +426,9 @@ def relay(config, fixture=None, adaptive=None):
             retry_delay = .25
             next_label = last_report + .5
             while proc.poll() is None:
+                if mic and not mic.worker.is_alive():
+                    print("ESP32 audio pipe stopped; restarting capture", file=sys.stderr, flush=True)
+                    return
                 now = time.monotonic()
                 if config.get("water_state") and now >= next_label:
                     next_label = now + .5
@@ -355,7 +493,8 @@ def relay(config, fixture=None, adaptive=None):
                 if now - last_report >= 30:
                     kbps = 8 * sent_bytes / max(1, media_seconds) / 1000
                     print(f"video segments={sent} skipped={skipped} retries={retries} max_ack_gap={max_gap:.1f}s"
-                          f" max_put={max_upload:.2f}s avg_ts_kbps={kbps:.0f} width_limit={config.get('max_video_width', 1280)}",
+                          f" max_put={max_upload:.2f}s avg_ts_kbps={kbps:.0f} width_limit={config.get('max_video_width', 1280)}"
+                          f"{mic.report() if mic else ''}",
                           file=sys.stderr, flush=True)
                     sent = skipped = retries = sent_bytes = 0
                     max_gap = max_upload = media_seconds = 0.0
@@ -364,12 +503,6 @@ def relay(config, fixture=None, adaptive=None):
             worker.shutdown(wait=True, cancel_futures=True)
             video.close()
             snapshots.close()
-            proc.terminate()
-            try:
-                proc.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
 
 
 def serve(config, fixture=None):

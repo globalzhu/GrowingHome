@@ -1,5 +1,6 @@
 """All USB, time-sensitive control and HTTPS examples are isolated fixtures."""
-from contextlib import nullcontext
+import base64
+from contextlib import closing, nullcontext
 import io
 import json
 import os
@@ -10,7 +11,7 @@ from tempfile import TemporaryDirectory
 import threading
 import time
 import unittest
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import ANY, MagicMock, Mock, patch
 from urllib.error import HTTPError
 
 import unit_water as unit
@@ -377,6 +378,149 @@ class Temperature(unittest.TestCase):
             self.assertEqual(json.loads(state.read_bytes())["celsius"], 21)
             usb.assert_called_once()
             self.assertEqual(writes(port), [awc.command(READY, "stop")])
+
+
+class Microphone(unittest.TestCase):
+    packet = bytes(range(256)) * 2 + bytes(range(128))
+    line = b"mic_pcm=" + base64.b64encode(packet) + b"\n"
+    config = dict(TEMP, esp32_audio_socket="/fixture/audio.sock", audio=True)
+
+    @staticmethod
+    def stream(*chunks):
+        port = Mock(in_waiting=64000)
+        port.read.side_effect = [*chunks, KeyboardInterrupt()]
+        return port
+
+    def test_mixed_usb_sends_pcm_locally_and_only_temperature_to_https(self):
+        data = self.line + b"probe_1_c=24.125\r\n" + self.line[:-1] + b"\r\n"
+        cut = len(self.line) + 8
+        port = self.stream(data[:110], data[110:cut], data[cut:])
+        serial = Mock()
+        serial.Serial.return_value = nullcontext(port)
+        with TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as receiver, \
+                patch.dict(sys.modules, {"serial": serial}), patch("unit_water.temperature_api") as api:
+            dest = str(Path(directory) / "mic.sock")
+            receiver.bind(dest)
+            receiver.settimeout(1)
+            state = Path(directory) / "water.json"
+            with self.assertRaises(KeyboardInterrupt):
+                unit.collect(dict(self.config, esp32_audio_socket=dest), state)
+            self.assertEqual([receiver.recv(1024), receiver.recv(1024)], [self.packet] * 2)
+            self.assertEqual(serial.Serial.call_args.kwargs["baudrate"], 921600)
+            self.assertTrue(serial.Serial.call_args.kwargs["exclusive"])
+            port.readline.assert_not_called()
+            port.write.assert_not_called()
+            self.assertTrue(all(call.args == (4096,) for call in port.read.call_args_list))
+            api.return_value.assert_called_once_with(state.read_bytes())
+            self.assertEqual(json.loads(state.read_bytes()), dict(
+                asset=TEMP["water_asset"], at=ANY, celsius=24.125))
+            self.assertEqual(set(Path(directory).iterdir()), {Path(dest), state})
+
+    def test_audio_requires_explicit_consent_even_on_fast_usb(self):
+        for choice in (None, False, 1, "true"):
+            port = self.stream(self.line + b"probe_1_c=22.0\n")
+            config = dict(self.config, audio=choice)
+            if choice is None:
+                del config["audio"]
+            serial = Mock()
+            serial.Serial.return_value = nullcontext(port)
+            with self.subTest(choice=choice), patch.dict(sys.modules, {"serial": serial}), \
+                    patch("unit_water.socket.socket") as sock, closing(unit.probe_readings(config)) as readings:
+                self.assertIsNone(next(readings))
+                self.assertEqual(next(readings), 22.0)
+                self.assertEqual(serial.Serial.call_args.kwargs["baudrate"], 921600)
+                sock.assert_not_called()
+
+    def test_only_unpaired_esp32_audio_changes_the_serial_protocol(self):
+        for config in (TEMP, dict(TEMP, audio=True), dict(self.config, esp32_audio_socket=""),
+                       dict(self.config, water_change=dict(CFG, enabled=False))):
+            serial = Mock()
+            port = device(b"probe_1_c=23.5\n")
+            serial.Serial.return_value = nullcontext(port)
+            with patch.dict(sys.modules, {"serial": serial}), patch("unit_water.socket.socket") as sock, \
+                    closing(unit.probe_readings(config)) as readings:
+                self.assertEqual(next(readings), 23.5)
+                self.assertEqual(serial.Serial.call_args.kwargs["baudrate"], 115200)
+                port.read.assert_not_called()
+                sock.assert_not_called()
+
+    def test_invalid_socket_path_mutes_audio_but_keeps_thermometer(self):
+        for bad in ("mic.sock", "/tmp/bad\0name", 123, "/" + "a" * 103):
+            config = dict(self.config, esp32_audio_socket=bad)
+            serial = Mock()
+            serial.Serial.return_value = nullcontext(self.stream(self.line + b"probe_1_c=23.5\n"))
+            with self.subTest(bad=bad), patch.dict(sys.modules, {"serial": serial}), \
+                    patch("unit_water.socket.socket") as sock, patch("sys.stderr", new_callable=io.StringIO) as log, \
+                    closing(unit.probe_readings(config)) as readings:
+                self.assertIsNone(next(readings))
+                self.assertEqual(next(readings), 23.5)
+                self.assertEqual(serial.Serial.call_args.kwargs["baudrate"], 921600)
+                self.assertEqual(log.getvalue(), "麦克风路径无效，仅采集水温\n")
+                sock.assert_not_called()
+
+    def test_bad_audio_never_reaches_the_socket(self):
+        sender = Mock()
+        for bad in (self.line[:-1], b" " + self.line, self.line + b"\n", self.line.replace(b"=", b"?"),
+                    b"mic_pcm=" + b"!" * 856 + b"\n", self.line[:-4] + b"z==\n",
+                    b"mic_pcm=" + base64.b64encode(self.packet[:-1]) + b"\n",
+                    b"mic_pcm=" + base64.b64encode(self.packet + b"X") + b"\n"):
+            unit.forward_pcm(sender, "/fixture/audio.sock", bad)
+        sender.sendto.assert_not_called()
+
+    def test_unavailable_or_full_socket_and_overflow_do_not_restart_probe(self):
+        port = self.stream(b"x" * awc.MAX_FRAME, self.line, self.line * 3 + b"probe_1_c=21.0\n")
+        with patch("unit_water.serial_port", return_value=nullcontext(port)) as usb, \
+                patch("unit_water.socket.socket") as sock, patch("sys.stderr", new_callable=io.StringIO) as log:
+            sender = sock.return_value.__enter__.return_value
+            sender.sendto.side_effect = [FileNotFoundError(), BlockingIOError(), 640]
+            observations = []
+            with self.assertRaises(KeyboardInterrupt):
+                for celsius in unit.probe_readings(self.config):
+                    if celsius is not None:
+                        observations.append(celsius)
+            self.assertEqual(observations, [21.0])
+            sender.setblocking.assert_called_once_with(False)
+            self.assertEqual(sender.sendto.call_count, 3)
+            self.assertEqual(log.getvalue(), "")
+            usb.assert_called_once()
+
+    def test_explicit_probe_fault_keeps_mic_live_without_faking_temperature(self):
+        port = self.stream()
+        chunks = iter([b"probe_1_c=unavailable\r\n", self.line] * 4 + [b"probe_1_c=23.125\n"])
+        def tick(_):
+            clock.monotonic.return_value += 6
+            return next(chunks)
+        port.read.side_effect = tick
+        with patch("unit_water.serial_port", return_value=nullcontext(port)) as usb, \
+                patch("unit_water.socket.socket") as sender, patch("unit_water.time") as clock, \
+                patch("sys.stderr", new_callable=io.StringIO) as log, closing(unit.probe_readings(self.config)) as readings:
+            clock.monotonic.return_value = 0
+            self.assertEqual([next(readings) for _ in range(9)], [None] * 8 + [23.125])
+            self.assertEqual(sender.return_value.__enter__.return_value.sendto.call_count, 4)
+            self.assertEqual(log.getvalue().count("探头不可用"), 1)
+            self.assertIn("已恢复", log.getvalue())
+            usb.assert_called_once()
+            clock.sleep.assert_not_called()
+
+    def test_audio_and_quiet_reads_do_not_mask_missing_probe(self):
+        first = self.stream()
+        chunks = iter([self.line, b"", self.line])
+        def tick(_):
+            clock.monotonic.return_value += 10
+            return next(chunks)
+        first.read.side_effect = tick
+        second = self.stream(b"probe_1_c=20.0\n")
+        sender = MagicMock()
+        with patch("unit_water.serial_port", side_effect=[nullcontext(first), nullcontext(second)]) as usb, \
+                patch("unit_water.socket.socket", side_effect=[sender, OSError()]), patch("unit_water.time") as clock, \
+                patch("sys.stderr", new_callable=io.StringIO) as log, closing(unit.probe_readings(self.config)) as readings:
+            clock.monotonic.return_value = 0
+            self.assertEqual([next(readings) for _ in range(4)], [None, None, None, 20.0])
+            self.assertEqual(sender.__enter__.return_value.sendto.call_count, 2)
+            self.assertIn("连续 30 秒", log.getvalue())
+            self.assertIn("已恢复", log.getvalue())
+            self.assertEqual(usb.call_count, 2)
+            clock.sleep.assert_called_once_with(3)
 
 
 if __name__ == "__main__":

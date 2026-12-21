@@ -2,9 +2,12 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import shutil
+import socket
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -19,6 +22,116 @@ MAIN = dict(CONFIG, max_video_width=2304, max_video_kbps=2200, adaptive_video=Tr
 
 def playlist(*sequences):
     return "".join(f"#EXTINF:2.000,\npart-{seq}.ts\n" for seq in sequences)
+
+
+class Esp32Audio(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name, "mic.sock")
+        self.config = dict(MAIN, audio=True, esp32_audio_socket=str(self.path))
+
+    def test_camera_audio_is_separate_and_never_a_fallback(self):
+        self.assertIn("0:a:0?", camera.encoding_args(dict(MAIN, audio=True)))
+        disabled = dict(self.config, audio=False)
+        with camera.microphone(disabled) as mic:
+            self.assertIsNone(mic)
+            self.assertFalse(self.path.exists())
+            self.assertIn("-an", camera.encoding_args(disabled))
+        for profile in camera.AdaptiveVideo(self.config).profiles:
+            args = camera.encoding_args(profile)
+            self.assertIn("1:a:0", args)
+            self.assertNotIn("0:a:0?", args)
+        for invalid in (None, "", "relative", "/a\0b", "/" + "a"*103, "/" + "声"*35):
+            with self.assertRaises(ValueError):
+                camera.encoding_args(dict(self.config, esp32_audio_socket=invalid))
+
+    def test_private_socket_reclaims_only_own_stale_socket(self):
+        self.path.write_bytes(b"keep")
+        with self.assertRaises(ValueError), camera.microphone(self.config):
+            self.fail("overwrote a file")
+        self.assertEqual(self.path.read_bytes(), b"keep")
+        self.path.unlink()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as stale:
+            stale.bind(str(self.path))
+        with camera.microphone(self.config) as first:
+            self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+            with self.assertRaises(ValueError), camera.microphone(self.config):
+                self.fail("replaced a live socket")
+            self.assertTrue(first.worker.is_alive())
+        self.assertFalse(first.worker.is_alive())
+        self.assertFalse(self.path.exists())
+        with camera.microphone(self.config):
+            self.path.unlink()
+            self.path.write_bytes(b"replacement")
+        self.assertEqual(self.path.read_bytes(), b"replacement")
+
+    def read(self, mic):
+        self.assertTrue(select.select([mic.stdin], [], [], 1)[0])
+        return os.read(mic.stdin, 640)
+
+    def test_clock_keeps_running_during_disconnect_and_backpressure(self):
+        silence = bytes(640)
+        varying = b"\x01\x00\xff\xff"*160
+        constant = b"\x10\x02"*320
+        with camera.microphone(self.config) as mic, socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as tx:
+            tx.settimeout(1)
+            tx.connect(str(self.path))
+            self.assertEqual(self.read(mic), silence)
+            for packet in (b"short", varying + b"x", constant, varying):
+                tx.send(packet)
+            self.assertEqual(self.read(mic), constant)
+            self.assertEqual(self.read(mic), varying)
+            self.assertEqual(self.read(mic), silence)
+            self.assertEqual(mic.report(), " esp32_frames=2 esp32_active=1")
+            # Leave a silence frame unread while live packets continue.
+            self.assertTrue(select.select([mic.stdin], [], [], 1)[0])
+            for _ in range(6):
+                tx.send(varying)
+            time.sleep(.15)
+            self.assertEqual(self.read(mic), silence)
+            self.assertEqual(self.read(mic), silence)
+            self.assertEqual(mic.report(), " esp32_frames=0 esp32_active=0")
+            tx.send(varying)
+            self.assertEqual(self.read(mic), varying)
+            self.assertEqual(self.read(mic), silence)
+            self.assertEqual(mic.report(), " esp32_frames=1 esp32_active=1")
+        self.assertFalse(mic.worker.is_alive())
+        with self.assertRaises(OSError):
+            os.fstat(mic.stdin)
+
+    @patch("unit_camera.subprocess.Popen")
+    def test_failed_encoder_and_restart_release_socket(self, proc):
+        proc.side_effect = FileNotFoundError()
+        with self.assertRaises(FileNotFoundError):
+            camera.relay(self.config, "local.mp4")
+        self.assertFalse(self.path.exists())
+        proc.side_effect = None
+        proc.return_value.poll.return_value = 1
+        proc.return_value.wait.side_effect = [subprocess.TimeoutExpired("encoder", 3), 0]
+        camera.relay(camera.AdaptiveVideo(self.config).profiles[1], "local.mp4")
+        args = proc.call_args.args[0]
+        self.assertEqual([args[i + 1] for i, arg in enumerate(args) if arg == "-i"][-1], "pipe:0")
+        self.assertIsInstance(proc.call_args.kwargs["stdin"], int)
+        proc.return_value.kill.assert_called_once()
+        self.assertFalse(self.path.exists())
+
+    @unittest.skipUnless(FFMPEG, "FFmpeg required for microphone HLS encoding")
+    def test_missing_mic_encodes_silence_instead_of_camera_tone(self):
+        root = self.path.parent
+        with camera.microphone(self.config) as mic:
+            subprocess.run(
+                [FFMPEG, "-nostdin", "-v", "error", "-xerror", "-f", "lavfi", "-i",
+                 "testsrc2=s=320x180:r=15[out0];sine=frequency=660[out1]",
+                 *camera.PCM_INPUT, "-t", "2", *camera.encoding_args(self.config)],
+                cwd=root, check=True, timeout=15, stdin=mic.stdin)
+        part, = root.glob("part-*.ts")
+        decoded = subprocess.run(
+            [FFMPEG, "-v", "error", "-i", part, "-map", "0:a:0", "-ar", "16000",
+             "-ac", "1", "-f", "s16le", "-"],
+            capture_output=True, check=True, timeout=10).stdout
+        self.assertAlmostEqual(len(decoded) / 32000, 2, delta=.1)
+        self.assertEqual(decoded, bytes(len(decoded)))
 
 
 class Capture(unittest.TestCase):

@@ -4,6 +4,27 @@
 
 缸边需有一台可持续运行 Python 3 和带 libx264 的 FFmpeg 的电脑。在 Tapo App 的高级设置中建立「摄像机账号」，确认同一局域网可读取主码流 stream1（备用低清流为 stream2）。用权限为 600 的本地 JSON 文件保存后台显示的 endpoint、key，补充 rtsp 字段，例如 `rtsp://CAMERA_USER:CAMERA_PASSWORD@CAMERA_LAN_IP:554/stream1`。账号密码中的 URL 特殊字符须编码。运行 `python3 edge/gateway/unit_camera.py /path/to/unit-camera.json`。采集机通过 HTTPS 主动向 ECS 推视频，如需推送现场声音，在该单元的采集配置中加入 `"audio": true` 并重启采集。旧配置继续仅推画面。开启后，有声摄像头使用 AAC 音轨，无音轨的摄像头仍可推画面。客户端可在直播间切换静音，日记仅保存视频。ECS 服务使用 FFmpeg 从每日三段直播切片中保留视频轨。在可直接访问 ECS 的缸边网络上，可将本机配置的 `direct_ingest` 设为 true，复用 HTTPS 连接。可设置 `max_video_kbps`（128–5200，默认 1600）。视频与截图分别上传；采集进程每约 30 秒在标准错误输出视频片段数、跳过数、重试数和最长确认间隔。建议用操作系统服务管理采集进程。断线恢复时会重新建流；密钥轮换后需更新配置并重启采集。
 
+### 用水温板上的麦克风给直播收音
+
+适用于原有 `esp32dev` 水温板和同一台 Mac 上的两个采集进程。直播与预览的观看者都能听见缸边声音，手机静音只影响该手机。启用前确认环境适合持续收音。日记仍然去掉音轨。
+
+1. 断电接线。保留 DS18B20 的 GPIO4。INMP441 的 SCK 接 P14，WS 接 P13，SD 接 SVP（GPIO36），L/R 和 GND 各接地，VDD 接确认过的 3.3 V。不要接 5 V。参见 [TDK 引脚与时序](https://product.tdk.com/system/files/dam/doc/product/sw_piezo/mic/mems-mic/data_sheet/inmp441.pdf#page=8)。
+2. 保留原配置、分区表、固件和采集程序的本机私有备份。用原有 `secrets.h` 在 `firmware/esp32-core` 运行 `pio run -e esp32dev-mic`。默认版与双泵 `water-change` 版保持 115200，换水控制器不可使用此配置。切换时先停水温采集，核对端口、设备身份、分区和回退镜像，安装匹配的应用固件。
+3. 同步更新 `unit_water.py` 和 `unit_camera.py`。在两者共用的 0600 配置里合并下方字段。示例路径应替换为当前账号专用目录（0700）中的绝对路径，UTF-8 长度小于 104 字节。每个单元使用独立路径。保留原有水温、视频与鉴权字段，无需重新发布直播间。
+
+```json
+{
+  "audio": true,
+  "esp32_audio_socket": "/Users/example/Library/Application Support/GrowingHome/tank01/mic.sock"
+}
+```
+
+4. 在 macOS 用 LaunchAgent 启动时，将**视频采集进程**的 plist 中的 `ProcessType` 设为 `Interactive`，校验后重新加载该服务。默认后台调度可能合并 20 ms 定时唤醒，导致直播延迟并频繁降档。水温服务无需改调度类型。
+5. 启动水温采集并重启视频采集。只有水温进程打开串口。该版用 921600 波特率交错传输原有 `probe_1_c` 与 `mic_pcm=` 行。每个音频包是 20 ms 单声道 16 kHz S16LE 的 640 字节，经 Base64 编码。串口含现场声音，不要开启串口日志。水温仍单独上报，音频只经本机 Unix 数据报传给视频进程。视频进程用该麦克风替代摄像头原声，连同画面推送 AAC 直播，麦克风缺帧时补静音。
+6. 核对水温采样时刻持续更新。探头明确上报不可用时，网关保留收音、停止上报无效温度。仅收到音频而连续 30 秒没有水温帧时重新打开串口。视频进程每约半分钟报告 `esp32_frames`（送入编码器的麦克风帧数）和 `esp32_active`（样本有变化的帧数）。稳定时每秒约 50 帧。这些计数不能证明手机播放效果。要停止直播收音，保留路径、将 `audio` 设为 `false` 并重启两个进程，此时水温仍按 921600 接收。回退原固件时才一并恢复原配置、采集程序和 115200。
+
+隔离验证可在仓库根目录运行 `python3 -m unittest discover -s edge/gateway -p 'test_unit_*.py'` 和 `python3 -m unittest discover -s edge/gateway -p 'test_live_microphone.py'`。设置 `FFMPEG` 指向带 libx264 和 AAC 的可执行文件。合成夹具区分摄像头 400 Hz 和麦克风 1000 Hz，覆盖断音和恢复。样本转换可用 `c++ -std=c++17 -I firmware/esp32-core/include firmware/esp32-core/test/microphone_test.cpp -o /tmp/gh-mic-test && /tmp/gh-mic-test` 复验。
+
 ### 主码流与带宽保护
 
 [Tapo 的 RTSP 说明](https://www.tapo.com/us/faq/34/)区分主码流和副码流。对于 [Tapo C110](https://www.tapo.com/us/product/smart-camera/tapo-c110/) 可先在摄像机设置核对主码流，采集端将已有 RTSP 地址的末尾改为 `/stream1`，在原私有配置中合并以下字段。保留原来的声音、水温、字体、端点和鉴权信息。不要把带密码的 RTSP 地址写入仓库或日志。

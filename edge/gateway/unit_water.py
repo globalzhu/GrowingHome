@@ -1,18 +1,21 @@
-"""Forward USB DS18B20 readings and optionally bridge a paired water controller."""
+"""Forward USB DS18B20 readings, with an optional local mic or paired water controller."""
 import argparse
+import base64
+import binascii
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, ExitStack
 from http.client import HTTPException
 import json
 import math
 import os
 from pathlib import Path
 import re
+import socket
 import sys
 import time
 from urllib import error, request
 
-from unit_camera import NoRedirect, ingest_endpoint
+from unit_camera import NoRedirect, PCM_SILENCE, ingest_endpoint, microphone_path
 import water_change as awc
 
 
@@ -53,11 +56,44 @@ def sample(config, state, celsius):
     return body
 
 
+def uses_audio_usb(config):
+    # Muting the stream does not change the board's baud rate.
+    return "water_change" not in config and bool(config.get("esp32_audio_socket"))
+
+
+@contextmanager
+def audio_sender(enabled):
+    # A missing listener or a busy socket must never delay or restart the probe.
+    with ExitStack() as stack:
+        sender = None
+        if enabled:
+            try:
+                sender = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM))
+                sender.setblocking(False)
+            except OSError:
+                sender = None
+        yield sender
+
+
+def forward_pcm(sender, destination, line):
+    match = re.fullmatch(rb"mic_pcm=(\S+)\r?\n", line)
+    if not match:
+        return
+    try:
+        data = base64.b64decode(match[1], validate=True)
+        # Exactly 20 ms of mono 16 kHz S16LE, including canonical base64 padding.
+        if len(data) == len(PCM_SILENCE) and base64.b64encode(data) == match[1]:
+            sender.sendto(data, os.fspath(destination))
+    except (binascii.Error, OSError):
+        pass  # Discard corrupt or undeliverable audio without replaying or logging it.
+
+
 @contextmanager
 def serial_port(config, timeout):
     import serial
 
-    with serial.Serial(port=None, baudrate=115200, timeout=timeout,
+    baudrate = 921600 if uses_audio_usb(config) else 115200
+    with serial.Serial(port=None, baudrate=baudrate, timeout=timeout,
                        write_timeout=0.25, exclusive=True) as port:
         port.dtr = False
         port.rts = False
@@ -90,18 +126,38 @@ class ProbeStatus:
 def probe_readings(config):
     """Only reopen the read-only port. A paired controller has its own lifecycle."""
     usb = ProbeStatus("水温 USB 采集")
+    chunked = uses_audio_usb(config)
+    try:
+        destination = microphone_path(config) if chunked else None
+    except ValueError:
+        print("麦克风路径无效，仅采集水温", file=sys.stderr, flush=True)
+        destination = None
     while True:
         try:
-            with serial_port(config, 1) as port:
+            with serial_port(config, 1) as port, audio_sender(destination is not None) as sender:
                 last = time.monotonic()
-                for line in lines(port, max_age=2):
+                reason = "未收到水温帧"
+                for line in lines(port, max_age=2, chunked=chunked):
                     now = time.monotonic()
+                    if sender is not None and line.startswith(b"mic_pcm="):
+                        forward_pcm(sender, destination, line)
+                    # PCM alone never confirms the probe task is alive.
                     celsius = read_probe(line)
                     if celsius is not None:
                         last = now
+                        reason = "未收到水温帧"
                         usb.report()
-                    elif now - last >= 30:
-                        usb.report("连续 30 秒无有效读数，将重连")
+                    elif chunked and line.rstrip(b"\r\n") == b"probe_1_c=unavailable":
+                        # The board is still polling the probe. Reopening this shared
+                        # port would cut the live microphone without fixing the sensor.
+                        last = now
+                        reason = "未收到水温帧"
+                        usb.report("探头不可用，保持麦克风连接并等待探头恢复")
+                    elif line.startswith(b"probe_1_c="):
+                        reason = ("探头不可用" if line.strip() == b"probe_1_c=unavailable"
+                                  else "探头读数无效")
+                    if now - last >= 30:
+                        usb.report(f"连续 30 秒无有效读数（{reason}），将重连")
                         break
                     yield celsius
         except PermissionError:
@@ -135,13 +191,23 @@ def collect(config, state):
                     pending = worker.submit(send, body)
 
 
-def lines(port, max_age=None):
+def serial_parts(port, chunked):
+    while True:
+        if chunked:
+            # pyserial.readline() reads one byte at a time. Drain available USB data
+            # in bounded batches, preserving both line boundaries and idle timeouts.
+            data = port.read(max(1, min(4096, port.in_waiting)))
+            yield from data.splitlines(keepends=True) or (b"",)
+        else:
+            yield port.readline(awc.MAX_FRAME)
+
+
+def lines(port, max_age=None, chunked=False):
     # A timed read may split a USB line. Drop the whole of any oversized frame.
     buf = bytearray()
     overflow = False
     started = None
-    while True:
-        part = port.readline(awc.MAX_FRAME)
+    for part in serial_parts(port, chunked):
         if max_age is not None and part:
             now = time.monotonic()
             if started is None:
