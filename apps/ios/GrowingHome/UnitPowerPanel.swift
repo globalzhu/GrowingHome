@@ -35,18 +35,13 @@ struct UnitPowerPanel: View {
   @State private var awaitingFeederRead = false
   @Environment(\.scenePhase) private var scenePhase
 
-  private struct Pending {
-    let request = UUID()
-    let outlet: PowerUnit.Outlet
-    let started = Date()
-  }
   @State private var unit: PowerUnit?
   @State private var confirmation: PowerUnit.Outlet?
-  @State private var pending: Pending?
-  @State private var sending = false
+  @State private var pending: PowerUnit.PendingSwitch?
   @State private var feedback: String?
   @State private var readIssue: String?
   @State private var reload = 0
+  @State private var reloadPlan = 0
   @State private var refreshing = false
   @Environment(\.verticalSizeClass) private var sizeClass
 
@@ -54,7 +49,7 @@ struct UnitPowerPanel: View {
   private var canPlan: Bool { planKit != nil && (unit == nil || unit?.kit == planKit) }
   private var twoRows: Bool { !compact && (unit?.outlets.count ?? 0) > 3 }
   private var rowHeight: CGFloat { compact ? 48 : twoRows ? 54 : 62 }
-  private var busy: Bool { sending || pending != nil || unit?.latest?.waiting == true }
+  private var busy: Bool { pending != nil || unit?.latest?.waiting == true }
   private var missing: [String] { unit?.outlets.filter { $0.on == nil }.map(\.label) ?? [] }
 
   // The local clock is only for display. Only a fresh server response can
@@ -77,11 +72,11 @@ struct UnitPowerPanel: View {
     if canPlan, noSwitches { return "可调整计划，设备操作需单独授权" }
     guard let unit else { return readIssue ?? "正在读取设备状态…" }
     if let pending {
-      if sending { return "正在提交\(pending.outlet.label)操作…" }
       if unit.latest?.id == pending.request && unit.latest?.status == "sent" {
-        return "已发送，等待\(pending.outlet.label)回执…"
+        return "已下发，等待排插回报…"
       }
-      return "正在确认\(pending.outlet.label)状态…"
+      if pending.submitting { return "正在发送指令…" }
+      return "正在核对排插状态…"
     }
     if unit.latest?.waiting == true { return "设备操作中，请稍候…" }
     if missing.count == unit.outlets.count { return lastReport(unit.observed) }
@@ -146,7 +141,7 @@ struct UnitPowerPanel: View {
     }
     .overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(.white.opacity(0.14)).allowsHitTesting(false) }
     .task(id: reload) { await observe() }
-    .task(id: reload) {
+    .task(id: reloadPlan) {
       // Device control and adoption are independent grants. A plan can be
       // editable even when this account has no switches in the live room.
       let plan = try? await PetService.shared.keeperPlan(pet: pet, token: token, channel: channel)
@@ -167,7 +162,7 @@ struct UnitPowerPanel: View {
         .presentationDetents([.height(390), .large])
         .presentationDragIndicator(.visible)
     }
-    .sheet(item: $showingPlan, onDismiss: { reload += 1 }) { target in
+    .sheet(item: $showingPlan, onDismiss: { refreshPanel() }) { target in
       NavigationStack {
         KeeperPlanView(live: LiveVisit(token: token, pet: pet, channel: channel), kit: target.id)
           .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { showingPlan = nil } } }
@@ -177,7 +172,7 @@ struct UnitPowerPanel: View {
 
   private var status: some View {
     HStack(spacing: 5) {
-      if busy || (unit == nil && readIssue == nil) {
+      if (busy && pending == nil) || (unit == nil && readIssue == nil) {
         ProgressView().controlSize(.mini).tint(PetPalette.sun).accessibilityHidden(true)
       } else if readIssue != nil || (!missing.isEmpty && confirmation == nil && feedback == nil) {
         Image(systemName: "lock.fill").foregroundStyle(PetPalette.sun).accessibilityHidden(true)
@@ -188,11 +183,16 @@ struct UnitPowerPanel: View {
     }.font(.caption.weight(.medium)).foregroundStyle(.white.opacity(0.88))
   }
 
+  private func refreshPanel() {
+    reload += 1
+    reloadPlan += 1
+  }
+
   private var refresh: some View {
     Button {
       confirmation = nil
       refreshing = true
-      reload += 1
+      refreshPanel()
     } label: {
       HStack(spacing: 4) {
         if refreshing { ProgressView().controlSize(.mini).tint(PetPalette.sun) }
@@ -202,7 +202,7 @@ struct UnitPowerPanel: View {
         .padding(.horizontal, 9).frame(height: 30)
         .background(PetPalette.sun.opacity(0.14), in: Capsule())
         .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-    }.fixedSize().disabled(refreshing || sending || (unit == nil && readIssue == nil))
+    }.fixedSize().disabled(refreshing || pending?.submitting == true || (unit == nil && readIssue == nil))
       .accessibilityLabel("刷新").accessibilityHint("重新读取设备状态")
       .accessibilityIdentifier("live.power.refresh")
   }
@@ -232,8 +232,8 @@ struct UnitPowerPanel: View {
 
   private func control(_ outlet: PowerUnit.Outlet) -> some View {
     let on = outlet.on == true
-    let label = outlet.stateLabel
-    let working = pending?.outlet.outlet == outlet.outlet
+    let activity = pending?.outlet.outlet == outlet.outlet ? pending?.activity : nil
+    let label = activity ?? outlet.stateLabel
     let enabled = playing && !busy && !refreshing && outlet.available
     return Button {
       if outlet.requiresConfirmation { confirmation = outlet }
@@ -245,8 +245,13 @@ struct UnitPowerPanel: View {
           Text(outlet.label).font(.subheadline.bold())
         }
         HStack(spacing: 3) {
-          Image(systemName: !outlet.available ? "lock.fill" : on ? "power.circle.fill" : "power.circle")
-          Text(working ? "确认中…" : label)
+          if activity != nil {
+            ProgressView().controlSize(.mini).tint(on ? PetPalette.mediaShade : PetPalette.sun)
+              .accessibilityHidden(true)
+          } else {
+            Image(systemName: !outlet.available ? "lock.fill" : on ? "power.circle.fill" : "power.circle")
+          }
+          Text(label)
         }.font(.caption2.weight(.medium)).opacity(0.88)
       }
       .lineLimit(1).minimumScaleFactor(0.8).padding(.horizontal, 4)
@@ -254,9 +259,14 @@ struct UnitPowerPanel: View {
       .foregroundStyle(on ? PetPalette.mediaShade : .white)
       .background(on ? PetPalette.sun : Color.white.opacity(outlet.available ? 0.16 : 0.09),
                   in: .rect(cornerRadius: 13))
+      .overlay {
+        if activity != nil {
+          RoundedRectangle(cornerRadius: 13).strokeBorder(on ? .white : PetPalette.sun, lineWidth: 2)
+        }
+      }
       .contentShape(Rectangle())
     }.disabled(!enabled)
-      .accessibilityLabel(outlet.label).accessibilityValue(working ? "确认中" : label)
+      .accessibilityLabel(outlet.label).accessibilityValue(label)
       .accessibilityHint(enabled ? "点按\(action(outlet))" : "")
       .accessibilityIdentifier("live.power.\(outlet.outlet)")
   }
@@ -280,22 +290,12 @@ struct UnitPowerPanel: View {
         if let current {
           readIssue = nil
           if let confirmation, !current.outlets.contains(confirmation) || busy { self.confirmation = nil }
-          if let pending, !sending {
-            let target = pending.outlet
-            if let result = current.latest, result.id == pending.request, !result.waiting {
-              switch result.status {
-              case "confirmed": feedback = "\(target.label)已\(action(target))"
-              case "blocked": feedback = "设备保护或状态已变，操作未执行"
-              case "cancelled": feedback = "本次操作已取消"
-              default: feedback = "未确认结果，请核对设备状态"
-              }
-              self.pending = nil
-            } else if Date().timeIntervalSince(pending.started) > 15 {
-              feedback = "未收到回执，请核对设备状态"
-              self.pending = nil
-            }
+          if let result = pending?.result(in: current) {
+            feedback = result
+            pending = nil
           }
         } else {
+          pending = nil
           confirmation = nil
           readIssue = "本缸暂无可操作的设备。认养后仍需管理员单独授权。"
           return
@@ -316,7 +316,8 @@ struct UnitPowerPanel: View {
         readIssue = "设备状态读取失败，正在重试"
       }
       let expedited = busy || feederRequest != nil || unit?.feeder?.control?.pending == true
-      try? await Task.sleep(for: .seconds(expedited ? 1 : 2))
+      let delay = readIssue == nil ? pending?.readDelay() : nil
+      try? await Task.sleep(for: delay ?? .seconds(expedited ? 1 : 2))
     }
   }
 
@@ -325,26 +326,31 @@ struct UnitPowerPanel: View {
           unit.outlets.contains(outlet) else { return }
     confirmation = nil
     feedback = nil
-    let operation = Pending(outlet: outlet)
+    let operation = PowerUnit.PendingSwitch(kit: unit.kit, outlet: outlet)
     pending = operation
-    sending = true
     Task {
-      defer { sending = false; reload += 1 }
+      let rejection: String?
       do {
         _ = try await PetService.shared.switchOutlet(pet: pet, channel: channel, kit: unit.kit,
           outlet: outlet.outlet, expected: expected, request: operation.request, token: token)
-      } catch {
-        // An interrupted response is ambiguous. Poll this request's receipt without sending it again.
-        guard case PetService.Issue.api(let code) = error else { return }
-        switch code {
-        case "POWER_STALE": feedback = "设备状态已变化，请核对再操作"
-        case "POWER_BUSY": feedback = "已有操作正在执行，请稍后再试"
-        case "HEATER_INTERLOCK": feedback = "加热保护中，暂时无法开启"
-        case "FORBIDDEN", "SIGN_IN": self.unit = nil; clearFeeder(); readIssue = "设备授权已变化，请刷新"
-        default: return
-        }
-        pending = nil
+        rejection = nil
+      } catch PetService.Issue.api(let code) { rejection = code }
+      catch { rejection = nil }
+      // A poll can confirm this switch before the POST finishes. A late
+      // response must not clear a newer request or override its feedback.
+      guard pending?.request == operation.request else { return }
+      pending?.submitting = false
+      reload += 1
+      switch rejection {
+      case "POWER_STALE": feedback = "设备状态已变化，请核对再操作"
+      case "POWER_BUSY": feedback = "已有操作正在执行，请稍后再试"
+      case "HEATER_INTERLOCK": feedback = "加热保护中，暂时无法开启"
+      case "FORBIDDEN", "SIGN_IN": self.unit = nil; clearFeeder(); readIssue = "设备授权已变化，请刷新"
+      // An interrupted response is ambiguous. Poll for this receipt without resending.
+      default: return
       }
+      pending = nil
+      refreshing = true
     }
   }
 }

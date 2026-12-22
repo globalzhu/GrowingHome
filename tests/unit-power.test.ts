@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { garden } from "./companion-fixture";
-import { uuid } from "../services/api/base";
+import express from "express";
+import { nonce, sha, uuid } from "../services/api/base";
+import { mountMobile } from "../services/api/mobile";
 import { edgePoll, memberPower } from "../services/api/unit-power";
 import { feederReport, memberFeeder } from "../services/api/unit-feeder";
 
@@ -128,6 +130,7 @@ async function powerFixture(t: test.TestContext) {
     name,
     profile,
     room,
+    device,
     key,
     poll,
     act,
@@ -453,4 +456,143 @@ test("unit adoption, outlet interlock, freshness and single delivery", async (t)
     f.db.tx((sql) => edgePoll(sql, undefined, {}, f.now)),
     /EDGE_KEY/,
   );
+});
+
+test("idle collectors wake only for their own commands and require fresh reports before dispatch", async (t) => {
+  const { f, kit, key, name, room, device } = await powerFixture(t);
+  const token = nonce();
+  await f.rows("update sessions set access_hash=$1 where user_id='a'", [
+    sha("gh-mobile-v1:" + token),
+  ]);
+  const asset = "GH-040-0001";
+  await f.rows("insert into equipment_assets values($1,'GH-040',$2)", [
+    asset,
+    JSON.stringify({
+      state: "installed",
+      inventory: { in_stock: true, condition: "unchecked" },
+      location: name + " · 涂鸦喂食器 · usb-fixture",
+    }),
+  ]);
+  const feeder = await f.api("admin", "unitPowerFeederPair", kit, {
+    asset,
+    device: "usb-fixture",
+  });
+  const app = express();
+  app.use(express.json());
+  mountMobile(app, f.db, f.env);
+  const local = app.listen(0, "127.0.0.1");
+  t.after(() => local.close());
+  await new Promise<void>((resolve) => local.once("listening", resolve));
+  const address = local.address();
+  assert.ok(address && typeof address === "object");
+  const base = "http://127.0.0.1:" + address.port + "/app/v1/";
+  const scope = "?" + new URLSearchParams(room);
+  const post = (path: string, auth: string, body: object, headers = {}) =>
+    fetch(base + path, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        authorization: "Bearer " + auth,
+        ...headers,
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(8000),
+    });
+
+  const wait = { "X-GH-Edge-Wait": "1" };
+  const receipt = { "X-GH-Switch-Wait": "1" };
+  const outlets = { device, states: [false, true, false], heatReady: false };
+  const sample = { asset, v: 2, pulse: 1, on: false };
+  const power = (fields = {}, headers = {}) =>
+    post("power-edge", key, { ...outlets, at: f.now, ...fields }, headers);
+  const ready = async () => {
+    // Observe committed reports instead of assuming a particular HTTP ordering.
+    for (let i = 0; i < 100; i++) {
+      const [row] = await f.rows(
+        "select 1 from gh_unit_power p join gh_unit_feeder f using(kit_id) where p.observed_ms=$1 and f.observed_ms=$1",
+        [f.now],
+      );
+      if (row) return;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.fail("an idle request held the database transaction");
+  };
+  const strip = power({}, wait);
+  const feed = post("feeder-edge", feeder.key, { ...sample, at: f.now }, wait);
+  await ready();
+  const command = {
+    kit,
+    outlet: 3,
+    request: uuid(),
+    on: true,
+    expected: false,
+  };
+  const toggle = (fields = {}, headers = {}) =>
+    post(
+      "unit-power/switch" + scope,
+      token,
+      { ...command, ...fields },
+      headers,
+    );
+  assert.equal((await toggle({ outlet: 1 }, receipt)).status, 409);
+  const started = performance.now();
+  const result = toggle({}, receipt);
+  const wake = await strip;
+  assert.equal(wake.headers.get("X-GH-Edge-Wake"), "1");
+  assert.deepEqual(await wake.json(), { command: null });
+  assert.equal((await power()).status, 409);
+  assert.equal(
+    (await toggle({ request: uuid(), outlet: 2, expected: true, on: false }))
+      .status,
+    409,
+  );
+  f.advance(10);
+  assert.equal(
+    (await (await power({}, wait)).json()).command.id,
+    command.request,
+  );
+  f.advance(10);
+  assert.deepEqual(await (await power()).json(), { command: null });
+  f.advance(10);
+  // The collector claimed success, but its switch still reads OFF.
+  await power({ receipt: { id: command.request, status: "confirmed" } });
+  assert.deepEqual(await (await result).json(), {
+    id: command.request,
+    status: "unknown",
+  });
+  t.diagnostic(
+    "wake, dispatch, readback and HTTP receipt in " +
+      Math.round(performance.now() - started) +
+      " ms",
+  );
+
+  const stop = { kit, kind: "stop", request: uuid(), revision: 0 };
+  assert.equal(
+    (await post("unit-power/feeder" + scope, token, stop)).status,
+    200,
+  );
+  const feederWake = await feed;
+  assert.equal(feederWake.headers.get("X-GH-Edge-Wake"), "1");
+  assert.deepEqual(await feederWake.json(), { ok: true });
+  const fresh = await post(
+    "feeder-edge",
+    feeder.key,
+    { ...sample, at: f.now },
+    wait,
+  );
+  assert.equal((await fresh.json()).command.id, stop.request);
+
+  // An older client can still submit with no wait. The new client also
+  // returns after a bounded wait if the collector goes away.
+  const lost = uuid();
+  assert.deepEqual(await (await toggle({ request: lost })).json(), {
+    id: lost,
+    status: "queued",
+  });
+  assert.deepEqual(await (await toggle({ request: lost }, receipt)).json(), {
+    id: lost,
+    status: "queued",
+  });
+  f.advance(13000);
+  assert.deepEqual(await (await power()).json(), { command: null });
 });

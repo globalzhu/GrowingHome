@@ -7,6 +7,7 @@ import {
 } from "./pet-keeper";
 import { edgePoll, memberPower } from "./unit-power";
 import { feederReport, memberFeeder } from "./unit-feeder";
+import { DeviceWait } from "./device-wait";
 import {startAnalysis, finishAnalysis, analyzeAssessment} from "./keeper-analysis";
 import { mobilePlan } from "./keeper-plan";
 import { mobileGrowth } from "./keeper-growth";
@@ -54,7 +55,7 @@ const credentials = z.strictObject({
 const digest = (token: string) => sha("gh-mobile-v1:" + token);
 
 // Separate from staff cookies and the simulator. Public preview never uses a staff or user session.
-export function mountMobile(app: Express, db: Store, env: Runtime) {
+export function mountMobile(app: Express, db: Store, env: Runtime, devices = new DeviceWait()) {
   mountKeeperFilms(app, db, env);
   app.use("/app/v1", async (req, res) => {
     res.set("Cache-Control", "private, no-store");
@@ -64,12 +65,23 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
       const { limit, after } = req.query;
       const now = env.now(),
         today = day(now + 8 * 3600000);
-      if (route === "POST /feeder-edge") {
-        res.json(await db.tx(sql => feederReport(sql, req.headers.authorization, req.body, env.now())));
-        return;
-      }
-      if (route === "POST /power-edge") {
-        res.json(await db.tx(sql => edgePoll(sql, req.headers.authorization, req.body, env.now())));
+      if (route === "POST /power-edge" || route === "POST /feeder-edge") {
+        const device = route === "POST /power-edge" ? "power" : "feeder";
+        let waiting: Promise<string | undefined> | undefined;
+        const idle = (kit: string) => {
+          if (req.get("X-GH-Edge-Wait") === "1") waiting = devices.idle(device, kit, res);
+        };
+        const receipts: [string, string][] = [];
+        const result = await db.tx(async sql => device === "power"
+          ? edgePoll(sql, req.headers.authorization, req.body, env.now(), {
+              idle, settled: (id, status) => receipts.push([id, status]),
+            })
+          : feederReport(sql, req.headers.authorization, req.body, env.now(), idle));
+        for (const [id, status] of receipts) devices.settle(id, status);
+        // A wake-up is only a request for a fresh sample. Never dispatch
+        // from a held response or reuse an earlier device/safety check.
+        if (waiting && await waiting) res.set("X-GH-Edge-Wake", "1");
+        res.json(result);
         return;
       }
       if (route === "GET /publication") {
@@ -231,6 +243,23 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
         if (!u) deny(401, "SIGN_IN");
         return u;
       };
+      if (route === "POST /unit-power/switch" || route === "POST /unit-power/feeder") {
+        const device = route === "POST /unit-power/switch" ? "power" : "feeder";
+        let receipt: Promise<string | undefined> | undefined;
+        const result = await db.tx(async sql => {
+          const u = await identify(sql);
+          if (device === "feeder") return memberFeeder(sql, u.user_id, env.now(), req.body, req.query);
+          const reply = await memberPower(sql, u.user_id, env.now(), req.body, req.query);
+          if ("status" in reply && ["queued", "sent"].includes(reply.status) &&
+              req.get("X-GH-Switch-Wait") === "1") receipt = devices.receipt(reply.id, res);
+          return reply;
+        });
+        if (device === "feeder" || ("status" in result && result.status === "queued"))
+          devices.wake(device, req.body.kit);
+        const status = receipt && await receipt;
+        res.json(status ? { ...result, status } : result);
+        return;
+      }
       if (route === "POST /keeper/plan/assess") {
         const job = await db.tx(async sql => startAnalysis(sql,(await identify(sql)).user_id,req.body,env));
         const answer = await analyzeAssessment(job);
@@ -260,10 +289,8 @@ export function mountMobile(app: Express, db: Store, env: Runtime) {
           return updateMobileNickname(sql, u.user_id, req.body);
         if (route === "POST /account/password")
           return updateMobilePassword(sql, u, req.body, now, env.secret);
-        if (route === "POST /unit-power/feeder")
-          return memberFeeder(sql, u.user_id, env.now(), req.body, req.query);
-        if (route === "GET /unit-power" || route === "POST /unit-power/switch")
-          return memberPower(sql, u.user_id, env.now(), route.startsWith("POST") ? req.body : undefined, req.query);
+        if (route === "GET /unit-power")
+          return memberPower(sql, u.user_id, env.now(), undefined, req.query);
         if (route === "GET /search") return searchTrialCatalogue(sql, u.user_id, env.secret, req.query);
         if (route === "GET /keeper/growth")
           return mobileGrowth(sql, u.user_id, req.query, env.now());

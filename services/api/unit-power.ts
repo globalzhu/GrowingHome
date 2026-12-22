@@ -331,6 +331,10 @@ export async function edgePoll(
   auth: string | undefined,
   body: unknown,
   now: number,
+  events?: {
+    idle(kit: string): void;
+    settled(id: string, status: string): void;
+  },
 ) {
   const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(auth ?? "")?.[1];
   if (!token) deny(401, "EDGE_KEY");
@@ -348,13 +352,15 @@ export async function edgePoll(
       basking_kit_part=basking_kit_part or $5 where kit_id=$1`,
     [p.kit_id, v.at, JSON.stringify(states), v.heatReady, !!lamp?.selected],
   );
-  if (v.receipt)
-    await sql(
+  if (v.receipt) {
+    const [receipt] = await sql(
       `update gh_unit_switch_requests set status=case when $3='confirmed'
     and desired is distinct from ($4::jsonb->>(outlet-1))::boolean then 'unknown' else $3 end
-    where kit_id=$1 and id=$2 and status='sent'`,
+    where kit_id=$1 and id=$2 and status='sent' returning id,status`,
       [p.kit_id, v.receipt.id, v.receipt.status, JSON.stringify(states)],
     );
+    if (receipt) events?.settled(receipt.id, receipt.status);
+  }
   const [cmd] = await sql(
     `select r.* from gh_unit_switch_requests r where kit_id=$1 and status='queued' and expires_ms>$2
     and (actor='admin' or exists(select 1 from (${activeProfiles}) m where m.user_id=r.actor and m.id=$3))
@@ -363,7 +369,10 @@ export async function edgePoll(
   );
   await settleRuns(sql, p.kit_id, now);
   const scheduled = await runDue(sql, p.kit_id, now, states, Boolean(cmd), () => installed(sql, p, true));
-  if (!cmd) return { command: scheduled };
+  if (!cmd) {
+    if (!scheduled) events?.idle(p.kit_id);
+    return { command: scheduled };
+  }
   const blocked =
     cmd.outlet > states.length ||
     cmd.desired === states[cmd.outlet - 1] ||
@@ -372,6 +381,10 @@ export async function edgePoll(
     cmd.id,
     blocked ? "blocked" : "sent",
   ]);
+  if (blocked) {
+    events?.settled(cmd.id, "blocked");
+    events?.idle(p.kit_id);
+  }
   return {
     command: blocked
       ? null

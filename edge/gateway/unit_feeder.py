@@ -95,10 +95,13 @@ def reporter(cfg):
         raise ValueError("Invalid feeder reporting configuration")
     client = request.build_opener(NoRedirect)
     headers = {"Content-Type": "application/json", "Origin": "https://" + url.netloc}
+    control = cfg.get("control") is True
+    if control:
+        headers["X-GH-Edge-Wait"] = "1"
 
     def send(on, pulse=None, receipt=None):
         body = {"asset": cfg["asset"], "at": int(time.time() * 1000), "on": on}
-        if cfg.get("control") is True:
+        if control:
             # Software capability is independent of the DP19 hardware cutoff.
             body.update(v=2, pulse=pulse, halfSecond=True)
             if receipt:
@@ -106,10 +109,11 @@ def reporter(cfg):
         req = request.Request(endpoint, json.dumps(body).encode(), headers, method="POST")
         req.add_unredirected_header("Authorization", "Bearer " + cfg["key"])
         try:
-            with client.open(req, timeout=5) as response:
+            with client.open(req, timeout=5 + (POLL_SECONDS if control else 0)) as response:
                 raw = response.read(1025)
                 if response.status != 200 or len(raw) > 1024:
                     raise ValueError("Invalid feeder response")
+                wake = control and response.headers.get("X-GH-Edge-Wake") == "1"
         except error.HTTPError as exc:
             exc.close()
             raise
@@ -117,9 +121,9 @@ def reporter(cfg):
         if not isinstance(ack, dict) or ack.get("ok") is not True:
             raise ValueError("Feeder report was not acknowledged")
         if set(ack) == {"ok"}:
-            return None
-        if cfg.get("control") is True and set(ack) == {"ok", "command"} and _valid_command(ack["command"]):
-            return ack["command"]
+            return None, wake
+        if control and set(ack) == {"ok", "command"} and _valid_command(ack["command"]):
+            return ack["command"], False
         raise ValueError("Unexpected feeder reply")
 
     return send
@@ -362,7 +366,7 @@ def run(cfg, journal=None):
     send = reporter(cfg)
     failures = 0
     last_issue = None
-    next_log = 0
+    next_log = 0.0
     reported = False
     pending = os.fspath(journal) + ".receipt" if cfg.get("control") and journal else None
     receipt = _pending_receipt(pending, cfg["asset"]) if pending else None
@@ -377,7 +381,8 @@ def run(cfg, journal=None):
             issue = "云端上报失败"
             if cfg.get("control"):
                 pulse = pulse_seconds(raw)
-                cmd = send(on, pulse, receipt)
+                start = time.monotonic()
+                cmd, wake = send(on, pulse, receipt)
                 if pending and receipt and "timing" in receipt:
                     try:
                         os.unlink(pending)
@@ -387,16 +392,22 @@ def run(cfg, journal=None):
                         _log("喂食器已上报，未能清理本地计时回执")
                 receipt = None
                 if cmd:
+                    delay = 0.25
                     issue = "指令执行结果待核对"
                     receipt = {"id": cmd["id"], "status": "unknown"}
-                    readbacks = {} if cmd["kind"] == "feed" else None
+                    readbacks: dict[str, tuple[int, int]] | None = {} if cmd["kind"] == "feed" else None
                     receipt["status"] = execute(device, cmd, pulse, journal, readbacks)
                     if readbacks is not None:
                         receipt["timing"] = _timing(readbacks)
                         if pending:
                             _save_receipt(pending, cfg["asset"], receipt)
+                else:
+                    # A wake requests a fresh report only. The next command
+                    # must still pass all local pulse and journal checks.
+                    delay = 0 if wake else max(0, POLL_SECONDS - (time.monotonic() - start))
             else:
                 send(on)
+                delay = POLL_SECONDS
         except Exception:
             # Never include a driver or HTTP exception, pairing data or raw payload.
             delay = RETRY_SECONDS[min(failures, len(RETRY_SECONDS) - 1)]
@@ -412,7 +423,6 @@ def run(cfg, journal=None):
             elif not reported:
                 _log("喂食器首次上报成功")
             reported = True
-            delay = 0.25 if receipt else POLL_SECONDS
             failures = 0
             last_issue = None
         # The next cycle always starts with a fresh reading, never a replay.

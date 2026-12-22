@@ -18,7 +18,7 @@ import {
 } from "../../services/api/base";
 import { equipment } from "../../services/api/equipment";
 import { unitKits } from "../../services/api/unit-kits";
-import { edgePoll, powerAdmin } from "../../services/api/unit-power";
+import { powerAdmin } from "../../services/api/unit-power";
 import { feederReport } from "../../services/api/unit-feeder";
 import { server } from "../../services/api/server";
 import { inviteDigest } from "../../services/api/mobile-trial";
@@ -170,10 +170,17 @@ const simulatorTickets = new Set<string>();
 const simulatorPlaylists = new Set<string>();
 const second = gestures ? { kit: uuid(), channel: uuid(), asset: "GH-005-0002" } : undefined;
 let switchAttempts = 0;
+const switchWaitMs: number[] = [];
 const bridge = createServer((req, res) => {
   const path = (req.url ?? "/").replace("/trial-check/" + fixture, "");
   // Count even rejected commands: a disabled control must send nothing.
-  if (req.method === "POST" && path.split("?")[0] === "/app/v1/unit-power/switch") switchAttempts++;
+  if (req.method === "POST" && path.split("?")[0] === "/app/v1/unit-power/switch") {
+    switchAttempts++;
+    if (req.headers["x-gh-switch-wait"] === "1") {
+      const start = performance.now();
+      res.once("finish", () => switchWaitMs.push(Math.round(performance.now() - start)));
+    }
+  }
   const playlist = req.url?.startsWith("/trial-check/" + fixture + "/app/v1/live-stream/")
     ? /^(.+)\/([^/]+\.m3u8)(?:\?.*)?$/.exec(path) : null;
   if (req.url === "/trial-check/" + fixture + "/test/playlist-count") {
@@ -372,27 +379,46 @@ async function powerFixture(adopter: string) {
   }
   const states = [false, true, false, false];
   let receipt: { id: string; status: string } | undefined;
+  let lastAt = 0, wakes = 0;
   let stop = false;
   let loop: Promise<void> | undefined;
-  async function poll() {
-    const at = Date.now();
+  async function poll(wait: boolean) {
+    // A local command and its readback can occur in the same millisecond.
+    const at = Math.max(lastAt + 1, Date.now());
+    lastAt = at;
     if (feederKey) await db.tx(sql => feederReport(sql, "Bearer " + feederKey, sample(at), at));
-    const { command } = await db.tx(sql => edgePoll(sql, "Bearer " + key,
-      { device, at, states, heatReady: false, receipt }, at));
+    const response = await fetch(base + "/app/v1/power-edge", {
+      method: "POST",
+      headers: {
+        origin, "content-type": "application/json", authorization: "Bearer " + key,
+        ...(wait && { "X-GH-Edge-Wait": "1" }),
+      },
+      body: JSON.stringify({ device, at, states, heatReady: false, receipt }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    assert.equal(response.status, 200);
+    const { command } = await response.json();
     receipt = undefined;
-    if (command) {
+    if (response.headers.get("X-GH-Edge-Wake") === "1") {
+      assert.ok(wait);
+      assert.equal(command, null, "A wake must request a fresh reading before dispatch");
+      wakes++;
+    } else if (command) {
+      assert.ok(command.expires > Date.now());
       states[command.outlet - 1] = command.on;
       receipt = { id: command.id, status: "confirmed" };
+    } else if (wait && Date.now() < at + 5000) {
+      // Preserve the idle interval if an older handler ignores the wait header.
+      await pause(at + 5000 - Date.now());
     }
   }
   async function start() {
     assert.equal(loop, undefined);
-    await poll();
+    // Commit one legacy heartbeat before signalling the UI. From here on the
+    // server holds idle polls. Re-read immediately after a wake or a switch.
+    await poll(false);
     loop = (async () => {
-      while (!stop) {
-        await pause(600);
-        if (!stop) await poll();
-      }
+      while (!stop) await poll(true);
     })();
   }
   async function close() {
@@ -410,7 +436,7 @@ async function powerFixture(adopter: string) {
     });
     return { states, requests };
   }
-  return { start, close };
+  return { start, close, get wakes() { return wakes; } };
 }
 async function checkCamera() {
   const context = await browser.newContext();
@@ -920,7 +946,7 @@ async function checkCamera() {
     roomStep = async step => {
       assert.equal(step, steps[completed]);
       if (step === "power-online") {
-        // The first heartbeat is gated on the UI observing all three disabled
+        // The first heartbeat is gated on the UI observing all four disabled
         // outlets. Return only after the regular edge readback has committed.
         assert.equal(switchAttempts, 0);
         await power.start();
@@ -1023,9 +1049,11 @@ async function checkCamera() {
     assert.ok(joined && delivered, "Second viewer did not receive the host reply, gift and heart");
     console.log("PASS hub previews did not join, plaza kept the host online, unit follows matched across both pages, home and room avatars matched, peer exchanged chat, gifts and hearts");
     assert.equal(switchAttempts, 2);
+    assert.equal(switchWaitMs.length, 2, "Both iOS switches should request a receipt");
+    assert.ok(power.wakes > 0, "Neither iOS switch woke the waiting edge");
     assert.deepEqual(requests, [4, 3].map(outlet => ({ outlet, desired: true, status: "confirmed" })));
     assert.deepEqual(states, [false, true, true, true]);
-    console.log("PASS cancelled actions sent nothing; S4 and S3 were confirmed separately");
+    console.log("PASS cancelled actions sent nothing, S4 and S3 confirmed separately", { wakes: power.wakes, switchWaitMs });
     // Automatic playback starts on the original and returns to it from smooth.
     assert.deepEqual([...simulatorPlaylists], ["index.m3u8", "standard.m3u8", "smooth.m3u8"]);
   } else {

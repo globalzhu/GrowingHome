@@ -226,6 +226,41 @@ struct PowerUnit: Decodable {
     let status: String
     var waiting: Bool { status == "queued" || status == "sent" }
   }
+  struct PendingSwitch {
+    let request = UUID()
+    let kit: String
+    let outlet: Outlet
+    let started = ContinuousClock.now
+    var submitting = true
+
+    var activity: String { outlet.on == true ? "关闭中" : "开启中" }
+
+    // The POST can wait briefly for the edge. Speed up reads only when
+    // falling back to polling, including on servers without wait support.
+    func readDelay(at now: ContinuousClock.Instant = .now) -> Duration {
+      guard !submitting else { return .seconds(1) }
+      let elapsed = now - started
+      if elapsed < .seconds(4) { return .milliseconds(300) }
+      if elapsed < .seconds(8) { return .milliseconds(500) }
+      return .seconds(1)
+    }
+
+    func result(in unit: PowerUnit, at now: ContinuousClock.Instant = .now) -> String? {
+      guard unit.kit == kit else { return "设备已变更，请核对状态" }
+      guard let receipt = unit.latest, receipt.id == request, !receipt.waiting else {
+        return now - started >= .seconds(15) ? "未收到回执，请核对设备状态" : nil
+      }
+      switch receipt.status {
+      case "confirmed":
+        guard let on = unit.outlets.first(where: { $0.outlet == outlet.outlet })?.on,
+              let previous = outlet.on, on != previous else { return "状态已变化，请核对设备" }
+        return outlet.label + (on ? "已开启" : "已关闭")
+      case "blocked": return "设备保护或状态已变，操作未执行"
+      case "cancelled": return "本次操作已取消"
+      default: return "未确认结果，请核对设备状态"
+      }
+    }
+  }
   let kit, name: String
   // Last edge observation in milliseconds, not the time the phone polled.
   var observed: Double? = nil
@@ -838,6 +873,9 @@ final class PetService: NSObject, URLSessionTaskDelegate {
       request.httpMethod = "POST"
       request.setValue(Self.origin, forHTTPHeaderField: "Origin")
       request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+      if path.hasPrefix("unit-power/switch?") {
+        request.setValue("1", forHTTPHeaderField: "X-GH-Switch-Wait")
+      }
       request.httpBody = payload
     }
     let usesModel = ["keeper/ask", "keeper/plan/draft", "keeper/plan/assess"].contains(path)

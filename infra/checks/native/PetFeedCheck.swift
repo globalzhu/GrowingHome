@@ -18,6 +18,8 @@ private final class FeedFixture: URLProtocol {
         let url = request.url!
         precondition(url.host == "petgrowing.com" && url.scheme == "https")
         precondition(request.value(forHTTPHeaderField:"Cookie") == nil)
+        precondition(request.value(forHTTPHeaderField: "X-GH-Switch-Wait") ==
+                     (url.path == "/app/v1/unit-power/switch" ? "1" : nil))
         let home = #"{"username":"test","today":"2026-12-08","groups":[{"id":"one","species":"猫","age":"成年","count":1,"hearts":1,"days":3,"following":true,"loved":true,"greeted":false,"clip":"a.mp4"},{"id":"two","species":"鱼","age":"成年","count":2,"hearts":0,"days":0,"following":false,"loved":false,"greeted":false,"clip":"../private.mp4"}]}"#
         var payload = home, status = 200
         switch url.path {
@@ -255,6 +257,31 @@ private final class ScaleFeedFixture: URLProtocol {
         precondition(unit.outlets.map(\.stateLabel) == ["启动保护中", "暂无读数", "已关闭", "已开启"])
         precondition(unit.outlets.map(\.requiresConfirmation) == [true, true, false, true])
         let basking = unit.outlets[3]
+        var toggle = PowerUnit.PendingSwitch(kit: unit.kit, outlet: unit.outlets[2])
+        let start = toggle.started
+        func report(_ status: String, on: Bool? = true, kit: String = "k", id: UUID? = nil) -> PowerUnit {
+            let outlet = PowerUnit.Outlet(outlet: 3, label: "照明灯", on: on, canStart: true)
+            let receipt = PowerUnit.Receipt(id: id ?? toggle.request, status: status)
+            return PowerUnit(kit: kit, name: "缸", outlets: [basking, outlet], latest: receipt, feeder: nil)
+        }
+        precondition(toggle.activity == "开启中" && toggle.readDelay(at: start) == .seconds(1))
+        precondition(toggle.result(in: report("confirmed")) == "照明灯已开启", "A poll can beat the POST")
+        precondition(toggle.result(in: report("confirmed", id: UUID()), at: start) == nil)
+        precondition(toggle.result(in: report("confirmed", kit: "another"))!.contains("已变更"))
+        precondition(toggle.result(in: report("confirmed", on: nil))!.contains("核对"))
+        precondition(toggle.result(in: report("confirmed", on: false))!.contains("核对"))
+        toggle.submitting = false
+        precondition(toggle.readDelay(at: start + .seconds(2)) == .milliseconds(300))
+        precondition(toggle.readDelay(at: start + .seconds(5)) == .milliseconds(500))
+        precondition(toggle.readDelay(at: start + .seconds(8)) == .seconds(1))
+        precondition(toggle.result(in: report("queued"), at: start) == nil)
+        precondition(toggle.result(in: report("sent"), at: start + .seconds(14)) == nil)
+        precondition(toggle.result(in: report("sent"), at: start + .seconds(15))!.contains("未收到回执"))
+        precondition(toggle.result(in: report("blocked"))!.contains("未执行"))
+        precondition(toggle.result(in: report("unknown"))!.contains("未确认"))
+        precondition(toggle.result(in: report("cancelled"))!.contains("已取消"))
+        precondition(PowerUnit.PendingSwitch(kit: unit.kit, outlet: basking).activity == "关闭中")
+        print("PASS: switch wait is opt-in, polling backs off, success requires matching receipt and current reading")
         precondition(basking.label == "晒背灯" && basking.outlet == 4)
         let staleOutlet = PowerUnit.Outlet(outlet: 4, label: basking.label, on: nil, canStart: true)
         precondition(!staleOutlet.available && staleOutlet.stateLabel == "暂无读数")

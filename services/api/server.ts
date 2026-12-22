@@ -1,6 +1,7 @@
 import { unitAdvice, finishAdvice, verifyCareModel } from "./unit-advice";
 import { mountUnitStream } from "./unit-live";
 import { mountMobile } from "./mobile";
+import { DeviceWait } from "./device-wait";
 import {mountTrialMedia} from "./trial-media";
 import {trialDesk} from "./mobile-trial";
 import {powerAdmin} from "./unit-power";
@@ -83,6 +84,7 @@ export async function server(
   options?: { staffOrigin: string; mobile?: boolean },
 ) {
   const app = express();
+  const devices = new DeviceWait();
   app.disable("x-powered-by");
   const staffOnly = options !== undefined;
   if (staffOnly) {
@@ -165,7 +167,7 @@ export async function server(
   if (options?.mobile) {
     mountUnitStream(app, db, env);
     mountTrialMedia(app,db,mediaDir);
-    mountMobile(app, db, env);
+    mountMobile(app, db, env, devices);
   }
   const closePlayMedia = staffOnly ? undefined : mountPlayMedia(app, db, env);
   app.use("/staff", express.static(resolve("apps/admin/dist")));
@@ -610,6 +612,10 @@ export async function server(
             }
           });
           if (result instanceof Failure) throw result;
+          if (op === "unitPowerSet" && (result as { status: string }).status === "queued")
+            devices.wake("power", c.params.id);
+          if (op === "unitPowerFeederAction" && ["feed", "stop"].includes(c.body.kind))
+            devices.wake("feeder", c.params.id);
           if (op === "unitAdviceModel") await verifyCareModel(db, c.body.model, c.body.revision);
           if (observation) {
             const job:AnalysisJob = observation;

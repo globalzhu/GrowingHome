@@ -201,6 +201,7 @@ export async function feederReport(
   auth: string | undefined,
   body: unknown,
   now: number,
+  idle?: (kit: string) => void,
 ) {
   const key = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(auth ?? "")?.[1];
   if (!key) deny(401, "EDGE_KEY");
@@ -233,5 +234,6 @@ export async function feederReport(
   // A delayed receipt can supplement an uncertain record, but must never
   // settle it again, change quota, or unlock the controller.
   if (v2?.receipt?.timing) await recordReadbacks(sql, f, v2);
+  if (v2 && !reply.command) idle?.(f.kit_id);
   return reply;
 }

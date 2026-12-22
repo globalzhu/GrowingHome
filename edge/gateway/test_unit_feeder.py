@@ -7,9 +7,11 @@ import sys
 import threading
 import unittest
 from contextlib import redirect_stderr
+from http.client import HTTPMessage
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock, call, patch
 from urllib.error import HTTPError
 
@@ -17,12 +19,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "hub"))
 import unit_feeder as feeder
 
 
-CFG = dict(device_id="fixture-feeder", local_key="fixture-localkey", ip="192.168.80.9",
-           version=3.5, dp=7, asset="GH-040-0001",
-           endpoint="https://cloud.invalid/app/v1/feeder-edge", key="X" * 43)
+CFG: dict[str, Any] = dict(
+    device_id="fixture-feeder", local_key="fixture-localkey", ip="192.168.80.9",
+    version=3.5, dp=7, asset="GH-040-0001", endpoint="https://cloud.invalid/app/v1/feeder-edge", key="X" * 43)
 CONTROL = dict(CFG, control=True, dp=1)
 READY = {"1": False, "7": 0, "14": "off", "17": "", "18": "", "19": "AQAB"}
-FEED = {"id": "04d99d3c-e29e-4a6e-bbb1-522415d89414", "kind": "feed", "seconds": 1, "expires": 108000}
+FEED: dict[str, Any] = {"id": "04d99d3c-e29e-4a6e-bbb1-522415d89414", "kind": "feed", "seconds": 1, "expires": 108000}
 HALF = dict(FEED, seconds=0.5)
 REAL_TIMER = threading.Timer
 
@@ -59,6 +61,8 @@ class FeederReports(unittest.TestCase):
             self.assertEqual(req.get_header("Authorization"), "Bearer " + CFG["key"])
             self.assertEqual(req.get_header("Origin"), "https://cloud.invalid")
             self.assertEqual(req.get_header("Content-type"), "application/json")
+            self.assertIsNone(req.get_header("X-gh-edge-wait"))
+            self.assertEqual(client.open.call_args_list[index].kwargs["timeout"], 5)
             self.assertEqual(json.loads(req.data), {"asset": CFG["asset"], "at": 101000 + index * 5000, "on": on})
             self.assertNotIn("Authorization", req.headers)
             self.assertIsNone(feeder.NoRedirect().redirect_request(req, None, 307, "", {}, "https://other.invalid"))
@@ -75,7 +79,7 @@ class FeederReports(unittest.TestCase):
                 send(True)
             response.read.assert_called_with(1025)
         stream = io.BytesIO(b"private")
-        client.open.side_effect = HTTPError("private", 403, "private", {}, stream)
+        client.open.side_effect = HTTPError("private", 403, "private", HTTPMessage(), stream)
         with self.assertRaises(HTTPError):
             send(False)
         self.assertTrue(stream.closed)
@@ -127,7 +131,7 @@ class FeederReports(unittest.TestCase):
     @patch("unit_feeder.probe")
     @patch("unit_feeder.request.build_opener")
     def test_validate_before_connecting(self, opener, read):
-        for invalid in [
+        invalid_configs: list[dict[str, object]] = [
             {"ip": "127.0.0.1"}, {"ip": "1.2.3.4"}, {"version": 4}, {"local_key": "short"},
             {"dp": True}, {"dp": 0}, {"dp": 256}, {"key": "X" * 42}, {"asset": ""},
             {"control": "true"}, {"control": 1}, {"control": True},
@@ -138,7 +142,8 @@ class FeederReports(unittest.TestCase):
                 CFG["endpoint"].replace("feeder-edge", "power-edge"),
                 CFG["endpoint"] + "?token=secret", CFG["endpoint"] + "#token",
             ]),
-        ]:
+        ]
+        for invalid in invalid_configs:
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 feeder.run(dict(CFG, **invalid))
         opener.assert_not_called()
@@ -177,11 +182,12 @@ class FeederControl(unittest.TestCase):
         self.assertEqual(feeder.pulse_seconds({**READY, "19": "AQAe"}), 30)
         for key in READY:
             self.assertIsNone(feeder.pulse_seconds({k: v for k, v in READY.items() if k != key}))
-        for key, values in {
+        invalid_pulses: dict[str, list[object]] = {
             "1": [True, 0, "false"], "7": [False, 1, "0", 0.0], "14": ["memory", "on", 0],
             "17": ["timer", None], "18": ["timer", False],
             "19": ["", "AAAB", "AwAB", "AQAA", "AQAf", "AQAB\n", "010001", "AQABAQAB", [], 1],
-        }.items():
+        }
+        for key, values in invalid_pulses.items():
             for value in values:
                 self.assertIsNone(feeder.pulse_seconds({**READY, key: value}))
 
@@ -282,7 +288,7 @@ class FeederControl(unittest.TestCase):
         self.writer.receive.side_effect = stalled_read
         self.writer.socket.shutdown.side_effect = lambda how: ordering.append("interrupt")
         emergency.set_status.side_effect = off
-        marks = {}
+        marks: dict[str, tuple[int, int]] = {}
         with patch("unit_feeder.threading.Timer", REAL_TIMER):
             self.assertEqual(feeder.execute(self.device, HALF, 1, self.journal, marks), "unknown")
         self.assertEqual(ordering, ["reading", "interrupt", "independent off", "late reply"])
@@ -396,7 +402,7 @@ class FeederControl(unittest.TestCase):
         blocked = dict(FEED, id="d9f57e45-22a5-4730-800e-1e1ca601eedd", seconds=2)
         stop = dict(FEED, id="c4fbff78-dc0f-4d0c-ba30-9c404d3b901b", kind="stop", seconds=0)
         send = reporter.return_value
-        send.side_effect = [FEED, second, blocked, stop, None]
+        send.side_effect = [(cmd, False) for cmd in (FEED, second, blocked, stop, None)]
         sample = {"dps": READY}
         self.writer.receive.side_effect = [{"dps": {"1": True}}, TimeoutError("no on read")]
         self.reader.status.side_effect = [sample, TimeoutError("no off read"), sample, sample,
@@ -417,6 +423,31 @@ class FeederControl(unittest.TestCase):
         self.assertEqual(self.clock.monotonic_ns.call_count, 2)
 
     @patch("unit_feeder.request.build_opener")
+    def test_wake_causes_a_fresh_read_and_idle_wait_is_not_repeated(self, opener):
+        client = opener.return_value
+        response = client.open.return_value.__enter__.return_value
+        response.status = 200
+        response.read.return_value = b'{"ok":true}'
+        response.headers.get.side_effect = ["1", None, None, None]
+        self.reader.status.side_effect = [
+            {"dps": READY}, {"dps": {"1": True}}, {"dps": READY}, {"dps": READY}]
+        self.clock.monotonic.side_effect = [0, 1, 6.25, 6.25, 6.75, 11.25, 11.25]
+        self.clock.sleep.side_effect = [None, None, None, KeyboardInterrupt]
+        with redirect_stderr(io.StringIO()), self.assertRaises(KeyboardInterrupt):
+            feeder.run(CONTROL, self.journal)
+        self.assertEqual([c.args[0] for c in self.clock.sleep.call_args_list], [0, 0, 4.5, 5])
+        self.assertEqual(self.reader.status.call_count, 4)
+        self.sdk.Device.assert_not_called()
+        self.assertFalse(self.journal.exists())
+        self.assertEqual(response.headers.get.call_args_list, [call("X-GH-Edge-Wake")] * 4)
+        for c in client.open.call_args_list:
+            self.assertEqual(c.args[0].get_header("X-gh-edge-wait"), "1")
+            self.assertGreater(c.kwargs["timeout"], 5)
+        reports = [json.loads(c.args[0].data) for c in client.open.call_args_list]
+        self.assertEqual([(r["on"], r["pulse"]) for r in reports], [
+            (False, 1), (True, None), (False, 1), (False, 1)])
+
+    @patch("unit_feeder.request.build_opener")
     def test_v2_receipt_retries_without_repeating_pulse(self, opener):
         client = opener.return_value
         response = client.open.return_value.__enter__.return_value
@@ -432,6 +463,7 @@ class FeederControl(unittest.TestCase):
         with redirect_stderr(log), self.assertRaises(KeyboardInterrupt):
             feeder.run(CONTROL, self.journal)
         self.assertEqual(self.writer.set_status.call_count, 2)
+        self.assertEqual([c.args[0] for c in self.clock.sleep.call_args_list], [0.25, 5, 5])
         reports = [json.loads(c.args[0].data) for c in client.open.call_args_list]
         base = {"asset": CFG["asset"], "on": False, "v": 2, "pulse": 1, "halfSecond": True}
         receipt = {"id": FEED["id"], "status": "off",
@@ -445,6 +477,7 @@ class FeederControl(unittest.TestCase):
     def test_duplicate_or_unrecognized_response_fields_rejected(self, opener):
         response = opener.return_value.open.return_value.__enter__.return_value
         response.status = 200
+        response.headers.get.return_value = "1"
         send = feeder.reporter(CONTROL)
         fractional = json.dumps(dict(ok=True, command=HALF)).encode()
         for payload in [b'{"ok":false,"ok":true}', b'{"ok":true,"command":null}',
@@ -461,7 +494,7 @@ class FeederControl(unittest.TestCase):
     def test_restart_recovers_only_unsent_measurement(self, reporter):
         pending = Path(str(self.journal) + ".receipt")
         send = reporter.return_value
-        send.side_effect = [FEED, TimeoutError(), None]
+        send.side_effect = [(FEED, False), TimeoutError(), (None, False)]
         self.reader.status.return_value = {"dps": READY}
         self.clock.time_ns.side_effect = [100_035_000_000, 101_051_000_000]
         self.clock.monotonic_ns.side_effect = [10_000_000_000, 11_016_000_000]

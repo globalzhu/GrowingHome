@@ -19,28 +19,33 @@ class NoRedirect(HTTPRedirectHandler):
 remote = build_opener(NoRedirect())
 local = build_opener(ProxyHandler({}), NoRedirect())
 
-# Keep normal polls apart on metering strips. A command has a 12 s lifetime,
-# and ECS hides readings after 15 s. Only a receipt needs a faster follow-up.
+# Keep normal polls apart on metering strips. Let ECS hold an idle report
+# for this interval so it can wake us without polling the strip more often.
 POLL_SECONDS = 5
 RECEIPT_SECONDS = 2
 READ_RETRY_SECONDS = (2, 5, 10, 20, 30)
 
 
-def api(opener, url, token, payload=None):
+def api(opener, url, token, payload=None, *, wait=False):
     parts = urlsplit(url)
     headers = {"Authorization": "Bearer " + token, "Origin": parts.scheme + "://" + parts.netloc}
     data = None
     if payload is not None:
         headers["Content-Type"] = "application/json"
         data = json.dumps(payload).encode()
+    if wait:
+        headers["X-GH-Edge-Wait"] = "1"
     try:
-        response = opener.open(Request(url, data=data, headers=headers), timeout=5)
+        response = opener.open(Request(url, data=data, headers=headers), timeout=5 + (POLL_SECONDS if wait else 0))
     except HTTPError as error:
         # HTTPError also owns the response stream, including on rejected polls.
         error.close()
         raise
     with response:
-        return json.load(response)
+        reply = json.load(response)
+        if wait:
+            return reply["command"], response.headers.get("X-GH-Edge-Wake") == "1"
+        return reply
 
 
 def _basking_dp(dps):
@@ -112,36 +117,40 @@ def heat_ready(cfg):
 
 
 def execute(cfg, cmd):
+    """Only a successful write and full readback can supply the next report."""
     outlet, on = cmd["outlet"], cmd["on"]
     if type(outlet) is not int or outlet not in (1, 2, 3, 4) or type(on) is not bool:
-        return "blocked"
+        return "blocked", None
     dp = _basking_dp(cfg["dps"]) if outlet == 4 else cfg["dps"][f"switch_{outlet}"]
     if dp is None or time.time() * 1000 >= cmd["expires"]:
-        return "blocked"
+        return "blocked", None
     before = states(cfg)
     if outlet > len(before) or before[outlet - 1] == on:
-        return "blocked"
+        return "blocked", None
     if outlet == 1 and on and not heat_ready(cfg):
-        return "blocked"
+        return "blocked", None
     use_hub = outlet == 1 and bool(cfg.get("hub_token"))
     if use_hub and not heater_bound(cfg):
-        return "blocked"
+        return "blocked", None
     if time.time() * 1000 >= cmd["expires"]:
-        return "blocked"
+        return "blocked", None
     if use_hub:
         result = api(local, "http://127.0.0.1:8080/api/devices/heater", cfg["hub_token"], {"state": on, "minutes": 30})
         if not result.get("ok"):
-            return "unknown"
+            return "unknown", None
     else:
         TuyaSwitch("outlet", dict(cfg, dp=dp)).set(on)
     after = states(cfg)
-    return "confirmed" if outlet <= len(after) and after[outlet - 1] == on else "unknown"
+    if outlet <= len(after) and after[outlet - 1] == on:
+        return "confirmed", after
+    return "unknown", None
 
 
 def run(cfg):
     if urlsplit(cfg["endpoint"]).scheme != "https":
         raise ValueError("HTTPS required")
     receipt = None
+    verified = None
     failures = 0
     last_issue = None
     next_log = 0.0
@@ -149,17 +158,19 @@ def run(cfg):
     outage_start = 0.0
     last_success = None
     while True:
-        delay = POLL_SECONDS
+        delay: float = POLL_SECONDS
         stage = "read"
         try:
-            reading = states(cfg)
+            reading = verified if verified is not None else states(cfg)
+            verified = None  # Even after a failed upload, retry with a fresh reading.
             failures = 0
             stage = "report"
             payload = {"device": cfg["device_id"], "states": reading, "at": int(time.time() * 1000),
                        "heatReady": heat_ready(cfg)}
             if receipt:
                 payload["receipt"] = receipt
-            cmd = api(remote, cfg["endpoint"], cfg["key"], payload)["command"]
+            start = time.monotonic()
+            cmd, wake = api(remote, cfg["endpoint"], cfg["key"], payload, wait=True)
             receipt = None
             now = time.monotonic()
             if last_issue:
@@ -169,7 +180,11 @@ def run(cfg):
             elif last_success is None:
                 _log(f"插排首次上报成功，空闲采集间隔 {POLL_SECONDS} 秒")
             last_success = now
-            if cmd:
+            if not cmd:
+                # A wake-up authorizes only a fresh read and report. Older
+                # servers reply immediately, so sleep out the idle interval.
+                delay = 0 if wake else max(0, POLL_SECONDS - (now - start))
+            else:
                 delay = RECEIPT_SECONDS
                 stage = "command"
                 receipt = {"id": cmd["id"], "status": "unknown"}
@@ -178,7 +193,9 @@ def run(cfg):
                 if cmd["outlet"] == 4 and len(reading) < 4:
                     receipt["status"] = "blocked"
                 else:
-                    receipt["status"] = execute(cfg, cmd)
+                    receipt["status"], verified = execute(cfg, cmd)
+                    if verified is not None:
+                        continue  # Send this exact readback and receipt immediately.
         except Exception as exc:
             if stage == "read":
                 # Keep a pending receipt until a full read can accompany it.
