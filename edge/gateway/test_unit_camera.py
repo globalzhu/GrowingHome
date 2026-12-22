@@ -158,6 +158,100 @@ class Esp32Audio(unittest.TestCase):
         self.assertEqual(decoded, bytes(len(decoded)))
 
 
+class VideoProcessing(unittest.TestCase):
+    def test_opt_in_before_water_overlay_on_every_profile(self):
+        original = camera.encoding_args(MAIN)
+        for option in ("lenscorrection", "hqdn3d", "-aq-mode"):
+            self.assertNotIn(option, " ".join(original))
+        self.assertEqual(original, camera.encoding_args(dict(MAIN, lens_correction=False, video_enhancement=False)))
+        for key in ("lens_correction", "video_enhancement"):
+            for value in (None, True, 0, "", "moderate,hflip", {}):
+                with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                    camera.encoding_args({key: value})
+
+        enabled = dict(MAIN, lens_correction="moderate", video_enhancement="natural")
+        for profile in camera.AdaptiveVideo(enabled).profiles:
+            args = camera.encoding_args(profile, ",drawtext=textfile=water.txt")
+            filters = args[args.index("-vf") + 1]
+            self.assertEqual(filters.count("lenscorrection"), 1)
+            self.assertLess(filters.index("scale="), filters.index("hqdn3d"))
+            self.assertLess(filters.index("hqdn3d"), filters.index("lenscorrection"))
+            self.assertLess(filters.index("lenscorrection"), filters.index("drawtext"))
+            self.assertEqual(args[args.index("-aq-mode") + 1], "2")
+            self.assertEqual(args[args.index("-maxrate") + 1], f"{profile['max_video_kbps']}k")
+
+    @unittest.skipUnless(FFMPEG, "FFmpeg required for motion and noise checks")
+    def test_natural_reduces_faint_noise_without_trailing_a_moving_edge(self):
+        # A bright stripe crosses a dark background fluctuating by two levels.
+        w, h = 96, 48
+        source = bytearray()
+        for n in range(10):
+            row = bytearray([48 + (-2 if n % 2 else 2)]) * w
+            row[8*n:8*n+8] = bytes([205]) * 8
+            source.extend(row * h)
+            source.extend(bytes([128]) * (w * h // 2))
+        args = camera.encoding_args(dict(video_enhancement="natural"))
+        filters = args[args.index("-vf") + 1]
+        self.assertNotIn("lenscorrection", filters)
+        video = subprocess.run(
+            [FFMPEG, "-nostdin", "-v", "error", "-xerror", "-f", "rawvideo",
+             "-s", f"{w}x{h}", "-pix_fmt", "yuv420p", "-r", "10", "-i", "pipe:0",
+             "-vf", filters, "-f", "rawvideo", "pipe:1"],
+            input=source, stdout=subprocess.PIPE, check=True, timeout=10).stdout
+        self.assertEqual(len(video), len(source))
+        background = []
+        for n in range(2, 10):
+            start = n * w * h * 3 // 2 + w * (h // 2)
+            background.append(video[start + 90])
+            self.assertGreater(video[start + 8*n + 4], 200)
+            self.assertLess(video[start + 8*n - 4], 53)
+        self.assertLess(max(background) - min(background), 4)
+
+    @unittest.skipUnless(FFMPEG, "FFmpeg required for lens correction through HLS")
+    def test_reduces_bow_and_keeps_all_four_tank_corners(self):
+        # A dark rim bows down 13 px over a 370 px span. Bright squares
+        # mark the four corners and the lid near the top of the frame.
+        w, h = 640, 360
+        frame = bytearray([144]) * (w * h)
+        for x in range(115, 526):
+            y = 309 - round(13 * ((x - 320) / 185) ** 2)
+            for row in range(y - 2, y + 3):
+                frame[row * w + x] = 48
+        for x, y in ((112, 48), (528, 48), (112, 312), (528, 312), (320, 6)):
+            for row in range(y - 4, y + 5):
+                start = row * w + x - 4
+                frame[start:start + 9] = bytes([232]) * 9
+        frame.extend(bytes([128]) * (w * h // 2))  # neutral YUV420 chroma
+
+        with tempfile.TemporaryDirectory() as root:
+            subprocess.run(
+                [FFMPEG, "-nostdin", "-v", "error", "-xerror", "-f", "rawvideo",
+                 "-s", f"{w}x{h}", "-pix_fmt", "yuv420p", "-r", "5", "-i", "pipe:0",
+                 *camera.encoding_args(dict(MAIN, lens_correction="moderate"))],
+                input=frame * 10, cwd=root, check=True, timeout=15)
+            part, = Path(root).glob("part-*.ts")
+            gray = subprocess.run(
+                [FFMPEG, "-v", "error", "-i", part, "-frames:v", "1", "-pix_fmt", "gray",
+                 "-f", "rawvideo", "pipe:1"],
+                stdout=subprocess.PIPE, check=True, timeout=10).stdout
+        self.assertEqual(len(gray), w * h)
+        for edge in (gray[:w], gray[-w:], gray[::w], gray[w - 1::w]):
+            self.assertGreater(min(edge), 90, "black edge after correction")
+        self.assertGreater(max(gray[w // 2:20 * w:w]), 200, "missing tank lid")
+        for top in (0, h - 80):
+            for left in (0, w - 140):
+                start = top * w + left
+                corner = (gray[i:i + 140] for i in range(start, start + 80 * w, w))
+                self.assertGreater(max(map(max, corner)), 200, "missing tank corner")
+
+        def rim_y(x):
+            rows = [y for y in range(h // 2, h) if gray[y * w + x] < 90]
+            self.assertTrue(rows, "missing tank rim")
+            return sum(rows) / len(rows)
+
+        self.assertLess(abs(rim_y(320) - (rim_y(135) + rim_y(505)) / 2), 13 / 2)
+
+
 class Capture(unittest.TestCase):
     def test_direct_and_wrapped_socket_timeouts_support_a_short_retry(self):
         video = camera.SegmentUpload(CONFIG["endpoint"], "fixture", True)
@@ -563,18 +657,22 @@ class Capture(unittest.TestCase):
 
     @unittest.skipUnless(FFMPEG, "FFmpeg required for local HLS encoding")
     def test_independently_decodable_segments(self):
+        corrected = camera.AdaptiveVideo(dict(MAIN, lens_correction="moderate", video_enhancement="natural")).profiles
         for size, rate, duration, dimensions, frames, audio, options in (
             ("640x360", "15", 6, "640x360", 30, True, MAIN),
             ("640x360", "15000/1001", 6, "640x360", 30, False, {}),
             ("1920x1080", "30", 2, "1280x720", 40, False, {}),
             ("2304x1296", "15", 4, "2304x1296", 30, True, MAIN),
+            ("2304x1296", "15", 2, "2304x1296", 30, True, corrected[0]),
+            ("640x360", "15", 2, "426x240", 30, True, corrected[-1]),
             ("1280x720", "15", 4, "854x480", 30, True, camera.AdaptiveVideo(MAIN).profiles[2]),
             ("1280x720", "15", 4, "640x360", 30, True, camera.AdaptiveVideo(MAIN).profiles[3]),
             ("1280x720", "15", 4, "426x240", 30, True, camera.AdaptiveVideo(MAIN).profiles[4]),
             ("2304x1296", "20", 2, "2304x1296", 40, False, dict(MAIN, max_video_kbps=5200)),
             ("1920x1440", "15", 2, "1728x1296", 30, False, MAIN),
         ):
-            with self.subTest(rate=rate), tempfile.TemporaryDirectory() as root:
+            with self.subTest(size=size, rate=rate, dimensions=dimensions, duration=duration), \
+                 tempfile.TemporaryDirectory() as root:
                 def run(*args):
                     return subprocess.run(
                         [FFMPEG, "-nostdin", "-v", "error", "-xerror", *args],

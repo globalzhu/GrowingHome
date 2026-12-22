@@ -50,6 +50,14 @@ TANK_DENOISE = "equalizer=f=1750:t=q:w=0.9:g=-3:r=f32"
 # of the spectrum at its original level, including quiet sounds between peaks.
 TANK_HUM = ("equalizer=f=100:t=q:w=18:g=-10:r=f32,"
             "equalizer=f=200:t=q:w=24:g=-8:r=f32")
+# Leave headroom for the lid before correcting the wide-angle 16:9 feed.
+# For each dimension n = 60q+r, pad to 64q+r (even offsets for YUV420).
+# The final scale recovers n exactly, including the smaller adaptive sizes.
+# FFmpeg normalizes radii by half the diagonal. Adjust the moderate profile's
+# -0.2975 / 0.0935 coefficients by (64/60)^2 and (64/60)^4 for this canvas.
+TANK_LENS = ("pad=iw+4*floor(iw/60):ih+4*floor(ih/60):(ow-iw)/2:(oh-ih)/2,"
+             "lenscorrection=k1=-0.33849:k2=0.12104:i=bilinear,"
+             "scale=iw-4*floor(iw/64):ih-4*floor(ih/64):flags=bicubic,setsar=1")
 
 
 def microphone_path(config):
@@ -287,7 +295,22 @@ def encoding_args(config, overlay=""):
     # Never enlarge an HD source just because a higher ceiling was requested.
     filters = ("fps='if(between(source_fps,5,20),source_fps,20)',"
                f"scale='min({width},iw)':'min(1296,ih)':force_original_aspect_ratio=decrease:"
-               "force_divisible_by=2:flags=lanczos" + overlay)
+               "force_divisible_by=2:flags=lanczos")
+    enhancement = config.get("video_enhancement", False)
+    quality = []
+    if enhancement == "natural":
+        # Suppress small fluctuations before stretching the edges. Use
+        # auto-variance AQ to retain moving texture within the same VBV cap.
+        filters += ",hqdn3d=2:2:3:3"
+        quality = ["-aq-mode", "2"]
+    elif enhancement is not False:
+        raise ValueError("Expected video_enhancement to be false or 'natural'")
+    lens = config.get("lens_correction", False)
+    if lens == "moderate":
+        filters += "," + TANK_LENS
+    elif lens is not False:
+        raise ValueError("Expected lens_correction to be false or 'moderate'")
+    filters += overlay
     # Bound keyframe bursts for the two-second uploads. CRF allows the much
     # cheaper static scenes to stay well below the ceiling without padding.
     capped = config.get("adaptive_video") is True or width > 1280 or bitrate > 3200
@@ -295,7 +318,7 @@ def encoding_args(config, overlay=""):
     # Time-based IDRs keep the two-second boundaries independent of source fps.
     # Three consecutive segments also make up the six-second silent diary.
     return ["-map", "0:v:0", *audio, "-filter_threads", "2", "-vf", filters,
-            "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "veryfast",
+            "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "veryfast", *quality,
             "-tune", "zerolatency", "-threads", "2", "-g", "40", "-sc_threshold", "0",
             "-force_key_frames", "expr:gte(t,n_forced*2)", "-forced-idr", "1",
             "-crf", "22" if bitrate <= 1600 or capped else "20",
