@@ -18,6 +18,19 @@ export type Source = Media & {
   renditions?: Renditions | null;
 };
 
+// Camera IDRs are spaced either one or two seconds apart. Count nominal
+// seconds so frame rounding or a change of cadence cannot grow the window
+// backwards or halve the amount of history available for a retry.
+export function windowStart(items: Source[], seconds: number, end = items.length) {
+  while (end > 0) {
+    const duration = items[end - 1].seconds < 1.5 ? 1 : 2;
+    if (duration > seconds) break;
+    seconds -= duration;
+    end--;
+  }
+  return end;
+}
+
 export function validTransportStream(body: unknown): body is Buffer {
   if (!Buffer.isBuffer(body) || body.length < 188 || body.length % 188 !== 0)
     return false;
@@ -56,7 +69,7 @@ function output(edge: number, kbps: number, pipe: number) {
     "-vf", filter, "-c:v", "libx264", "-threads:v", "1", "-preset", "veryfast",
     "-tune", "zerolatency", "-pix_fmt", "yuv420p", "-sc_threshold", "0",
     "-fps_mode", "passthrough", "-enc_time_base:v", "1:90000", "-crf", "23",
-    // Limit the opening burst: the encoder starts anew every two seconds.
+    // Limit the opening burst: the encoder starts anew for each fragment.
     "-x264-params", "vbv-init=0.4", "-maxrate", kbps + "k",
     "-bufsize", kbps / 2 + "k", "-c:a", "copy", "-mpegts_copyts", "1",
     "-muxdelay", "0", "-avoid_negative_ts", "disabled", "-f", "mpegts", "pipe:" + pipe,
@@ -164,7 +177,7 @@ export class LiveEncoder {
       // Start near the live edge. Never prepend an older segment once a
       // variant has been advertised, or its HLS media sequence could regress.
       if (!this.demand.has(channel))
-        for (const old of items.slice(0, -3)) old.renditions ??= null;
+        for (const old of items.slice(0, windowStart(items, 6))) old.renditions ??= null;
       this.demand.set(channel, now + 15000);
     }
     if (!this.demand.has(channel) || items.at(-1)?.renditions !== undefined) return;
@@ -182,7 +195,7 @@ export class LiveEncoder {
         this.pending.delete(channel);
         if ((this.demand.get(channel) ?? 0) <= this.now()) continue;
         // Catch up near the edge instead of spending CPU on a stale backlog.
-        const segment = items.slice(-3).find((x) =>
+        const segment = items.slice(windowStart(items, 6)).find((x) =>
           x.renditions === undefined && x.body.length >= 3 * 188);
         if (!segment) continue;
         // Rotate channels after each item. A newer ingest can replace the queue.
@@ -205,13 +218,15 @@ export class LiveEncoder {
   }
 }
 
-// Never list unavailable fragments. Allow two in-flight segments when
+// Never list unavailable fragments. Allow four seconds in flight when
 // multiple channels share the encoder, but never advertise a stale backlog.
 export function readyWindow<T extends Source>(items: T[]): T[] {
   let end = items.length;
-  while (end > 0 && items.length - end < 2 && !items[end - 1].renditions) end--;
+  const oldest = windowStart(items, 4);
+  while (end > oldest && !items[end - 1].renditions) end--;
   let start = end;
-  while (start > 0 && end - start < 7 && items[start - 1].renditions) start--;
+  const first = windowStart(items, 14, end);
+  while (start > first && items[start - 1].renditions) start--;
   return end - start >= 2 ? items.slice(start, end) : [];
 }
 
@@ -227,7 +242,7 @@ export function masterPlaylist(items: Source[], ready: Source[]) {
   const sizes = ready.at(-1)?.renditions?.resolutions;
   const balanced = balancedWindow(ready);
   const variant = (name: "index" | "standard" | "smooth" | "balanced", index: number, floor: number) => {
-    const window = name === "index" ? items.slice(-7) : name === "balanced" ? balanced : ready;
+    const window = name === "index" ? items.slice(windowStart(items, 14)) : name === "balanced" ? balanced : ready;
     const peak = Math.max(floor, ...window.map((x) => {
       const bytes = name === "index" ? x.body.length : x.renditions?.[name]?.body.length;
       return Math.ceil((bytes ?? 0) * 8 / x.seconds);

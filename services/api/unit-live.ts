@@ -13,7 +13,7 @@ import {
 } from "./base";
 import type { SQL, Store } from "./db";
 import {
-  LiveEncoder, balancedWindow, continueTransport, masterPlaylist, readyWindow, sourceSize, validTransportStream,
+  LiveEncoder, balancedWindow, continueTransport, masterPlaylist, readyWindow, sourceSize, validTransportStream, windowStart,
   type Media, type Source,
 } from "./live-renditions";
 
@@ -110,6 +110,33 @@ type Segment = Source & {
   seq: number;
   at: number;
 };
+
+// Use a separate playlist: a client that already opened index.m3u8 must
+// keep its two-second TARGETDURATION across camera restarts and rollbacks.
+function fastWindow(items: Segment[]) {
+  let start = items.length;
+  while (start > 0 && items.length - start < 14) {
+    const part = items[start - 1];
+    if (part.seconds < 0.8 || part.seconds > 1.2) break;
+    start--;
+    if (part.startsDiscontinuity) break;
+  }
+  return items.length - start >= 4 ? items.slice(start) : [];
+}
+
+// Keep the existing three silent diary files and timeline. Adjacent TS
+// fragments come from the same muxer and are remuxed together without audio.
+function diaryWindow(items: Segment[], count: number) {
+  const parts = items.slice(-count);
+  if (parts.length !== count || parts.at(-1)!.seq - parts[0].seq !== count - 1 ||
+      parts.some(p => (p.seconds < 1.5) !== (count === 6))) return;
+  if (count === 3) return parts;
+  return [0, 2, 4].map(i => ({
+    at: parts[i].at,
+    seconds: parts[i].seconds + parts[i + 1].seconds,
+    body: Buffer.concat([parts[i].body, parts[i + 1].body]),
+  }));
+}
 
 function sendSegment(req: Request, res: Response, segment: Media) {
   const { body } = segment;
@@ -322,6 +349,7 @@ export async function liveRoom(
     channel: r.channel,
     expires: exp,
     path: prefix + "index.m3u8",
+    ...(fastWindow(items).length ? { fastPath: prefix + "fast.m3u8" } : {}),
     qualities: ready.length ? {
       auto: prefix + "auto.m3u8",
       standard: prefix + "standard.m3u8",
@@ -490,6 +518,8 @@ export function mountUnitStream(app: Express, db: Store, env: Runtime) {
         return;
       }
       const today = day(env.now() + 8 * 3600000);
+      const seconds = Number(req.query.duration);
+      const diaryCount = seconds < 1.5 ? 6 : 3;
       const [r] = await db.tx((sql) =>
         sql(
           `select kit_id, $3::boolean
@@ -497,7 +527,7 @@ export function mountUnitStream(app: Express, db: Store, env: Runtime) {
             and exists(select 1 from gh_unit_live_pages m join gh_trial_pets p on p.id=m.pet_id
               where m.kit_id=l.kit_id and p.published) collect
         from (${active}) l where channel::text=$1`,
-          [channel, today, seq % 3 === 0],
+          [channel, today, seq % diaryCount === 0],
         ),
       );
       if (!r) {
@@ -518,21 +548,21 @@ export function mountUnitStream(app: Express, db: Store, env: Runtime) {
         mediaSequence: last ? last.mediaSequence + 1 : seq,
         discontinuities: (last?.discontinuities ?? 0) + Number(gap),
         startsDiscontinuity: gap,
-        seconds: Number(req.query.duration),
+        seconds,
         body,
         at: env.now(),
       });
-      const retained = items.slice(-14);
+      const retained = items.slice(windowStart(items, 28));
       map.set(channel, retained);
       // The uploader sends segments serially. Acknowledge as soon as the live
       // window is readable, without waiting for FFmpeg or the archive write.
       res.sendStatus(204);
       encoders.get(env)?.update(channel, retained, false);
-      if (!r.collect || items.at(-3)?.seq !== seq - 2 || collecting.has(r.kit_id))
-        return;
+      if (!r.collect || collecting.has(r.kit_id)) return;
+      const parts = diaryWindow(items, diaryCount);
+      if (!parts) return;
       collecting.add(r.kit_id);
       try {
-        const parts = items.slice(-3);
         const silent: Buffer[] = [];
         // One FFmpeg process per unit at a time, even if another window arrives.
         // Keep the 3 MiB limit per segment. Joining the six-second 2K movie
@@ -613,14 +643,16 @@ export function mountUnitStream(app: Express, db: Store, env: Runtime) {
       res.sendStatus(503);
       return;
     }
-    if (["index.m3u8", "auto.m3u8", "balanced.m3u8", "standard.m3u8", "smooth.m3u8"].includes(file)) {
+    if (["index.m3u8", "fast.m3u8", "auto.m3u8", "balanced.m3u8", "standard.m3u8", "smooth.m3u8"].includes(file)) {
       const ready = watch(env, r.channel, items);
       if (file === "auto.m3u8") {
         res.type("application/vnd.apple.mpegurl").send(masterPlaylist(items, ready));
         return;
       }
-      const original = file === "index.m3u8";
-      const window = original ? items.slice(-7) : file === "balanced.m3u8" ? balancedWindow(ready) : ready;
+      const fast = file === "fast.m3u8";
+      const original = fast || file === "index.m3u8";
+      const window = fast ? fastWindow(items) : original ? items.slice(windowStart(items, 14))
+        : file === "balanced.m3u8" ? balancedWindow(ready) : ready;
       if (!window.length) {
         res.set("Retry-After", "1").sendStatus(503);
         return;
@@ -633,7 +665,7 @@ export function mountUnitStream(app: Express, db: Store, env: Runtime) {
           [
             "#EXTM3U",
             "#EXT-X-VERSION:3",
-            "#EXT-X-TARGETDURATION:2",
+            "#EXT-X-TARGETDURATION:" + (fast ? 1 : 2),
             "#EXT-X-MEDIA-SEQUENCE:" + first.mediaSequence,
             "#EXT-X-DISCONTINUITY-SEQUENCE:" + (first.discontinuities - Number(first.startsDiscontinuity)),
             ...window.flatMap((x) => [

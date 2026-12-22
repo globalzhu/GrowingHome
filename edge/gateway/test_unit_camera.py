@@ -21,8 +21,8 @@ MAIN = dict(CONFIG, max_video_width=2304, max_video_kbps=2200, adaptive_video=Tr
             rtsp="rtsp://cam.invalid:554/stream1", fallback_stream="stream2")
 
 
-def playlist(*sequences):
-    return "".join(f"#EXTINF:2.000,\npart-{seq}.ts\n" for seq in sequences)
+def playlist(*sequences, seconds=2):
+    return "".join(f"#EXTINF:{seconds}.000,\npart-{seq}.ts\n" for seq in sequences)
 
 
 class Esp32Audio(unittest.TestCase):
@@ -309,6 +309,33 @@ class Capture(unittest.TestCase):
         args = camera.encoding_args(MAIN)
         self.assertEqual(args[args.index("-bufsize") + 1], "1320k")
 
+    def test_short_segments_only_change_keyframe_spacing_and_packaging(self):
+        config = dict(MAIN, audio=True, video_enhancement="natural", lens_correction="moderate")
+        for invalid in (None, 1, 0, "true", "false"):
+            with self.assertRaises(ValueError):
+                camera.encoding_args(dict(config, short_segments=invalid))
+        for profile in camera.AdaptiveVideo(dict(config, short_segments=True)).profiles:
+            short = camera.encoding_args(profile)
+            original = dict(profile)
+            del original["short_segments"]
+            normal = camera.encoding_args(original)
+            self.assertEqual(normal, camera.encoding_args(dict(profile, short_segments=False)))
+            for option, value in (("-g", "20"), ("-force_key_frames", "expr:gte(t,n_forced*1)"),
+                                  ("-hls_time", "1"), ("-hls_list_size", "8")):
+                normal[normal.index(option) + 1] = value
+            self.assertEqual(short, normal)
+
+    def test_short_segments_preserve_pressure_and_recovery_time(self):
+        for seconds in (1, 2):
+            config = dict(MAIN, short_segments=(seconds == 1))
+            policy = camera.AdaptiveVideo(config)
+            for t in range(seconds, 9, seconds):
+                self.assertEqual(policy.ack(t, seconds, seconds * .9, seconds, 0), t == 8)
+            self.assertEqual(policy.current["max_video_width"], 1280)
+            for t in range(seconds, 21, seconds):
+                self.assertEqual(policy.ack(t + 8, seconds, .2, seconds, 0), t == 20)
+            self.assertIs(policy.current, config)
+
     def test_sustained_pressure_falls_back_then_recovers_after_jitter(self):
         policy = camera.AdaptiveVideo(MAIN)
         # A short retry burst and a single dropped segment are both tolerable.
@@ -458,6 +485,47 @@ class Capture(unittest.TestCase):
         self.assertEqual(camera.next_segment(playlist(8, 9, 10, 11), 8), ("2.000", 9))
         self.assertEqual(camera.next_segment(playlist(8, 9, 10, 11), 7), ("2.000", 10))
         self.assertEqual(camera.next_segment(playlist(20, 21, 22, 23), 10), ("2.000", 22))
+        short = playlist(*range(10, 18), seconds=1)
+        self.assertEqual(camera.next_segment(short, 11, 1), ("1.000", 12))
+        self.assertEqual(camera.next_segment(short, 10, 1), ("1.000", 14))
+        self.assertEqual(camera.next_segment(short, -1, 1), ("1.000", 14))
+        self.assertIsNone(camera.next_segment(short, 17, 1))
+
+    @patch("unit_camera.SegmentUpload")
+    @patch("unit_camera.subprocess.Popen")
+    @patch("unit_camera.time")
+    def test_short_segments_catch_up_after_lost_ack_and_preserve_snapshot_rate(self, clock, proc, upload):
+        config = dict(MAIN, short_segments=True)
+        policy = camera.AdaptiveVideo(config)
+        clock.monotonic.return_value = 0
+        snapshots = Mock()
+
+        def publish(*args, cwd, **kwargs):
+            for seq in range(10, 19):
+                Path(cwd, f"part-{seq}.ts").write_bytes(bytes([seq]))
+            Path(cwd, "live.m3u8").write_text(playlist(10, 11, seconds=1))
+            return proc.return_value
+
+        def put(suffix, body, content_type, *, timeout=5):
+            if upload.return_value.put.call_count == 2:
+                clock.monotonic.return_value += 6
+                raise TimeoutError()
+            if body in (bytes([11]), bytes([17])):
+                start = 10 if body == bytes([11]) else 11
+                Path(proc.call_args.kwargs["cwd"], "live.m3u8").write_text(
+                    playlist(*range(start, start + 8), seconds=1))
+            clock.monotonic.return_value += .2
+
+        proc.side_effect = publish
+        proc.return_value.poll.side_effect = [None] * 9 + [0]
+        upload.return_value.put.side_effect = put
+        camera.relay(config, "local.mp4", policy, snapshots=snapshots)
+        sent = upload.return_value.put.call_args_list
+        self.assertEqual([c.args[1][0] for c in sent], [10, 11, 11, *range(12, 19)])
+        self.assertEqual(sent[2].kwargs, {"timeout": 1.5})
+        self.assertEqual([c.args[0] for c in snapshots.call_args_list], ["/12?duration=1.000", "/18?duration=1.000"])
+        self.assertIs(policy.current, config)
+        clock.sleep.assert_not_called()
 
     @patch("unit_camera.SegmentUpload")
     @patch("unit_camera.subprocess.Popen")
@@ -664,6 +732,9 @@ class Capture(unittest.TestCase):
             ("1920x1080", "30", 2, "1280x720", 40, False, {}),
             ("2304x1296", "15", 4, "2304x1296", 30, True, MAIN),
             ("2304x1296", "15", 2, "2304x1296", 30, True, corrected[0]),
+            ("2304x1296", "15", 2, "2304x1296", 15, True, dict(corrected[0], short_segments=True)),
+            ("640x360", "15000/1001", 6, "640x360", 15, False, dict(MAIN, short_segments=True)),
+            ("640x360", "30", 2, "426x240", 20, True, dict(corrected[-1], short_segments=True)),
             ("640x360", "15", 2, "426x240", 30, True, corrected[-1]),
             ("1280x720", "15", 4, "854x480", 30, True, camera.AdaptiveVideo(MAIN).profiles[2]),
             ("1280x720", "15", 4, "640x360", 30, True, camera.AdaptiveVideo(MAIN).profiles[3]),
@@ -684,9 +755,10 @@ class Capture(unittest.TestCase):
                     *camera.encoding_args(dict(options, audio=audio)))
                 manifest = Path(root, "live.m3u8").read_text()
                 times = re.findall(r"#EXTINF:([\d.]+),", manifest)
-                self.assertEqual(len(times), duration // 2)
+                seconds = 1 if options.get("short_segments") else 2
+                self.assertEqual(len(times), duration // seconds)
                 for value in times:
-                    self.assertAlmostEqual(float(value), 2, delta=.01)
+                    self.assertAlmostEqual(float(value), seconds, delta=.01)
                 files = sorted(Path(root).glob("part-*.ts"))
                 self.assertEqual(len(files), len(times))
                 for part in files:

@@ -269,7 +269,15 @@ def snapshot_sender(config, fixture):
         yield submit
 
 
+def segment_seconds(config):
+    short = config.get("short_segments", False)
+    if type(short) is not bool:
+        raise ValueError("Expected short_segments to be a boolean")
+    return 1 if short else 2
+
+
 def encoding_args(config, overlay=""):
+    seconds = segment_seconds(config)
     bitrate = int(config.get("max_video_kbps", 1600))
     width = int(config.get("max_video_width", 1280))
     if not 128 <= bitrate <= 5200:
@@ -311,33 +319,35 @@ def encoding_args(config, overlay=""):
     elif lens is not False:
         raise ValueError("Expected lens_correction to be false or 'moderate'")
     filters += overlay
-    # Bound keyframe bursts for the two-second uploads. CRF allows the much
+    # Bound keyframe bursts for uploads. CRF allows the much
     # cheaper static scenes to stay well below the ceiling without padding.
     capped = config.get("adaptive_video") is True or width > 1280 or bitrate > 3200
     buffer = bitrate * 3 // 5 if capped else bitrate * 2
-    # Time-based IDRs keep the two-second boundaries independent of source fps.
-    # Three consecutive segments also make up the six-second silent diary.
+    # Time-based IDRs keep boundaries independent of source fps. Retain
+    # eight seconds locally so a late PUT can still be followed in order.
     return ["-map", "0:v:0", *audio, "-filter_threads", "2", "-vf", filters,
             "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "veryfast", *quality,
-            "-tune", "zerolatency", "-threads", "2", "-g", "40", "-sc_threshold", "0",
-            "-force_key_frames", "expr:gte(t,n_forced*2)", "-forced-idr", "1",
+            "-tune", "zerolatency", "-threads", "2", "-g", str(20 * seconds), "-sc_threshold", "0",
+            "-force_key_frames", f"expr:gte(t,n_forced*{seconds})", "-forced-idr", "1",
             "-crf", "22" if bitrate <= 1600 or capped else "20",
             "-maxrate", f"{bitrate}k", "-bufsize", f"{buffer}k",
-            "-f", "hls", "-hls_time", "2", "-hls_list_size", "4",
+            "-f", "hls", "-hls_time", str(seconds), "-hls_list_size", str(8 // seconds),
             "-hls_flags", "delete_segments+temp_file+omit_endlist",
             "-hls_start_number_source", "epoch_us", "-hls_segment_filename",
             "part-%d.ts", "live.m3u8"]
 
 
-def next_segment(playlist, last):
+def next_segment(playlist, last, seconds=2):
     # Recheck after every blocking PUT. Preserve consecutive segments during
     # short stalls, but never replay an entire stale playlist after an outage.
     parts = re.findall(r"#EXTINF:([\d.]+),[^\n]*\npart-(\d+)\.ts", playlist)
-    # A single delayed PUT can leave three complete segments. Send the
-    # extra one only if it prevents a discontinuity in an existing stream.
-    if last >= 0 and len(parts) >= 3 and int(parts[-3][1]) == last + 1:
-        return parts[-3][0], last + 1
-    return next(((duration, int(seq)) for duration, seq in parts[-2:] if int(seq) > last), None)
+    # Catch up six seconds if still contiguous after one delayed PUT.
+    # On startup or after a gap, send at most the freshest four seconds.
+    if last >= 0:
+        for duration, seq in parts[-(6 // seconds):]:
+            if int(seq) == last + 1:
+                return duration, last + 1
+    return next(((duration, int(seq)) for duration, seq in parts[-(4 // seconds):] if int(seq) > last), None)
 
 
 class AdaptiveVideo:
@@ -370,7 +380,7 @@ class AdaptiveVideo:
         return self.profiles[self.level]
 
     def reset(self):
-        self.pressure = 0
+        self.pressure = 0.0
         self.retried = False
         self.lag = 0.0
         self.first_ack = None
@@ -393,7 +403,7 @@ class AdaptiveVideo:
     def error(self, elapsed=0):
         self.retried = True
         # Count time since the first failed PUT, including retry delays. A
-        # short reconnect can stay at full quality. After two lost segments
+        # short reconnect can stay at full quality. After four seconds
         # leave time to reopen RTSP before the channel expires at 18 seconds.
         return elapsed >= 4 and self.lower("prolonged upload failure", outage=True)
 
@@ -402,10 +412,12 @@ class AdaptiveVideo:
         # elapsed wall time to published media time, allowing small clock skew.
         self.lag = max(0.0, self.lag + gap - seconds * (1 + skipped) * 1.03)
         slow = upload > seconds * .85 or gap > seconds * 1.6 or self.lag > 3
+        # Use media seconds for both pressure and recovery. Halving the
+        # segment duration must not also halve the tolerance for jitter.
         cost = 2 if skipped else 1 if slow or self.retried else -1
-        self.pressure = min(4, max(0, self.pressure + cost))
+        self.pressure = min(8.0, max(0.0, self.pressure + cost * seconds))
         self.retried = False
-        if self.pressure >= 4:
+        if self.pressure >= 8:
             if self.lower("sustained capture or upload delay"):
                 return True
             # Already at the floor. Keep the pressure signal but assess
@@ -423,7 +435,8 @@ class AdaptiveVideo:
             factor = (next_rate + audio) / (self.current["max_video_kbps"] + audio)
             fixed = min(upload, .2)
             projected = (fixed + (upload - fixed) * factor) / seconds
-            self.load = projected if self.load is None else .8 * self.load + .2 * projected
+            weight = .8 ** (seconds / 2)
+            self.load = projected if self.load is None else weight * self.load + (1 - weight) * projected
             # Accumulate confirmed media time. An isolated spike costs a
             # little progress without restarting a long recovery window.
             if healthy and self.load < .75:
@@ -453,6 +466,7 @@ def stop_encoder(proc):
 
 
 def relay(config, fixture=None, adaptive=None, snapshots=None):
+    seconds = segment_seconds(config)
     video = make_uploader(config, fixture)
     if fixture:
         source = ["-re", "-stream_loop", "-1", "-i", str(Path(fixture).resolve())]
@@ -518,7 +532,7 @@ def relay(config, fixture=None, adaptive=None, snapshots=None):
                     # reopen RTSP before the server expires the channel at 18s.
                     print("video stalled; restarting capture", file=sys.stderr, flush=True)
                     return
-                segment = next_segment(manifest, last)
+                segment = next_segment(manifest, last, seconds)
                 if segment is None:
                     time.sleep(.1)
                     continue
@@ -549,7 +563,7 @@ def relay(config, fixture=None, adaptive=None, snapshots=None):
                         return True
                     time.sleep(retry_delay)
                     # A PUT may already have spent five seconds timing out.
-                    # Sleep for at most one extra segment before checking again.
+                    # Bound additional backoff to two seconds in either mode.
                     retry_delay = min(2, retry_delay * 2)
                     continue
                 retry_delay = .25
@@ -568,7 +582,7 @@ def relay(config, fixture=None, adaptive=None, snapshots=None):
                 last_ack = now
                 last = seq
                 sent += 1
-                if last % 3 == 0:
+                if last % (6 // seconds) == 0:
                     snapshots(suffix, body)
                 if now - last_report >= 30:
                     kbps = 8 * sent_bytes / max(1, media_seconds) / 1000

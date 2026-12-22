@@ -1,4 +1,4 @@
-// FFMPEG=/path/to/ffmpeg node_modules/.bin/tsx infra/checks/live-quality.ts [--2k]
+// FFMPEG=/path/to/ffmpeg node_modules/.bin/tsx infra/checks/live-quality.ts [--2k] [--1s]
 // Generate one camera timeline. No camera, device, cloud or pre-existing account is used.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -16,6 +16,9 @@ import { mountUnitStream } from "../../services/api/unit-live";
 
 const run = promisify(execFile);
 const large = process.argv.includes("--2k");
+const seconds = process.argv.includes("--1s") ? 1 : 2;
+const count = 12 / seconds;
+const sample = Array.from({ length: 6 / seconds }, (_, i) => count / 2 + 1 + i);
 const width = large ? 2304 : 1280, height = large ? 1296 : 720, fps = large ? 15 : 20;
 const ffmpeg = async (...args: string[]) =>
   (await run(process.env.FFMPEG || "ffmpeg", ["-nostdin", "-v", "error", "-xerror", ...args],
@@ -36,6 +39,7 @@ const server = app.listen(0, "127.0.0.1");
 type Room = {
   state: string;
   path: string;
+  fastPath?: string;
   qualities?: {
     auto: string; standard: string; smooth: string; balanced?: string;
     sourceWidth?: number; sourceHeight?: number;
@@ -54,19 +58,19 @@ async function decode(file: string, height: number) {
   function track(index: number) {
     const tb = crc.match(new RegExp("^#tb " + index + ": (\\d+)/(\\d+)$", "m"));
     assert.ok(tb);
-    const seconds = Number(tb[1]) / Number(tb[2]);
+    const timeBase = Number(tb[1]) / Number(tb[2]);
     const rows = crc.split("\n").filter(line => line.startsWith(index + ",")).map(line => line.split(","));
     assert.ok(rows.length > 1);
-    if (index === 0) assert.equal(rows.length, fps * 2);
+    if (index === 0) assert.equal(rows.length, fps * seconds);
     assert.ok(new Set(rows.map(row => row[5])).size > 1, "frozen picture or silent track");
-    const start = Number(rows[0][2]) * seconds;
+    const start = Number(rows[0][2]) * timeBase;
     let end = start;
     for (const row of rows) {
-      const pts = Number(row[2]) * seconds;
+      const pts = Number(row[2]) * timeBase;
       assert.ok(Math.abs(pts - end) < .001, "non-contiguous frame timestamps");
-      end = pts + Number(row[3]) * seconds;
+      end = pts + Number(row[3]) * timeBase;
     }
-    assert.ok(Math.abs(end - start - 2) < .06, "expected two seconds of decoded media");
+    assert.ok(Math.abs(end - start - seconds) < .06, "decoded duration differs from playlist");
     return { start, end, checksums: rows.map(row => row[5]) };
   }
   const video = track(0), audio = track(1);
@@ -116,14 +120,14 @@ try {
   await ffmpeg("-f", "lavfi", "-i", `testsrc2=size=${width}x${height}:rate=${fps}:duration=12`,
     "-f", "lavfi", "-i", "sine=frequency=660:sample_rate=48000:duration=12",
     "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-threads", "2",
-    "-g", String(fps * 2), "-sc_threshold", "0", "-crf", "20",
+    "-g", String(fps * seconds), "-sc_threshold", "0", "-crf", "20",
     "-maxrate", large ? "4200k" : "2000k", "-bufsize", large ? "4200k" : "4000k",
-    "-c:a", "aac", "-b:a", "80k", "-f", "hls", "-hls_time", "2", "-hls_list_size", "0",
+    "-c:a", "aac", "-b:a", "80k", "-f", "hls", "-hls_time", String(seconds), "-hls_list_size", "0",
     "-start_number", "1", "-hls_segment_filename", join(folder, "%d.ts"), join(folder, "input.m3u8"));
   assert.equal((await fetch(base + "live?pet=razor")).status, 401);
-  for (let seq = 1; seq <= 6; seq++) {
-    if (seq > 2) await wait(2000);
-    const response = await fetch(base + "camera-ingest/" + channel + "/" + seq + "?duration=2", {
+  for (let seq = 1; seq <= count; seq++) {
+    if (seq > 2) await wait(seconds * 1000);
+    const response = await fetch(base + "camera-ingest/" + channel + "/" + seq + "?duration=" + seconds, {
       method: "PUT",
       headers: {
         "content-type": "video/mp2t",
@@ -136,6 +140,7 @@ try {
       for (const user of await Promise.all([room(0), room(1)])) {
         assert.equal(user.state, "live");
         assert.match(user.path, /\/index\.m3u8$/);
+        assert.equal(user.fastPath, undefined);
         assert.match(await playlist(user.path), /\n2\.ts\n$/);
       }
     }
@@ -143,7 +148,7 @@ try {
 
   let first = await room(0);
   for (let n = 0; n < 100; n++) {
-    if (first.qualities && (await playlist(first.qualities.smooth)).endsWith("smooth-6.ts\n")) break;
+    if (first.qualities && (await playlist(first.qualities.smooth)).endsWith("smooth-" + count + ".ts\n")) break;
     await wait(100);
     first = await room(0);
   }
@@ -172,6 +177,17 @@ try {
   }
   const reference = new Map<number, Awaited<ReturnType<typeof decode>>>();
   const revoke = [base + first.qualities.auto];
+  if (seconds === 1) {
+    assert.ok(first.fastPath && second.fastPath);
+    assert.notEqual(first.fastPath, second.fastPath);
+    const fast = await playlist(first.fastPath);
+    assert.match(fast, /^#EXT-X-TARGETDURATION:1$/m);
+    assert.equal(await playlist(second.fastPath), fast);
+    assert.equal(fast.replace("#EXT-X-TARGETDURATION:1", "#EXT-X-TARGETDURATION:2"), await playlist(first.path));
+    revoke.push(base + first.fastPath);
+  } else {
+    assert.equal(first.fastPath, undefined);
+  }
   const sizes: number[] = [];
   for (const [name, height, path, other] of lanes) {
     assert.notEqual(path, other);
@@ -182,15 +198,15 @@ try {
     assert.ok(peak > 0);
     const prefix = name === "index" ? "" : name + "-";
     const entries = list.split("\n").filter(line => line && !line.startsWith("#"));
-    assert.deepEqual(entries.slice(-3), [4, 5, 6].map(i => prefix + i + ".ts"));
+    assert.deepEqual(entries.slice(-sample.length), sample.map(i => prefix + i + ".ts"));
     const firstSequence = Number(list.match(/^#EXT-X-MEDIA-SEQUENCE:(\d+)$/m)?.[1]);
-    assert.equal(firstSequence + entries.length - 1, 6);
+    assert.equal(firstSequence + entries.length - 1, count);
     assert.ok(entries.every((entry, i) => entry === prefix + (i + firstSequence) + ".ts"));
     assert.equal(await playlist(other), list);
     revoke.push(base + path);
     let previous: Awaited<ReturnType<typeof decode>> | undefined;
     let bytes = 0;
-    for (const seq of [4, 5, 6]) {
+    for (const seq of sample) {
       const part = prefix + seq + ".ts";
       const url = new URL(part, base + path);
       const a = await fetch(url);
@@ -206,7 +222,7 @@ try {
       await writeFile(file, media);
       const timing = await decode(file, height);
       assert.ok(descriptor.split(",").includes("RESOLUTION=" + timing.size), "master mislabeled " + name);
-      assert.ok(peak >= media.length * 8 / 2, "master understated segment bandwidth");
+      assert.ok(peak >= media.length * 8 / seconds, "master understated segment bandwidth");
       if (name === "index") reference.set(seq, timing);
       const original = reference.get(seq)!;
       assert.deepEqual(timing.audio.checksums, original.audio.checksums, "variant changed the AAC audio");
@@ -222,7 +238,7 @@ try {
     }
     // Independent segments can pass while playback across a boundary reports
     // corrupt packets. Require six continuous seconds with no dropped frames.
-    const combined = [4, 5, 6].map(i => join(folder, "received-" + prefix + i + ".ts"));
+    const combined = sample.map(i => join(folder, "received-" + prefix + i + ".ts"));
     const sequence = await ffmpeg("-protocol_whitelist", "concat,file", "-i", "concat:" + combined.join("|"),
       "-map", "0:v:0", "-map", "0:a:0", "-fps_mode", "passthrough", "-f", "framecrc", "-");
     assert.equal(sequence.match(/^0,/gm)?.length, fps * 6, "missing video frame at a TS boundary");
@@ -230,11 +246,38 @@ try {
     console.log("PASS", name, height + "p, independent A/V decode, 6s,", Math.round(bytes * 8 / 6000), "kbps");
   }
   assert.ok(sizes.every((size, i) => !i || size < sizes[i - 1]), "renditions must reduce bandwidth");
-  const output = await ffmpeg("-protocol_whitelist", "http,tcp", "-live_start_index", "0",
-    "-analyzeduration", "500000", "-probesize", "262144", "-i", base + first.qualities.auto,
-    "-map", "0:v:0", "-map", "0:a:0", "-t", "1", "-f", "framecrc", "-");
-  assert.match(output, /^0,/m);
-  assert.match(output, /^1,/m);
+  for (const path of [first.qualities.auto, ...(first.fastPath ? [first.fastPath] : [])]) {
+    const output = await ffmpeg("-protocol_whitelist", "http,tcp", "-live_start_index", "0",
+      "-analyzeduration", "500000", "-probesize", "262144", "-i", base + path,
+      "-map", "0:v:0", "-map", "0:a:0", "-t", "1", "-f", "framecrc", "-");
+    assert.match(output, /^0,/m);
+    assert.match(output, /^1,/m);
+  }
+
+  // The first six seconds must survive the archive remux frame for frame,
+  // with no live microphone track or lost frames where TS pairs join.
+  const diary = await db.tx(sql => sql(
+    "select durations,media from gh_keeper_reels r join gh_keeper_segments s on s.reel=r.id where r.kit_id=$1 order by ordinal",
+    [kit],
+  ));
+  assert.equal(diary.length, 3);
+  assert.deepEqual(diary[0].durations, [2, 2, 2]);
+  const archived = await Promise.all(diary.map(async (row, i) => {
+    const path = join(folder, "diary-" + i + ".ts");
+    await writeFile(path, row.media);
+    return path;
+  }));
+  const source = Array.from({ length: count / 2 }, (_, i) => join(folder, (i + 1) + ".ts"));
+  const frames = async (files: string[], audio: boolean) => {
+    const crc = await ffmpeg("-protocol_whitelist", "concat,file", "-i", "concat:" + files.join("|"),
+      "-map", "0:v:0", "-map", "0:a:0?", "-fps_mode", "passthrough", "-f", "framecrc", "-");
+    assert.equal(/^1,/m.test(crc), audio);
+    const video = crc.split("\n").filter(line => line.startsWith("0,"));
+    assert.equal(video.length, fps * 6);
+    return video.map(line => line.split(",").at(-1));
+  };
+  assert.deepEqual(await frames(archived, false), await frames(source, true));
+  console.log("PASS", seconds + "s ingest, 6s silent diary with unchanged video frames");
 
   const logout = await fetch(base + "logout", {
     method: "POST", headers: { authorization: "Bearer " + viewers[0] },
