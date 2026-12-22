@@ -115,6 +115,7 @@ final class LivePlayback: ObservableObject {
   private var preferred = LiveQuality.auto
   private var currentDirectory: URL?
   private var warmup: (player: AVPlayer, observation: AnyCancellable)?
+  private var initialBuffer: AnyCancellable?
   private var nextPoll: ContinuousClock.Instant?
   private var retryAfter = Date.distantPast
   private(set) var channel: String?
@@ -167,6 +168,7 @@ final class LivePlayback: ObservableObject {
 
   private func clear(_ reason: String) {
     expiry?.cancel()
+    initialBuffer = nil
     cancelSwitch()
     nextPoll = nil
     currentDirectory = nil
@@ -195,6 +197,7 @@ final class LivePlayback: ObservableObject {
     self.pet = pet
     self.token = token
     release?.cancel()
+    release = nil
     setMuted(muted)
     if deadline > Date(), player?.timeControlStatus == .paused { player?.play() }
     // A room poll may itself be waiting on the network. Check the media
@@ -418,10 +421,50 @@ final class LivePlayback: ObservableObject {
     prepare(wanted, directory: currentDirectory, channel: channel, end: deadline, recovering: true)
   }
 
+  // HLS may begin several seconds into the window. Only count media contiguous
+  // with the playhead. Allow for audio/video rounding on a two-second segment,
+  // and leave AVPlayer in control if loading barely keeps pace with playback.
+  static func canStartEarly(at time: CMTime, ranges: [NSValue], elapsed: Duration) -> Bool {
+    ranges.contains { value in
+      let range = value.timeRangeValue
+      guard range.containsTime(time) else { return false }
+      let ahead = CMTimeSubtract(range.end, time).seconds
+      return ahead.isFinite && ahead >= 1.5 && .seconds(ahead) >= elapsed + .milliseconds(250)
+    }
+  }
+
+  private func observeStartup(_ source: AVPlayer) {
+    guard let item = source.currentItem else { return }
+    let start = ContinuousClock.now
+    // A decoded frame and playable samples can precede .readyToPlay by several
+    // segment requests. Override only the initial wait, never a later stall.
+    // A reused connection can deliver samples while AVPlayer is still
+    // initializing. Let play() run normally during this brief interval.
+    let grace = Just(false).append(Just(true).delay(for: .milliseconds(300), scheduler: DispatchQueue.main))
+    initialBuffer = Publishers.CombineLatest4(grace, item.publisher(for: \.loadedTimeRanges),
+      item.publisher(for: \.isPlaybackBufferEmpty), source.publisher(for: \.timeControlStatus))
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self, weak source] elapsedGrace, _, _, status in
+        guard let self, let source, source === self.player, self.initialBuffer != nil else { return }
+        if status == .playing || item.status == .failed {
+          self.initialBuffer = nil
+          return
+        }
+        guard elapsedGrace, self.release == nil, self.deadline > Date(),
+              source.timeControlStatus == .waitingToPlayAtSpecifiedRate,
+              !item.isPlaybackBufferEmpty,
+              Self.canStartEarly(at: item.currentTime(), ranges: item.loadedTimeRanges, elapsed: .now - start)
+        else { return }
+        self.initialBuffer = nil
+        source.playImmediately(atRate: 1)
+      }
+  }
+
   private func install(_ next: AVPlayer, mode: LiveQuality, directory: URL, channel: String, end: Date,
                        warmed: Bool = false) {
     guard end > Date() else { next.pause(); return }
     expiry?.cancel()
+    initialBuffer = nil
     let previous = player
     previous?.pause()
     self.channel = channel
@@ -441,6 +484,7 @@ final class LivePlayback: ObservableObject {
     player = next
     previous?.replaceCurrentItem(with: nil)
     next.play()
+    if !warmed { observeStartup(next) }
     expiry = Task { [weak self] in
       do { try await Task.sleep(for: .seconds(max(0, end.timeIntervalSinceNow))) }
       catch { return }

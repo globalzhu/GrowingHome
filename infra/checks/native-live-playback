@@ -17,7 +17,7 @@ with tempfile.TemporaryDirectory() as work:
                     root / "infra/checks/native/LivePlaybackCheck.swift", "-o", check], check=True)
     stream = Path(work) / "app/v1/live-stream/camera"
     stream.mkdir(parents=True)
-    timeout = 135
+    timeout = 145
     # Match the camera's seven two-second fragments, including enough footage
     # to serve a full window right up to the end of the run.
     duration = str(timeout + 16)
@@ -30,10 +30,17 @@ with tempfile.TemporaryDirectory() as work:
     subprocess.run([os.getenv("FFMPEG", "ffmpeg"), "-v", "error", "-f", "lavfi",
                     "-i", "sine=frequency=440:sample_rate=48000", "-t", duration, "-c:a", "aac",
                     "-f", "hls", "-hls_time", "2", "audio.m3u8"], cwd=stream, check=True)
-    started = time.monotonic()
+    # An established camera with sound, like the feed preview.
+    subprocess.run([os.getenv("FFMPEG", "ffmpeg"), "-v", "error", "-f", "lavfi",
+                    "-i", "smptebars=size=2304x1296:rate=15", "-f", "lavfi",
+                    "-i", "sine=frequency=440:sample_rate=48000", "-t", "20", "-c:a", "aac",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-threads", "3", "-g", "30",
+                    "-f", "hls", "-hls_time", "2", "running.m3u8"], cwd=stream, check=True)
 
     class Handler(SimpleHTTPRequestHandler):
         extensions_map = {".ts": "video/mp2t"}
+        started = None
+        first_media = None
         smooth_start = None
 
         def __init__(self, *args):
@@ -44,6 +51,12 @@ with tempfile.TemporaryDirectory() as work:
 
         def do_GET(self):
             outage = "/outage/" in self.path
+            if "/camera/running" in self.path and self.path.endswith(".ts"):
+                # Deliver one segment promptly, then simulate a slower transfer.
+                if Handler.first_media is None:
+                    Handler.first_media = self.path
+                elif self.path != Handler.first_media and shutdown.wait(1.2):
+                    return
             if "/camera/smooth" in self.path and self.path.endswith(".ts"):
                 # Keep playlists current, but delay the first playable media
                 # beyond the usual seven-second stall deadline.
@@ -65,9 +78,13 @@ with tempfile.TemporaryDirectory() as work:
                     name = "balanced"  # Distinguish the old default from the 2K source.
                 # A fresh broadcast becomes viewable with just two fragments.
                 # Let it grow naturally before sliding the seven-fragment window.
-                end = 2 + int((time.monotonic() - started) / 2)
+                if Handler.started is None:
+                    Handler.started = time.monotonic()
+                end = 2 + int((time.monotonic() - Handler.started) / 2)
+                if "/running/" in self.path:
+                    name, end = "running", 7
                 first = max(0, end - 7)
-                prefix = "../camera/" if outage else ""
+                prefix = "../camera/" if outage or name == "running" else ""
                 data = (f"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:{first}\n" +
                         "".join(f"#EXTINF:2.000,\n{prefix}{name}{n}.ts\n" for n in range(first, end))).encode()
                 self.send_response(200)

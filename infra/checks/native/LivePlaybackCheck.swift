@@ -24,7 +24,7 @@ enum TrialMediaAudio { static func configurePlayback() {} }
   }
   var online = true
   var variants = true
-  var outage = false
+  var directory = "camera"
   var delayNextPoll = false
   var requests = 0
   func liveRoom(pet: String, token: String) async throws -> LiveRoom {
@@ -35,7 +35,7 @@ enum TrialMediaAudio { static func configurePlayback() {} }
       try await Task.sleep(for: .seconds(9))
       throw URLError(.timedOut)
     }
-    let base = outage ? "live-stream/outage/" : "live-stream/camera/"
+    let base = "live-stream/" + directory + "/"
     return LiveRoom(state: online ? "live" : "offline", water: [.init(at: 1, celsius: 25)],
       channel: "channel", path: base + "index.m3u8", expires: Date().addingTimeInterval(300).timeIntervalSince1970 * 1000,
       qualities: variants ? .init(auto: base + "auto.m3u8", standard: base + "standard.m3u8", smooth: base + "smooth.m3u8",
@@ -66,6 +66,7 @@ enum TrialMediaAudio { static func configurePlayback() {} }
     checkTankFraming()
     checkLadder()
     checkStalls()
+    checkInitialBuffer()
 
     let suite = "LivePlaybackCheck." + UUID().uuidString
     let defaults = UserDefaults(suiteName: suite)!
@@ -107,13 +108,13 @@ enum TrialMediaAudio { static func configurePlayback() {} }
     preview.cancel()
     await preview.value
     let room = watch()
-    defer { room.cancel() }
     try await Task.sleep(for: .milliseconds(150))
     precondition(stream.player === original && service.requests == 1)
     try await wait { original?.timeControlStatus == .playing && layer.isReadyForDisplay }
     precondition(stream.player === original, "A new two-fragment broadcast caused a premature restart")
     precondition(stream.quality == .auto && original?.currentItem?.presentationSize == source)
     precondition((original?.currentItem?.asset as? AVURLAsset)?.url.lastPathComponent == "index.m3u8")
+    precondition(original?.automaticallyWaitsToMinimizeStalling == true)
     precondition(original?.currentItem?.preferredForwardBufferDuration == 8)
     precondition(original?.currentItem?.configuredTimeOffsetFromLive.seconds == 8)
     let before = changes, count = service.requests
@@ -163,7 +164,7 @@ enum TrialMediaAudio { static func configurePlayback() {} }
 
     // The clock runs on audio alone. The following metadata poll also
     // hangs, and neither intermediate recovery playlist responds.
-    service.outage = true
+    service.directory = "outage"
     service.online = true
     try await wait { stream.player != nil }
     let audio = stream.player!
@@ -196,7 +197,43 @@ enum TrialMediaAudio { static func configurePlayback() {} }
       precondition(defaults.string(forKey: "live.quality") == "auto")
     }
     precondition(stream.qualityNotice == nil && stream.player?.currentItem?.presentationSize == source)
+    room.cancel()
+    await room.value
+    stream.stop()
+
+    // This preview opens on an established 2K stream with a nonzero playhead.
+    service.directory = "running"
+    let start = ContinuousClock.now
+    let running = watch()
+    defer { running.cancel() }
+    try await wait { stream.player?.timeControlStatus == .playing && layer.isReadyForDisplay }
+    let latency = ContinuousClock.now - start
+    guard let player = stream.player, let item = player.currentItem else { preconditionFailure() }
+    let initialTime = player.currentTime().seconds
+    try await wait { player.currentTime().seconds > initialTime + 0.1 }
+    guard let range = item.loadedTimeRanges.first?.timeRangeValue else { preconditionFailure() }
+    precondition(range.containsTime(item.currentTime()) && range.duration.seconds < 2.5,
+                 "Playback waited for the delayed second segment")
+    try await wait { player.currentTime().seconds > initialTime + 2.1 }
+    precondition(stream.player === player && player.automaticallyWaitsToMinimizeStalling)
+    print("Visible playback after \(latency), clock advanced during first fragment and into the second")
     print("Live preview reuse, original-first playback, HLS switching, cancellation, offline recovery, audio-only playback, fallback to 360p, recovery to 2K and viewport checks passed")
+  }
+
+  static func checkInitialBuffer() {
+    func time(_ seconds: Double) -> CMTime { CMTime(seconds: seconds, preferredTimescale: 600) }
+    func range(_ start: Double, _ length: Double) -> NSValue {
+      NSValue(timeRange: CMTimeRange(start: time(start), duration: time(length)))
+    }
+    let head = time(6)
+    let first = [range(6, 1.86)]
+    precondition(LivePlayback.canStartEarly(at: head, ranges: first, elapsed: .seconds(1)))
+    precondition(!LivePlayback.canStartEarly(at: head, ranges: first, elapsed: .seconds(1.8)))
+    precondition(!LivePlayback.canStartEarly(at: head, ranges: [], elapsed: .zero))
+    // A long range before the playhead or beyond a gap cannot prevent a stall.
+    let split = [range(2, 5), range(8, 6)]
+    precondition(!LivePlayback.canStartEarly(at: head, ranges: split, elapsed: .milliseconds(200)))
+    precondition(LivePlayback.canStartEarly(at: head, ranges: [range(6, 3.86)], elapsed: .seconds(2)))
   }
 
   static func checkStalls() {
