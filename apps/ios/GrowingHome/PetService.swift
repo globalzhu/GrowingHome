@@ -905,6 +905,7 @@ final class PetService: NSObject, URLSessionTaskDelegate {
       let sourceWidth, sourceHeight: Int?
     }
     let qualities: Qualities?
+    let fastPath: String?
     struct Water: Decodable { let at, celsius: Double }
     let water: [Water]?
     let state: String; let channel, path: String?; let expires: Double? }

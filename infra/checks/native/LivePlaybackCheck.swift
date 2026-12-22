@@ -19,10 +19,12 @@ enum TrialMediaAudio { static func configurePlayback() {} }
     let state: String
     let water: [Water]?
     let channel, path: String?
+    var fastPath: String? = nil
     let expires: Double?
     let qualities: Qualities?
   }
   var online = true
+  var fastPath: String?
   var variants = true
   var directory = "camera"
   var delayNextPoll = false
@@ -37,7 +39,8 @@ enum TrialMediaAudio { static func configurePlayback() {} }
     }
     let base = "live-stream/" + directory + "/"
     return LiveRoom(state: online ? "live" : "offline", water: [.init(at: 1, celsius: 25)],
-      channel: "channel", path: base + "index.m3u8", expires: Date().addingTimeInterval(300).timeIntervalSince1970 * 1000,
+      channel: "channel", path: base + "index.m3u8", fastPath: fastPath,
+      expires: Date().addingTimeInterval(300).timeIntervalSince1970 * 1000,
       qualities: variants ? .init(auto: base + "auto.m3u8", standard: base + "standard.m3u8", smooth: base + "smooth.m3u8",
                                 balanced: base + "balanced.m3u8", sourceWidth: 2304, sourceHeight: 1296) : nil)
   }
@@ -102,6 +105,37 @@ enum TrialMediaAudio { static func configurePlayback() {} }
     func watch() -> Task<Void, Never> {
       Task { await stream.watch(pet: "camera", token: "fixture", muted: true) }
     }
+    if CommandLine.arguments.contains("--fast") {
+      service.fastPath = "live-stream/camera/fast.m3u8"
+      let viewing = watch()
+      defer { viewing.cancel() }
+      try await wait { stream.player?.timeControlStatus == .playing && layer.isReadyForDisplay }
+      let fast = stream.player!
+      let item = fast.currentItem!
+      precondition((item.asset as? AVURLAsset)?.url.lastPathComponent == "fast.m3u8")
+      precondition(item.configuredTimeOffsetFromLive.seconds == 3 && item.preferredForwardBufferDuration == 8)
+      precondition(fast.automaticallyWaitsToMinimizeStalling && item.presentationSize == source)
+      stream.select(.high)
+      precondition(stream.player === fast && stream.quality == .high)
+      let start = fast.currentTime().seconds
+      try await wait { fast.currentTime().seconds - start >= 3 }
+      precondition((item.accessLog()?.events.last?.numberOfStalls ?? 0) == 0)
+      // Only the short playlist freezes. Restore a larger reserve at 2K
+      // and keep the user's choice through the next room poll.
+      try await wait(timeout: .seconds(18)) {
+        stream.player !== fast && stream.player?.timeControlStatus == .playing && layer.isReadyForDisplay
+      }
+      let fallback = stream.player!
+      precondition(fallback.currentItem?.presentationSize == source && stream.quality == .high)
+      precondition(fallback.currentItem?.configuredTimeOffsetFromLive.seconds == 8)
+      precondition((fallback.currentItem?.asset as? AVURLAsset)?.url.lastPathComponent == "index.m3u8")
+      let count = service.requests
+      try await wait { service.requests > count }
+      precondition(stream.player === fallback && stream.switching == nil)
+      print("Short HLS played 2K and recovered to buffered 2K without changing the selected quality")
+      return
+    }
+    service.fastPath = "live-stream/different-grant/fast.m3u8"
     let preview = watch()
     try await wait { stream.player != nil }
     let original = stream.player

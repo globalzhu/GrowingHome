@@ -479,7 +479,7 @@ async function checkCamera() {
     config = join(tmp, "edge.json");
   await writeFile(
     config,
-    JSON.stringify({ key: creds.key, endpoint, ffmpeg, audio: true, max_video_kbps: 1300 }),
+    JSON.stringify({ key: creds.key, endpoint, ffmpeg, audio: true, max_video_kbps: 1300, short_segments: powerOnly }),
     { mode: 0o600 },
   );
   const call = async (path: string, token?: string) =>
@@ -557,6 +557,8 @@ async function checkCamera() {
     const [result] = await once(run, "exit");
     const { states, requests } = await power.close();
     assert.equal(result, 0);
+    assert.ok(simulatorPlaylists.has("fast.m3u8"), "The device panel should play the one-second original");
+    console.log("PASS iOS requested the low-latency source in the device room");
     verifySwitches(states, requests, power.wakes);
     return;
   }
@@ -657,7 +659,7 @@ async function checkCamera() {
   async function onAir() {
     for (let i = 0; i < 35; i++) {
       const r = await status("razor");
-      if (r.state === "live") return r;
+      if (r.state === "live" && (!powerOnly || r.fastPath)) return r;
       await pause(500);
     }
     throw Error("No live stream");
