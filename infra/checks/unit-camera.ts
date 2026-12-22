@@ -25,6 +25,8 @@ import { inviteDigest } from "../../services/api/mobile-trial";
 
 const gestures = process.argv.includes("--gestures");
 const smart = process.argv.includes("--smart");
+const powerOnly = process.argv.includes("--power");
+if (powerOnly) assert.ok(process.argv.includes("--ios") && !gestures && !smart && process.env.GH_CAMERA_SIM);
 if (smart) assert.ok(process.argv.includes("--ios") && !gestures && process.env.GH_CAMERA_SIM);
 if (gestures) {
   assert.ok(process.argv.includes("--ios") && process.env.GH_CAMERA_SIM, "--gestures requires --ios and GH_CAMERA_SIM");
@@ -382,6 +384,7 @@ async function powerFixture(adopter: string) {
   let lastAt = 0, wakes = 0;
   let stop = false;
   let loop: Promise<void> | undefined;
+  let pollError: unknown;
   async function poll(wait: boolean) {
     // A local command and its readback can occur in the same millisecond.
     const at = Math.max(lastAt + 1, Date.now());
@@ -419,11 +422,16 @@ async function powerFixture(adopter: string) {
     await poll(false);
     loop = (async () => {
       while (!stop) await poll(true);
-    })();
+    })().catch(error => {
+      // Surface the failed poll at teardown, so a timeout never bypasses
+      // cleanup of the camera, browser and the isolated test server.
+      pollError = error;
+    });
   }
   async function close() {
     stop = true;
     await loop;
+    if (pollError) throw pollError;
     const requests = await db.tx(async (sql) => {
       const rows = await sql(`with removed as (
         delete from gh_unit_switch_requests where kit_id=$1 returning outlet,desired,status,created_ms
@@ -436,7 +444,7 @@ async function powerFixture(adopter: string) {
     });
     return { states, requests };
   }
-  return { start, close, get wakes() { return wakes; } };
+  return { start, close, stopPolling() { stop = true; }, get wakes() { return wakes; } };
 }
 async function checkCamera() {
   const context = await browser.newContext();
@@ -527,6 +535,30 @@ async function checkCamera() {
       stdio: "inherit",
       env: { ...process.env, GH_UI_FIXTURE_FILE: file, GH_TRIAL_LOCAL_PORT: String(port) },
     });
+  }
+  function verifySwitches(states: boolean[], requests: object[], wakes: number) {
+    assert.equal(switchAttempts, 2);
+    assert.equal(switchWaitMs.length, 2, "Both iOS switches should request a receipt");
+    assert.ok(wakes > 0, "Neither iOS switch woke the waiting edge");
+    assert.deepEqual(requests, [4, 3].map(outlet => ({ outlet, desired: true, status: "confirmed" })));
+    assert.deepEqual(states, [false, true, true, true]);
+    console.log("PASS cancelled actions sent nothing, S4 and S3 confirmed separately", { wakes, switchWaitMs });
+  }
+  if (powerOnly) {
+    const power = await powerFixture(home.me.id);
+    roomStep = async step => {
+      assert.equal(step, "power-online");
+      assert.equal(switchAttempts, 0);
+      await power.start();
+    };
+    edge = start();
+    await onAir();
+    const run = await launchUI("testUnitPower");
+    const [result] = await once(run, "exit");
+    const { states, requests } = await power.close();
+    assert.equal(result, 0);
+    verifySwitches(states, requests, power.wakes);
+    return;
   }
   // Reuse the published camera, sibling pages and real relay without the
   // analysis, simulated strip or synchronized second viewer in the full run.
@@ -951,6 +983,9 @@ async function checkCamera() {
         assert.equal(switchAttempts, 0);
         await power.start();
       } else if (step === "hub") {
+        // The device panel is closed. Playback checks no longer need an
+        // active simulated strip during rotation or quality changes.
+        power.stopPolling();
         // A prior visit may still be awaiting its last heartbeat expiry.
         // Reading the directory with a different member must not add either
         // the browsing member or the current simulator preview to the room.
@@ -1048,12 +1083,7 @@ async function checkCamera() {
     assert.equal(completed, steps.length);
     assert.ok(joined && delivered, "Second viewer did not receive the host reply, gift and heart");
     console.log("PASS hub previews did not join, plaza kept the host online, unit follows matched across both pages, home and room avatars matched, peer exchanged chat, gifts and hearts");
-    assert.equal(switchAttempts, 2);
-    assert.equal(switchWaitMs.length, 2, "Both iOS switches should request a receipt");
-    assert.ok(power.wakes > 0, "Neither iOS switch woke the waiting edge");
-    assert.deepEqual(requests, [4, 3].map(outlet => ({ outlet, desired: true, status: "confirmed" })));
-    assert.deepEqual(states, [false, true, true, true]);
-    console.log("PASS cancelled actions sent nothing, S4 and S3 confirmed separately", { wakes: power.wakes, switchWaitMs });
+    verifySwitches(states, requests, power.wakes);
     // Automatic playback starts on the original and returns to it from smooth.
     assert.deepEqual([...simulatorPlaylists], ["index.m3u8", "standard.m3u8", "smooth.m3u8"]);
   } else {

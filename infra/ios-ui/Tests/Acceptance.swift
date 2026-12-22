@@ -1061,7 +1061,15 @@ import Vision
         capture("smart-saved")
     }
 
+    func testUnitPower() throws {
+        try checkCameraPlayback(powerOnly: true)
+    }
+
     func testUnitCameraPlayback() throws {
+        try checkCameraPlayback(powerOnly: false)
+    }
+
+    private func checkCameraPlayback(powerOnly: Bool) throws {
         guard ProcessInfo.processInfo.environment["GH_TRIAL_LOCAL_PORT"] != nil else {
             throw XCTSkip("Requires the isolated unit camera relay")
         }
@@ -1136,6 +1144,7 @@ import Vision
         XCTAssertTrue(app.buttons["live.gifts"].waitForExistence(timeout: 5))
         tapInViewport(app.buttons["live.close"])
         XCTAssertTrue(app.buttons["live.enter"].waitForExistence(timeout: 15))
+        if powerOnly { return }
         press("我的爱宠")
         XCTAssertTrue(playing.waitForExistence(timeout: 30))
         press("直播")
