@@ -89,6 +89,11 @@ class MicrophoneStream(unittest.TestCase):
         self.assertGreater(amplitude(result[17000:23000], 1500), 1400)
 
     def test_external_tone_silence_recovery_never_camera_audio(self):
+        for seconds in (2, 1):
+            with self.subTest(segment_seconds=seconds):
+                self.check_audio_recovery(seconds)
+
+    def check_audio_recovery(self, seconds):
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder, "camera.mp4")
             subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=15",
@@ -97,7 +102,7 @@ class MicrophoneStream(unittest.TestCase):
             path = str(Path(folder, "mic.sock"))
             config = dict(endpoint="http://127.0.0.1/app/v1/camera-ingest/" + "a" * 36,
                           key="fixture", esp32_audio_socket=path, audio=True,
-                          esp32_denoise="hum", ffmpeg=FFMPEG)
+                          esp32_denoise="hum", ffmpeg=FFMPEG, short_segments=seconds == 1)
             packet = struct.pack("<320h", *(round(9000 * math.sin(i * math.pi / 8)) for i in range(320)))
             line = b"mic_pcm=" + base64.b64encode(packet) + b"\n"
             done, muted = threading.Event(), threading.Event()
@@ -113,11 +118,11 @@ class MicrophoneStream(unittest.TestCase):
                 if kind != "video/mp2t":
                     return
                 segments.append(body)
-                if len(segments) == 1:
+                if len(segments) * seconds == 2:
                     muted.set()
-                if len(segments) == 2:
+                if len(segments) * seconds == 4:
                     muted.clear()
-                if len(segments) == 4:
+                if len(segments) * seconds == 8:
                     raise PermissionError("fixture complete")
 
             worker = threading.Thread(target=feed)

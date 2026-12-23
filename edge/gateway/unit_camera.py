@@ -288,7 +288,9 @@ def encoding_args(config, overlay=""):
     if config.get("audio") is True:
         # An explicitly selected microphone never falls back to camera audio.
         if microphone_path(config):
-            filters = "aresample=16000:async=1:first_pts=0"
+            # Keep wall-clock deltas for drift correction, but remove the
+            # absolute origin before first_pts=0 pads the gap with silence.
+            filters = "asetpts=PTS-STARTPTS,aresample=16000:async=1:first_pts=0"
             if config.get("esp32_denoise") is True:
                 filters += "," + TANK_DENOISE
             elif config.get("esp32_denoise") == "hum":
@@ -363,6 +365,13 @@ class AdaptiveVideo:
             backup["rtsp"] = camera._replace(path="/stream2").geturl()
         self.profiles = [config]
         previous = dict(config, max_video_width=width, max_video_kbps=kbps)
+        # A link with high per-request overhead can still sustain the full
+        # picture. Halve the request rate before reducing resolution, and
+        # recover the picture before trying short fragments again.
+        if segment_seconds(config) == 1:
+            previous["short_segments"] = backup["short_segments"] = False
+            self.profiles.append(previous)
+        self.first_backup = len(self.profiles)
         for limit, rate in ((1280, 1300), (854, 560), (640, 280), (426, 128)):
             candidate = dict(backup, max_video_width=min(width, limit), max_video_kbps=min(kbps, rate))
             if candidate != previous:
@@ -370,7 +379,7 @@ class AdaptiveVideo:
                 previous = candidate
         self.level = 0
         # Track each destination independently across encoder restarts.
-        self.base_cooldowns = [20 if i == 0 else 10 for i in range(len(self.profiles) - 1)]
+        self.base_cooldowns = [20 if i < self.first_backup else 10 for i in range(len(self.profiles) - 1)]
         self.cooldowns = self.base_cooldowns.copy()
         self.probing = False
         self.reset()
@@ -387,8 +396,8 @@ class AdaptiveVideo:
         self.stable = 0.0
         self.load = None
 
-    def lower(self, reason, *, outage=False):
-        level = len(self.profiles) - 1 if outage else self.level + 1
+    def lower(self, reason, *, target=None):
+        level = self.level + 1 if target is None else target
         if not self.level < level < len(self.profiles):
             return False
         if self.probing:
@@ -405,7 +414,7 @@ class AdaptiveVideo:
         # Count time since the first failed PUT, including retry delays. A
         # short reconnect can stay at full quality. After four seconds
         # leave time to reopen RTSP before the channel expires at 18 seconds.
-        return elapsed >= 4 and self.lower("prolonged upload failure", outage=True)
+        return elapsed >= 4 and self.lower("prolonged upload failure", target=len(self.profiles) - 1)
 
     def ack(self, now, seconds, upload, gap, skipped):
         # A slow encoder can fall behind even when every PUT is fast. Compare
@@ -434,7 +443,8 @@ class AdaptiveVideo:
             audio = AUDIO_KBPS if self.current.get("audio") is True else 0
             factor = (next_rate + audio) / (self.current["max_video_kbps"] + audio)
             fixed = min(upload, .2)
-            projected = (fixed + (upload - fixed) * factor) / seconds
+            next_seconds = segment_seconds(self.profiles[self.level - 1])
+            projected = fixed / next_seconds + (upload - fixed) * factor / seconds
             weight = .8 ** (seconds / 2)
             self.load = projected if self.load is None else weight * self.load + (1 - weight) * projected
             # Accumulate confirmed media time. An isolated spike costs a
@@ -610,7 +620,8 @@ def serve(config, fixture=None):
             if relay(adaptive.current if adaptive else config, fixture, adaptive, snapshots):
                 backoff = 2
                 continue
-            if adaptive and not adaptive.level and adaptive.lower("source interrupted"):
+            # Both original profiles use the same RTSP source.
+            if adaptive and adaptive.lower("source interrupted", target=adaptive.first_backup):
                 continue
             if time.monotonic() - started >= 45:
                 backoff = 2

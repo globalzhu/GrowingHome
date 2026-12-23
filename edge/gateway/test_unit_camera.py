@@ -49,7 +49,8 @@ class Esp32Audio(unittest.TestCase):
                 args = camera.encoding_args(profile)
                 self.assertIn("1:a:0", args)
                 self.assertNotIn("0:a:0?", args)
-                self.assertEqual(args[args.index("-af") + 1], "aresample=16000:async=1:first_pts=0," + expected)
+                self.assertEqual(args[args.index("-af") + 1],
+                                 "asetpts=PTS-STARTPTS,aresample=16000:async=1:first_pts=0," + expected)
         for invalid in (None, "", "relative", "/a\0b", "/" + "a"*103, "/" + "声"*35):
             with self.assertRaises(ValueError):
                 camera.encoding_args(dict(self.config, esp32_audio_socket=invalid))
@@ -314,12 +315,10 @@ class Capture(unittest.TestCase):
         for invalid in (None, 1, 0, "true", "false"):
             with self.assertRaises(ValueError):
                 camera.encoding_args(dict(config, short_segments=invalid))
-        for profile in camera.AdaptiveVideo(dict(config, short_segments=True)).profiles:
-            short = camera.encoding_args(profile)
-            original = dict(profile)
-            del original["short_segments"]
+        for original in camera.AdaptiveVideo(config).profiles:
+            short = camera.encoding_args(dict(original, short_segments=True))
             normal = camera.encoding_args(original)
-            self.assertEqual(normal, camera.encoding_args(dict(profile, short_segments=False)))
+            self.assertEqual(normal, camera.encoding_args(dict(original, short_segments=False)))
             for option, value in (("-g", "20"), ("-force_key_frames", "expr:gte(t,n_forced*1)"),
                                   ("-hls_time", "1"), ("-hls_list_size", "8")):
                 normal[normal.index(option) + 1] = value
@@ -331,10 +330,30 @@ class Capture(unittest.TestCase):
             policy = camera.AdaptiveVideo(config)
             for t in range(seconds, 9, seconds):
                 self.assertEqual(policy.ack(t, seconds, seconds * .9, seconds, 0), t == 8)
-            self.assertEqual(policy.current["max_video_width"], 1280)
-            for t in range(seconds, 21, seconds):
-                self.assertEqual(policy.ack(t + 8, seconds, .2, seconds, 0), t == 20)
+            self.assertEqual(policy.current["max_video_width"], 2304 if seconds == 1 else 1280)
+            self.assertEqual(camera.segment_seconds(policy.current), 2)
+            for t in range(2, 21, 2):
+                self.assertEqual(policy.ack(t + 8, 2, .2, 2, 0), t == 20)
             self.assertIs(policy.current, config)
+
+    def test_slow_link_recovers_full_picture_before_short_fragments(self):
+        config = dict(MAIN, short_segments=True)
+        policy = camera.AdaptiveVideo(config)
+        self.assertTrue(policy.error(5))
+        self.assertEqual(camera.segment_seconds(policy.current), 2)
+        steps = []
+        for t in range(2, 81, 2):
+            if policy.ack(t, 2, .60, 2, 0):
+                steps.append((policy.current["max_video_width"], camera.segment_seconds(policy.current)))
+        self.assertEqual(steps, [(640, 2), (854, 2), (1280, 2), (2304, 2), (2304, 1)])
+        self.assertIs(policy.current, config)
+        # A failed probe at 1 s retains 2K. The 2 s transfer would fit,
+        # but doubling the fixed cost would consume the safety margin.
+        self.assertTrue(policy.lower("upload"))
+        for t in range(2, 121, 2):
+            self.assertFalse(policy.ack(t, 2, 1.4, 2, 0))
+        self.assertEqual(policy.current["max_video_width"], 2304)
+        self.assertEqual(camera.segment_seconds(policy.current), 2)
 
     def test_sustained_pressure_falls_back_then_recovers_after_jitter(self):
         policy = camera.AdaptiveVideo(MAIN)
@@ -471,12 +490,15 @@ class Capture(unittest.TestCase):
     @patch("unit_camera.relay")
     def test_failed_camera_start_uses_backup_and_bounded_reconnect(self, relay, clock):
         clock.monotonic.return_value = 1
-        relay.side_effect = [None] * 8 + [PermissionError()]
-        with self.assertRaises(PermissionError):
-            camera.serve(MAIN, "local.mp4")
-        self.assertEqual(relay.call_args_list[0].args[0]["rtsp"], MAIN["rtsp"])
-        self.assertTrue(all(c.args[0]["rtsp"].endswith("/stream2") for c in relay.call_args_list[1:]))
-        self.assertEqual([c.args[0] for c in clock.sleep.call_args_list], [2, 4, 8, 16, 30, 30, 30])
+        for short in (False, True):
+            relay.reset_mock()
+            clock.reset_mock()
+            relay.side_effect = [None] * 8 + [PermissionError()]
+            with self.assertRaises(PermissionError):
+                camera.serve(dict(MAIN, short_segments=short), "local.mp4")
+            self.assertEqual(relay.call_args_list[0].args[0]["rtsp"], MAIN["rtsp"])
+            self.assertTrue(all(c.args[0]["rtsp"].endswith("/stream2") for c in relay.call_args_list[1:]))
+            self.assertEqual([c.args[0] for c in clock.sleep.call_args_list], [2, 4, 8, 16, 30, 30, 30])
 
     def test_short_stalls_preserve_order_long_stalls_bound_backlog(self):
         self.assertEqual(camera.next_segment(playlist(8, 9, 10), 8), ("2.000", 9))
@@ -638,7 +660,7 @@ class Capture(unittest.TestCase):
     @patch("unit_camera.time")
     def test_minimum_profile_retries_within_one_segment(self, clock, proc, upload):
         policy = camera.AdaptiveVideo(MAIN)
-        policy.lower("outage", outage=True)
+        self.assertTrue(policy.error(4))
         clock.monotonic.return_value = 0
         proc.return_value.poll.side_effect = [None] * 6 + [0]
 
