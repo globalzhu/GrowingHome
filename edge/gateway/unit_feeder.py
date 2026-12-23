@@ -17,6 +17,7 @@ from urllib import error, parse, request
 
 from growinghome.devices import tuya
 from growinghome.devices.tuya import _connection, _read_dps, probe
+from unit_reconnect import TuyaReconnect
 
 
 POLL_SECONDS = 5
@@ -55,6 +56,17 @@ def pulse_seconds(raw):
             or not isinstance(raw.get("19"), str)):
         return None
     return INCHING.get(raw["19"])
+
+
+def _verify_address(device, control):
+    raw = probe(device)
+    if type(raw.get(str(device["dp"]))) is not bool:
+        return False
+    # Require the full control telemetry, including timer configuration.
+    # An ON or unsafe state must remain visible for STOP. Only the normal
+    # fresh read and pulse_seconds checks can authorize a subsequent feed.
+    return not control or (type(raw.get("7")) is int
+                           and all(type(raw.get(k)) is str for k in ("14", "17", "18", "19")))
 
 
 def _unique(pairs):
@@ -364,6 +376,7 @@ def _save_receipt(path, asset, receipt):
 def run(cfg, journal=None):
     device = device_settings(cfg)
     send = reporter(cfg)
+    reconnect = TuyaReconnect(cfg)
     failures = 0
     last_issue = None
     next_log = 0.0
@@ -372,12 +385,15 @@ def run(cfg, journal=None):
     receipt = _pending_receipt(pending, cfg["asset"]) if pending else None
     while True:
         issue = "设备读取失败"
+        reading = True
         try:
             # A switch reading gives no evidence of the quantity dispensed.
             raw = probe(device)
             on = raw.get(str(device["dp"]))
             if type(on) is not bool:
                 raise ValueError("Missing boolean feeder switch")
+            reading = False
+            reconnect.read_ok()
             issue = "云端上报失败"
             if cfg.get("control"):
                 pulse = pulse_seconds(raw)
@@ -408,11 +424,18 @@ def run(cfg, journal=None):
             else:
                 send(on)
                 delay = POLL_SECONDS
-        except Exception:
+        except Exception as exc:
             # Never include a driver or HTTP exception, pairing data or raw payload.
             delay = RETRY_SECONDS[min(failures, len(RETRY_SECONDS) - 1)]
             failures += 1
             now = time.monotonic()
+            if reading:
+                candidate = reconnect.read_failed(
+                    device, exc, now, lambda d: _verify_address(d, cfg.get("control")))
+                if candidate is not None:
+                    device = candidate
+                    delay = POLL_SECONDS
+                    issue = "已核对新局域网地址"
             if last_issue != issue or now >= next_log:
                 _log(f"喂食器{issue}，连续失败 {failures} 次，{delay} 秒后重新采集")
                 next_log = now + 300

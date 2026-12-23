@@ -146,6 +146,78 @@ class OutletControl(unittest.TestCase):
         self.assertIn("连续失败 9 次", log)
         self.assertRegex(log, r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00 ")
 
+    def test_readdress_verifies_all_sockets_then_reports_a_fresh_read_and_old_receipt(self):
+        old, new = "192.168.99.2", "192.168.99.17"
+        self.cfg.update(ip=old, version=3.5, local_key="private-localkey")
+        self.cfg["dps"]["switch_4"] = 104
+        cfg = dict(self.cfg, endpoint="https://fixture.invalid", device_id="test-id", key="private-token")
+        lan = Mock()
+        lan.rediscover_tuya.return_value = new
+        before = {"1": False, "2": True, "3": False, "104": False}
+        after = {**before, "104": True}
+        log = io.StringIO()
+        with (redirect_stderr(log), patch.dict(sys.modules, {"unit_lan": lan}),
+              patch("growinghome.devices.tuya.tinytuya") as sdk, patch("unit_power.api") as api,
+              patch("unit_power.time") as clock, patch("unit_power.execute", side_effect=OSError()) as command,
+              self.assertRaises(KeyboardInterrupt)):
+            strip = sdk.OutletDevice.return_value
+            strip.status.side_effect = [{"dps": before}, {"Err": "905"}, {"Err": "901"}, {"Err": "902"},
+                                        {"dps": before}, {"dps": after}, {"dps": before}]
+            api.side_effect = [(dict(self.cmd, id="once"), False), (None, False), (None, False)]
+            clock.monotonic.return_value = 100
+            clock.sleep.side_effect = [None] * 5 + [KeyboardInterrupt]
+            run(cfg)
+        lan.rediscover_tuya.assert_called_once_with(dict(device_id="test-id", ip=old, version=3.5))
+        self.assertEqual(cfg["ip"], old)
+        self.assertEqual([c.args for c in sdk.OutletDevice.call_args_list],
+                         [("test-id", ip, "private-localkey") for ip in [old] * 4 + [new] * 3])
+        strip.set_status.assert_not_called()
+        command.assert_called_once()
+        reports = [c.args[-1] for c in api.call_args_list]
+        self.assertEqual([r["states"][-1] for r in reports], [False, True, False])
+        self.assertEqual([r.get("receipt") for r in reports], [None, {"id": "once", "status": "unknown"}, None])
+        for secret in (old, new, "private", "test-id"):
+            self.assertNotIn(secret, log.getvalue())
+
+    def test_failed_address_validation_keeps_original_pairing_and_throttles_discovery(self):
+        old, new = "192.168.99.2", "192.168.99.17"
+        self.cfg.update(ip=old, version=3.5, local_key="private-localkey")
+        self.cfg["dps"]["switch_4"] = 104
+        cfg = dict(self.cfg, endpoint="https://fixture.invalid", device_id="test-id", key="private-token")
+        missing = {"1": False, "2": True, "3": False}
+        offline = TuyaReadError("private", "offline")
+        lan = Mock()
+        lan.rediscover_tuya.side_effect = [new, new, OSError("private")]
+        log = io.StringIO()
+        with (redirect_stderr(log), patch.dict(sys.modules, {"unit_lan": lan}),
+              patch("unit_power.probe") as probe, patch("unit_power.api", return_value=(None, False)) as api,
+              patch("unit_power.time") as clock, self.assertRaises(KeyboardInterrupt)):
+            probe.side_effect = [offline] * 3 + [missing, offline, offline, TuyaReadError("private", "session"),
+                                                 offline, {**missing, "104": False}]
+            clock.monotonic.side_effect = [0, 2, 7, 66, 67, 127, 130, 131]
+            clock.sleep.side_effect = [None] * 6 + [KeyboardInterrupt]
+            run(cfg)
+        self.assertEqual(lan.rediscover_tuya.call_count, 3)
+        self.assertEqual([c.args[0]["ip"] for c in probe.call_args_list],
+                         [old, old, old, new, old, old, new, old, old])
+        api.assert_called_once()
+        self.assertEqual(api.call_args.args[-1]["states"], [False, True, False, False])
+        self.assertNotIn("private", log.getvalue())
+
+    def test_no_rediscovery_for_hub_pins_legacy_protocol_or_cloud_failure(self):
+        self.cfg.update(ip="192.168.99.2", version=3.5, local_key="private-localkey")
+        good = {"1": False, "2": True, "3": False}
+        offline = TuyaReadError("private", "connect")
+        lan = Mock()
+        with patch.dict(sys.modules, {"unit_lan": lan}):
+            self.collect([offline, offline, good] * 3, [TimeoutError()] * 3)
+            self.collect([good] * 3, [TimeoutError()] * 3)
+            self.cfg["version"] = 3.3
+            self.collect([offline] * 5, [])
+            self.cfg.update(version=3.5, hub_token="private-hub")
+            self.collect([offline] * 5, [])
+        lan.rediscover_tuya.assert_not_called()
+
     def test_rejected_request_closes_response_stream(self):
         stream = io.BytesIO(b"private-content")
         opener = Mock()

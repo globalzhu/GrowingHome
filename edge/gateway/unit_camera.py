@@ -109,7 +109,7 @@ class Microphone:
     def feed(self):
         # Absorb short serial bursts without letting old audio accumulate.
         # RTSP setup and segment uploads can block independently of this clock.
-        packets = deque(maxlen=6)  # tolerate a 100 ms USB burst, cap delay at 120 ms
+        packets: deque[bytes] = deque(maxlen=6)  # tolerate a 100 ms USB burst, cap delay at 120 ms
         deadline = time.monotonic()
         frames = active = 0
         while not self.stop.wait(max(0, deadline - time.monotonic())):
@@ -607,17 +607,54 @@ def relay(config, fixture=None, adaptive=None, snapshots=None):
             video.close()
 
 
+def verified_camera(config, profile_change):
+    # An old lease can now belong to another device. With a pinned identity
+    # never give FFmpeg credentials until we have a matching local address.
+    if profile_change and config["camera_identity"]:
+        # An upload stall can coincide with an address change. Reuse the last
+        # verified endpoint only while the same hardware still owns it.
+        try:
+            from unit_lan import camera_address_current
+            if camera_address_current(config) is True:
+                return config["rtsp"]
+        except Exception:
+            pass  # Fall through to full discovery without logging SDK details.
+    delay = 2
+    while True:
+        try:
+            from unit_lan import rediscover_camera
+            rtsp = rediscover_camera(config) if config["camera_identity"] else None
+        except Exception:
+            # Discovery and import errors can contain addresses or secrets.
+            rtsp = None
+        if rtsp:
+            return rtsp
+        if delay == 2:
+            print("camera identity unconfirmed; waiting to reconnect", file=sys.stderr, flush=True)
+        time.sleep(delay)
+        delay = min(30, delay * 2)
+
+
 def serve(config, fixture=None):
     adaptive = AdaptiveVideo(config) if config.get("adaptive_video") is True else None
+    bound = not fixture and "camera_identity" in config
+    profile_change = False
     backoff = 2
     with snapshot_sender(config, fixture) as snapshots:
         while True:
+            if bound:
+                rtsp = verified_camera(config, profile_change)
+                if rtsp != config["rtsp"]:
+                    config = dict(config, rtsp=rtsp)
+                    adaptive = AdaptiveVideo(config) if adaptive else None
+                    print("paired camera address changed; reopening source", file=sys.stderr, flush=True)
             started = time.monotonic()
             if adaptive:
                 adaptive.reset()
             # On a profile change, close the previous RTSP connection before
             # starting the next one; epoch-based HLS sequences mark a discontinuity.
-            if relay(adaptive.current if adaptive else config, fixture, adaptive, snapshots):
+            profile_change = relay(adaptive.current if adaptive else config, fixture, adaptive, snapshots)
+            if profile_change:
                 backoff = 2
                 continue
             # Both original profiles use the same RTSP source.
@@ -626,8 +663,12 @@ def serve(config, fixture=None):
             if time.monotonic() - started >= 45:
                 backoff = 2
             time.sleep(backoff)
-            if adaptive:
+            if adaptive or bound:
                 backoff = min(30, backoff * 2)
+            if bound and adaptive:
+                # Both streams failed. Recheck the primary on the next cycle
+                # even if the camera reappears at the same address.
+                adaptive = AdaptiveVideo(config)
 
 
 if __name__ == "__main__":

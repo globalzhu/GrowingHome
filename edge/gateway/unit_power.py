@@ -9,6 +9,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 from urllib.parse import urlsplit
 
 from growinghome.devices.tuya import TuyaReadError, TuyaSwitch, probe
+from unit_reconnect import TuyaReconnect
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -68,6 +69,12 @@ def states(cfg):
     if dp is not None and type(raw.get(str(dp))) is bool:
         values.append(raw[str(dp)])
     return values
+
+
+def _verify_address(cfg):
+    # Existing S1–S3 readings may survive a missing S4. Before switching
+    # addresses, however, require all of the configured sockets.
+    return len(states(cfg)) == (4 if "switch_4" in cfg["dps"] else 3)
 
 
 # Never log a driver exception, its payload, a device identifier or a URL.
@@ -149,6 +156,7 @@ def execute(cfg, cmd):
 def run(cfg):
     if urlsplit(cfg["endpoint"]).scheme != "https":
         raise ValueError("HTTPS required")
+    reconnect = TuyaReconnect(cfg)
     receipt = None
     verified = None
     failures = 0
@@ -164,6 +172,7 @@ def run(cfg):
             reading = verified if verified is not None else states(cfg)
             verified = None  # Even after a failed upload, retry with a fresh reading.
             failures = 0
+            reconnect.read_ok()
             stage = "report"
             payload = {"device": cfg["device_id"], "states": reading, "at": int(time.time() * 1000),
                        "heatReady": heat_ready(cfg)}
@@ -197,17 +206,23 @@ def run(cfg):
                     if verified is not None:
                         continue  # Send this exact readback and receipt immediately.
         except Exception as exc:
+            now = time.monotonic()
             if stage == "read":
                 # Keep a pending receipt until a full read can accompany it.
                 # It must not force fast retries for the duration of an outage.
                 failures += 1
                 delay = READ_RETRY_SECONDS[min(failures, len(READ_RETRY_SECONDS)) - 1]
                 issue = _read_failure(exc)
+                candidate = reconnect.read_failed(cfg, exc, now, _verify_address)
+                if candidate is not None:
+                    cfg = candidate
+                    failures = 0
+                    delay = POLL_SECONDS
+                    issue = "已核对新局域网地址，等待重新采集"
             elif stage == "report":
                 issue = "云端拒绝上报" if isinstance(exc, HTTPError) and 400 <= exc.code < 500 else "云端上报失败"
             else:
                 issue = "开关操作结果不确定，等待回读"
-            now = time.monotonic()
             if not failed_cycles:
                 outage_start = now
             failed_cycles += 1

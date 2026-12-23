@@ -1,4 +1,5 @@
 import json
+from io import StringIO
 import os
 from pathlib import Path
 import re
@@ -499,6 +500,94 @@ class Capture(unittest.TestCase):
             self.assertEqual(relay.call_args_list[0].args[0]["rtsp"], MAIN["rtsp"])
             self.assertTrue(all(c.args[0]["rtsp"].endswith("/stream2") for c in relay.call_args_list[1:]))
             self.assertEqual([c.args[0] for c in clock.sleep.call_args_list], [2, 4, 8, 16, 30, 30, 30])
+
+    @patch("unit_camera.sys.stderr", new_callable=StringIO)
+    @patch("unit_camera.make_uploader")
+    @patch("unit_camera.relay")
+    @patch("unit_camera.time")
+    def test_pinned_camera_waits_for_a_match_before_opening_rtsp(self, clock, relay, upload, log):
+        old = "rtsp://fixture:secret@192.168.1.2/stream1"
+        new = old.replace(".2/", ".3/")
+        config = dict(MAIN, camera_identity="fixture-id", rtsp=old, adaptive_video=False)
+        lookup = Mock(side_effect=[OSError(old), None, None, None, None, None, new])
+        clock.sleep.side_effect = [None] * 6 + [AssertionError("unexpected retry")]
+        relay.side_effect = PermissionError("revoked")
+        with patch.dict("sys.modules", unit_lan=Mock(rediscover_camera=lookup)):
+            with self.assertRaisesRegex(PermissionError, "revoked"):
+                camera.serve(config)
+        self.assertEqual([c.args[0] for c in clock.sleep.call_args_list], [2, 4, 8, 16, 30, 30])
+        relay.assert_called_once()
+        self.assertEqual(relay.call_args.args[0], dict(config, rtsp=new))
+        self.assertEqual(config["rtsp"], old)
+        self.assertNotIn("secret", log.getvalue())
+        self.assertNotIn("fixture-id", log.getvalue())
+        self.assertNotIn("192.168.", log.getvalue())
+
+    @patch("unit_camera.make_uploader")
+    @patch("unit_camera.relay")
+    @patch("unit_camera.time")
+    def test_missing_discovery_module_or_empty_pin_never_uses_an_old_address(self, clock, relay, upload):
+        clock.sleep.side_effect = InterruptedError("stop")
+        for identity, module in (("fixture-id", None), (None, Mock()), ({}, Mock()), ("", Mock())):
+            with self.subTest(identity=identity), patch.dict("sys.modules", unit_lan=module):
+                with self.assertRaisesRegex(InterruptedError, "stop"):
+                    camera.serve(dict(MAIN, camera_identity=identity))
+        relay.assert_not_called()
+
+    @patch("unit_camera.make_uploader")
+    @patch("unit_camera.relay")
+    @patch("unit_camera.time")
+    def test_pinned_source_rechecks_hardware_on_profile_change_and_rebuilds_profiles(self, clock, relay, upload):
+        old = MAIN["rtsp"]
+        new = old.replace("cam.invalid", "new.invalid")
+        config = dict(MAIN, camera_identity="fixture-id", short_segments=True)
+        clock.monotonic.return_value = 1
+        clock.sleep.side_effect = [None, AssertionError("unexpected retry")]
+        lookup = Mock(side_effect=[old, new, new, new])
+        current = Mock(return_value=True)
+        # Profile switch, primary loss, new primary loss, backup loss, revocation.
+        relay.side_effect = [True, None, None, None, PermissionError()]
+        with patch.dict("sys.modules", unit_lan=Mock(rediscover_camera=lookup, camera_address_current=current)):
+            with self.assertRaises(PermissionError):
+                camera.serve(config)
+        current.assert_called_once_with(config)
+        self.assertEqual([c.args[0]["rtsp"] for c in relay.call_args_list],
+                         [old, old, new, new.replace("/stream1", "/stream2"), new])
+        self.assertEqual([c.args[0]["rtsp"] for c in lookup.call_args_list], [old, old, new, new])
+        self.assertEqual(config["rtsp"], old)
+        clock.sleep.assert_called_once_with(2)
+
+    @patch("unit_camera.make_uploader")
+    @patch("unit_camera.relay")
+    @patch("unit_camera.time")
+    def test_profile_change_needs_full_discovery_if_hardware_check_is_inconclusive(self, clock, relay, upload):
+        config = dict(MAIN, camera_identity="fixture-id")
+        old = config["rtsp"]
+        new = old.replace("cam.invalid", "new.invalid")
+        for check in (Mock(return_value=False), Mock(side_effect=OSError("offline")), None):
+            with self.subTest(check=check):
+                lookup = Mock(side_effect=[old, None, new])
+                module = Mock(spec=["rediscover_camera"], rediscover_camera=lookup)
+                if check is not None:
+                    module.camera_address_current = check
+                relay.reset_mock()
+                relay.side_effect = [True, PermissionError()]
+                clock.sleep.side_effect = [None, AssertionError("unexpected retry")]
+                with patch.dict("sys.modules", unit_lan=module):
+                    with self.assertRaises(PermissionError):
+                        camera.serve(config)
+                self.assertEqual(lookup.call_count, 3)
+                self.assertEqual([c.args[0]["rtsp"] for c in relay.call_args_list], [old, new])
+
+    @patch("unit_camera.make_uploader")
+    @patch("unit_camera.relay", side_effect=PermissionError())
+    def test_fixture_and_unpinned_source_do_not_discover(self, relay, upload):
+        lookup = Mock()
+        with patch.dict("sys.modules", unit_lan=Mock(rediscover_camera=lookup)):
+            for config, fixture in ((MAIN, None), (dict(MAIN, camera_identity="fixture-id"), "local.mp4")):
+                with self.assertRaises(PermissionError):
+                    camera.serve(config, fixture)
+        lookup.assert_not_called()
 
     def test_short_stalls_preserve_order_long_stalls_bound_backlog(self):
         self.assertEqual(camera.next_segment(playlist(8, 9, 10), 8), ("2.000", 9))

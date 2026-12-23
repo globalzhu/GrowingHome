@@ -177,6 +177,53 @@ class FeederControl(unittest.TestCase):
     def execute(self, cmd=FEED, pulse=1):
         return feeder.execute(self.device, cmd, pulse, self.journal)
 
+    @patch("unit_feeder.reporter")
+    def test_address_change_recovers_pending_receipt_without_replaying_feed(self, reporter):
+        pending = Path(str(self.journal) + ".receipt")
+        receipt = dict(id=FEED["id"], status="off", timing=dict(onAt=100100, offAt=101100, durationMs=1000))
+        feeder._save_receipt(pending, CONTROL["asset"], receipt)
+        new = "192.168.80.44"
+        lan = SimpleNamespace(rediscover_tuya=MagicMock(return_value=new))
+        self.reader.status.side_effect = [{"Err": "901"}, {"Err": "905"}, {"Err": "902"},
+                                          {"dps": READY}, {"dps": {**READY, "1": True}}, {"dps": READY}]
+        self.clock.sleep.side_effect = [None] * 4 + [KeyboardInterrupt]
+        send = reporter.return_value
+        send.return_value = (None, False)
+        log = io.StringIO()
+        with (patch.dict(sys.modules, {"unit_lan": lan}), redirect_stderr(log),
+              self.assertRaises(KeyboardInterrupt)):
+            feeder.run(CONTROL, self.journal)
+        lan.rediscover_tuya.assert_called_once_with(
+            dict(ip=CONTROL["ip"], device_id=CONTROL["device_id"], version=3.5))
+        self.assertEqual([c.args for c in self.sdk.OutletDevice.call_args_list],
+                         [(CONTROL["device_id"], ip, CONTROL["local_key"]) for ip in [CONTROL["ip"]] * 3 + [new] * 3])
+        self.assertEqual([c.args[0] for c in self.clock.sleep.call_args_list], [5, 10, 5, 5, 5])
+        self.assertEqual(send.call_args_list, [call(True, None, receipt), call(False, 1, None)])
+        self.assertFalse(pending.exists())
+        self.assertFalse(self.journal.exists())
+        self.sdk.Device.assert_not_called()
+        self.reader.set_status.assert_not_called()
+        for secret in (new, CONTROL["ip"], CONTROL["device_id"], CONTROL["local_key"], CONTROL["key"]):
+            self.assertNotIn(secret, log.getvalue())
+
+    @patch("unit_feeder.reporter")
+    def test_incomplete_candidate_keeps_old_address_and_cloud_timeouts_never_rediscover(self, reporter):
+        new = "192.168.80.44"
+        lan = SimpleNamespace(rediscover_tuya=MagicMock(return_value=new))
+        self.reader.status.side_effect = [{"Err": "901"}] * 3 + [{"dps": {"1": False}}] + [{"dps": READY}] * 4
+        self.clock.sleep.side_effect = [None] * 6 + [KeyboardInterrupt]
+        self.clock.monotonic.side_effect = [0, 5, 15, 60, 80, 120, 140, 180, 200, 240, 241]
+        reporter.return_value.side_effect = [TimeoutError()] * 3 + [(None, False)]
+        with (patch.dict(sys.modules, {"unit_lan": lan}), redirect_stderr(io.StringIO()),
+              self.assertRaises(KeyboardInterrupt)):
+            feeder.run(CONTROL, self.journal)
+        lan.rediscover_tuya.assert_called_once()
+        self.assertEqual([c.args[1] for c in self.sdk.OutletDevice.call_args_list],
+                         [CONTROL["ip"]] * 3 + [new] + [CONTROL["ip"]] * 4)
+        self.assertEqual(reporter.return_value.call_args_list, [call(False, 1, None)] * 4)
+        self.sdk.Device.assert_not_called()
+        self.reader.set_status.assert_not_called()
+
     def test_only_known_inching_format_and_fully_safe_state(self):
         self.assertEqual(feeder.pulse_seconds(READY), 1)
         self.assertEqual(feeder.pulse_seconds({**READY, "19": "AQAe"}), 30)
