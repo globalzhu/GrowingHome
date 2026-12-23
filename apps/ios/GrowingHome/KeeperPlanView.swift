@@ -78,8 +78,10 @@ struct KeeperPlanView: View {
       }
       .sheet(item: $editor) { kind in
         if kind == .smart, let plan, let painted = plan.painted {
-          KeeperSmartEditor(plan: plan, painted: painted) { edit in
-            await change(edit, for: plan)
+          KeeperSmartEditor(plan: plan, painted: painted, check: {
+            await recheckSmart(plan)
+          }) { edit in
+            await saveSmart(edit, for: plan)
           }
         } else if let plan {
           KeeperPlanEditor(pet: pet, token: token, plan: plan, submit: { edit in
@@ -258,6 +260,9 @@ struct KeeperPlanView: View {
       if let expectedKit, fresh?.kit != expectedKit || fresh?.painted?.canEdit != true {
         plan = nil; unavailable = "直播间或认养权限已变化，请重新进入设备面板。"; return
       }
+      if quiet, fresh?.revision != plan?.revision || fresh?.pending?.id != plan?.pending?.id {
+        notice = nil
+      }
       plan = fresh; unavailable = nil
     } catch {
       guard request == id, !Task.isCancelled else { return }
@@ -270,6 +275,72 @@ struct KeeperPlanView: View {
     editor = nil
     await refresh()
     notice = message
+  }
+
+  // Keep the form open for recoverable errors. Never apply a draft against
+  // different devices, a different revision or someone else's pending edit.
+  private func recheckSmart(_ source: KeeperPlan, submitted: KeeperPlan.Edit? = nil) async -> String? {
+    do {
+      guard let fresh = try await PetService.shared.keeperPlan(pet: pet, token: token, channel: room),
+            fresh.kit == source.kit, fresh.painted?.canEdit == true else {
+        editor = nil; plan = nil; unavailable = "单元或授权已变化，请重新进入计划。"
+        return nil
+      }
+      plan = fresh
+      if fresh.pending != nil || fresh.revision != source.revision ||
+         fresh.painted?.token != source.painted?.token || fresh.approvalToken != source.approvalToken ||
+         fresh.canEnable != source.canEnable {
+        editor = nil
+        if fresh.pending != nil {
+          notice = "变更待认养人确认，当前安排不变。"
+        } else if case .smart(let draft, let settings, let start) = submitted,
+                  fresh.revision == source.revision + 1, fresh.draft == draft, fresh.smart == settings,
+                  fresh.enabled == (start && settings.automatic) {
+          notice = fresh.smartReceipt(start: start)
+        } else {
+          notice = "云端计划或设备已变化，请核对当前安排后再调整。"
+        }
+        return nil
+      }
+      return submitted == nil ? nil : "尚未查到这次变更，编辑内容已保留。请重新核对后再提交。"
+    } catch PetService.Issue.api("FORBIDDEN"), PetService.Issue.api("SIGN_IN") {
+      await reloadChanged("登录或授权已变化，请重新进入计划。")
+      return nil
+    } catch {
+      return "暂时无法核对云端状态。编辑内容已保留，请联网后重新核对。"
+    }
+  }
+
+  private func saveSmart(_ edit: KeeperPlan.Edit, for source: KeeperPlan) async -> String? {
+    guard case .smart(_, _, let start) = edit, !busy, plan?.kit == source.kit,
+          plan?.revision == source.revision else { return "计划状态已变化，请重新核对。" }
+    request = UUID(); notice = nil; saving = true
+    defer { saving = false }
+    do {
+      guard let updated = try await PetService.shared.changePlan(
+        pet: pet, token: token, plan: source, edit: edit, channel: room
+      ), updated.kit == source.kit else {
+        return await recheckSmart(source, submitted: edit)
+      }
+      editor = nil
+      plan = updated
+      notice = updated.smartReceipt(start: start)
+      return nil
+    } catch {
+      switch error {
+      case PetService.Issue.api("INPUT"), PetService.Issue.api("FEEDER_GAP"), PetService.Issue.api("FEEDER_PLAN"):
+        return "未保存。请核对投喂份数、时间间隔和共享备注。"
+      case PetService.Issue.api("POWER_STALE"), PetService.Issue.api("FEEDER_UNSAFE"), PetService.Issue.api("FEEDER_STALE"):
+        return "未启用。请重新核对设备读数和喂食设置，编辑内容已保留。"
+      case PetService.Issue.api("SLOW_DOWN"): return "提交过于频繁，请稍后重新核对。"
+      case PetService.Issue.api("FORBIDDEN"), PetService.Issue.api("SIGN_IN"):
+        await reloadChanged("登录或授权已变化，请重新进入计划。")
+        return nil
+      default:
+        // A timed-out POST may already have committed. Read back, never replay.
+        return await recheckSmart(source, submitted: edit)
+      }
+    }
   }
   private func observe(_ plan: KeeperPlan) async {
     assessing = true; analysisError = nil
@@ -304,11 +375,11 @@ struct KeeperPlanView: View {
       }
       plan = updated
       switch edit {
-      case .approve(let pending) where pending.automatic && pending.smart?.automatic == false:
-        notice = updated.pending != nil ? "等待其他认养人同意，原计划继续有效。" : "已切换为全手动，定时喂食已停止。"
-      case .smart(_, let smart, true) where !smart.automatic:
-        notice = updated.pending != nil ? "等待其他认养人同意，原计划继续有效。" : "已切换为全手动，定时喂食已停止。"
-      case .save, .adopt, .reset, .approve, .smart:
+      case .approve(let pending) where pending.smart != nil:
+        notice = updated.smartReceipt(start: pending.automatic)
+      case .smart(_, _, let start):
+        notice = updated.smartReceipt(start: start)
+      case .save, .adopt, .reset, .approve:
         notice = updated.pending != nil ? "等待其他认养人同意，原计划继续有效。" :
           updated.enabled ? "计划已更新，自动执行已开启。" : "计划已保存，自动执行已暂停。"
       case .withdraw: notice = "变更已撤回，原计划继续有效。"

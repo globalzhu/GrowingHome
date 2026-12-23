@@ -373,7 +373,15 @@ import Vision
         let env = ProcessInfo.processInfo.environment
         let email = try XCTUnwrap(env["GH_TRIAL_" + role + "_EMAIL"])
         XCTAssertTrue(email.hasSuffix("@example.invalid"))
-        if !fromSheet { tapInViewport(guestEntry) }
+        if !fromSheet {
+            tapInViewport(guestEntry)
+            // On a cold simulator a first tap can leave the guest feed unchanged.
+            // Retry only the entry tap, never the actual sign-in request.
+            if !app.textFields["account.identifier"].waitForExistence(timeout: 4),
+               guestEntry.exists && guestEntry.isHittable {
+                tapInViewport(guestEntry)
+            }
+        }
         enter(app.textFields["account.identifier"],email)
         enter(app.secureTextFields["account.password"],try XCTUnwrap(env["GH_TRIAL_" + role + "_PASSWORD"]))
         app.buttons["account.submit"].tap()
@@ -1037,7 +1045,7 @@ import Vision
         expectValue(oxygen, "0")
         capture("smart-modes")
         func reveal(_ element: XCUIElement) {
-            for _ in 0..<5 {
+            for _ in 0..<7 {
                 if element.exists && element.isHittable { return }
                 point(0.45, 0.78).press(forDuration: 0.12, thenDragTo: point(0.45, 0.40),
                     withVelocity: .slow, thenHoldForDuration: 0.15)
@@ -1051,14 +1059,68 @@ import Vision
         XCTAssertFalse(day.isSelected)
         capture("smart-portions")
         let save = app.buttons["keeper.smart.save"]
+        let start = app.buttons["keeper.smart.start"]
         reveal(save)
-        XCTAssertFalse(app.buttons["keeper.smart.start"].isEnabled)
+        XCTAssertFalse(start.isEnabled)
+        XCTAssertTrue(save.isEnabled)
+        save.tap()
+        press("确认保存")
+        // The first request is dropped before commit. Keep the form and edits in place.
+        let recheck = app.buttons["keeper.smart.recheck"]
+        XCTAssertTrue(recheck.waitForExistence(timeout: 10))
+        XCTAssertFalse(save.isEnabled)
+        capture("smart-unconfirmed")
+        recheck.tap()
+        XCTAssertTrue(recheck.waitForNonExistence(timeout: 8))
+        reveal(save)
+        XCTAssertTrue(save.isEnabled)
         save.tap()
         press("确认保存")
         let notice = app.staticTexts["keeper.plan.notice"]
+        let status = app.staticTexts["keeper.smart.status"]
+        let independent = app.staticTexts["keeper.smart.independent"]
         XCTAssertTrue(notice.waitForExistence(timeout: 8))
         XCTAssertTrue(notice.label.contains("已保存"), notice.label)
+        XCTAssertTrue(notice.label.contains("未启用"), notice.label)
+        XCTAssertEqual(status.label, "已保存 · 未启用")
+        XCTAssertTrue(independent.label.contains("11:00") && independent.label.contains("17:00"), independent.label)
         capture("smart-saved")
+        try signalCamera("smart-saved")
+
+        tapInViewport(edit)
+        expectValue(oxygen, "0")
+        reveal(day)
+        XCTAssertFalse(day.isSelected)
+        reveal(save)
+        let lamp = app.switches["keeper.smart.lampCheck"].firstMatch
+        let meal = app.switches["keeper.smart.mealCheck"].firstMatch
+        XCTAssertEqual(lamp.value as? String, "0")
+        XCTAssertEqual(meal.value as? String, "0")
+        XCTAssertFalse(start.isEnabled)
+        lamp.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        expectValue(lamp, "1")
+        XCTAssertFalse(start.isEnabled)
+        meal.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        expectValue(meal, "1")
+        XCTAssertTrue(start.isEnabled)
+        capture("smart-confirmed")
+        start.tap()
+        press("确认启用")
+        XCTAssertTrue(notice.waitForExistence(timeout: 8))
+        XCTAssertTrue(notice.label.contains("已启用"), notice.label)
+        XCTAssertEqual(status.label, "已启用")
+        XCTAssertFalse(independent.exists)
+        capture("smart-enabled")
+
+        // Reopen the plan from the live room to verify a fresh read without a success notice.
+        app.navigationBars.buttons["关闭"].tap()
+        XCTAssertTrue(status.waitForNonExistence(timeout: 6))
+        tapInViewport(plan)
+        XCTAssertTrue(status.waitForExistence(timeout: 8))
+        XCTAssertEqual(status.label, "已启用")
+        XCTAssertFalse(independent.exists)
+        XCTAssertFalse(notice.exists)
+        capture("smart-reopened")
     }
 
     func testUnitPower() throws {

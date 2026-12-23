@@ -98,7 +98,20 @@ struct CareDaylight: View {
 struct CareAgenda: View {
   let plan: KeeperPlan
   private var automated: Bool { plan.painted != nil || plan.smart != nil }
-  private var items: [KeeperPlan.Item] { automated ? plan.tasks.filter { $0.mode != "人工" } : plan.tasks }
+  private var items: [KeeperPlan.Item] {
+    guard automated else { return plan.tasks }
+    return plan.tasks.filter { item in
+      guard item.mode == "设备自动" || item.mode == "按计划" else { return false }
+      if item.title.hasPrefix("喂食器") {
+        // An independent timer can remain active even with the smart plan paused.
+        guard let painted = plan.painted else { return plan.enabled }
+        guard let feeder = painted.feeder, feeder.ready, feeder.automatic else { return false }
+        return !feeder.linked || (plan.enabled && feeder.active && !painted.hold)
+      }
+      guard plan.enabled, plan.ready else { return false }
+      return !item.title.contains("晒背灯") || plan.painted?.baskReady != false
+    }
+  }
   @State private var expanded = Set<String>()
   @Environment(\.dynamicTypeSize) private var type
 
@@ -148,7 +161,7 @@ struct CareAgenda: View {
         Text("北京时间").font(.caption).foregroundStyle(PetPalette.secondary)
       }.padding(.bottom, 6)
       if automated && tasks.isEmpty {
-        Text("暂无自动任务").font(.subheadline).foregroundStyle(PetPalette.secondary)
+        Text("当前没有可执行的自动任务").font(.subheadline).foregroundStyle(PetPalette.secondary)
       }
       ForEach(tasks.indices, id: \.self) { index in
         if index > 0 { Divider() }

@@ -1,6 +1,21 @@
 import SwiftUI
 
 extension KeeperPlan {
+  func smartReceipt(start: Bool) -> String {
+    if pending != nil { return "变更已提交，等待认养人同意。当前安排不变。" }
+    if !enabled {
+      if start && smart?.automatic == false { return "已保存为全手动，设备定时已停止。" }
+      return "计划已保存，未启用自动执行。"
+    }
+    guard ready, online, smart?.devices.bask != true || painted?.baskReady == true else {
+      return "计划已保存，正在等待设备就绪。"
+    }
+    if smart?.feed == true && (painted?.hold == true || painted?.feeder?.active != true || painted?.feeder?.ready != true) {
+      return "计划已保存，自动投喂暂不可用。请核对喂食器状态。"
+    }
+    return "计划已保存并已启用，从下一个计划时间开始执行。"
+  }
+
   var manualFeedImpact: String {
     let allowed = painted?.feeder?.remote
     let grant = allowed == true ? "手喂沿用原授权。" :
@@ -15,7 +30,7 @@ extension KeeperPlan {
     let total = feeder?.dailyTarget(settings.portions) ?? "投喂时长待核实"
     if !start {
       let stopped = feeder?.linked == true ? "关联投喂会暂停。" : "独立定时喂食不变。"
-      let text = "只保存设置并暂停智能计划，灯和泵保持当前状态。" + stopped
+      let text = (enabled ? "保存后暂停自动执行。" : "只保存设置，暂不启用。") + "灯和泵保持当前状态。" + stopped
       return settings.feed ? total + "。\n" + text : text
     }
     var lines = ["仅自动项目按时执行，灯和泵不会立即切换。加热棒保持原状。"]
@@ -41,26 +56,36 @@ struct KeeperSmartOverview: View {
   private var settings: KeeperPlan.Smart { plan.smart ?? painted.recommended.smart }
   private var running: Bool { plan.smart != nil && plan.enabled }
   private var independent: Bool { painted.feeder?.automatic == true && painted.feeder?.linked == false }
+  private var waitingForStrip: Bool {
+    plan.enabled && (!plan.ready || (plan.smart?.devices.bask == true && !painted.baskReady))
+  }
+  private var waitingForFeeder: Bool {
+    running && settings.feed && (painted.hold || painted.feeder?.active != true || painted.feeder?.ready != true)
+  }
+  private var canResume: Bool { plan.smart != nil && settings.automatic && !plan.enabled && plan.canEnable }
   private var status: String {
-    if plan.smart == nil { return "推荐作息" }
-    if !settings.automatic { return independent ? "仅保存" : "全手动" }
-    if !running { return "已暂停" }
-    if !plan.ready || (settings.devices.bask && !painted.baskReady) { return "等待设备" }
-    if settings.feed && (painted.hold || painted.feeder?.active != true) { return "投喂未联动" }
+    if waitingForStrip { return "等待设备" }
+    if plan.smart == nil { return plan.enabled ? "原计划已启用" : "推荐 · 未应用" }
+    if !settings.automatic && !independent { return "全手动" }
+    if !running { return "已保存 · 未启用" }
+    if waitingForFeeder { return "投喂暂不可用" }
     return "已启用"
   }
 
-  private func line(_ symbol: String, _ name: String, _ automatic: Bool, _ value: String, _ reason: String) -> some View {
-    HStack(alignment: .top, spacing: 10) {
+  private func line(_ symbol: String, _ name: String, _ automatic: Bool, _ value: String, _ reason: String,
+                    available: Bool = true) -> some View {
+    let mode = plan.smart == nil ? "建议自动" : !running ? "待启用" : available ? "自动" : "暂不可用"
+    return HStack(alignment: .top, spacing: 10) {
       Image(systemName: symbol).font(.subheadline.bold()).foregroundStyle(PetPalette.accent)
         .frame(width: 34, height: 34).background(PetPalette.bar, in: Circle()).accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 5) {
         CareRow {
           Text(name).font(.subheadline.bold())
-          CareBadge(title: automatic ? "自动" : "手动", color: automatic ? PetPalette.positive : PetPalette.secondary)
+          CareBadge(title: automatic ? mode : "手动",
+                    color: automatic && running && available ? PetPalette.positive : PetPalette.secondary)
           if automatic { Text(value).font(.subheadline.weight(.semibold)).monospacedDigit() }
         }
-        if automatic {
+        if automatic && plan.smart == nil {
           Text(reason).font(.footnote).foregroundStyle(PetPalette.secondary)
         }
       }
@@ -76,28 +101,36 @@ struct KeeperSmartOverview: View {
             Text("\(plan.species) · \(plan.age) · 北京时间").font(.footnote).foregroundStyle(PetPalette.secondary)
           }
           Spacer(minLength: 2)
-          CareBadge(title: status, color: running ? PetPalette.positive : PetPalette.accent)
+          CareBadge(title: status, color: plan.enabled && !waitingForStrip && !waitingForFeeder
+                    ? PetPalette.positive : PetPalette.accent)
+            .accessibilityIdentifier("keeper.smart.status")
         }
-        if settings.devices.light { CareDaylight(draft: draft) }
-        if plan.smart == nil {
-          Text("推荐作息尚未应用。现有定时不变，详见下方「当前自动安排」。")
+        if plan.pending != nil {
+          Text("新安排待确认，当前安排不变。")
             .font(.footnote).foregroundStyle(PetPalette.secondary)
-        } else {
-          if independent {
-            Text("独立定时喂食仍在执行。应用所选模式后将替换或停止原定时。")
-              .font(.footnote).foregroundStyle(PetPalette.warning)
-          }
-          if running && (!plan.ready || (settings.devices.bask && !painted.baskReady)) {
-            Text(plan.reason).font(.footnote).foregroundStyle(PetPalette.warning)
+        } else if plan.smart == nil && plan.enabled {
+          Text("原计划继续执行，下方推荐方案尚未应用。")
+            .font(.footnote).foregroundStyle(PetPalette.secondary)
+        }
+        if waitingForStrip {
+          Text(plan.reason).font(.footnote).foregroundStyle(PetPalette.warning)
+        }
+        if independent, let feeder = painted.feeder {
+          Text((feeder.ready ? "独立定时喂食已启用 · " : "独立定时喂食待核实 · ") + feeder.schedule)
+            .font(.subheadline.bold()).monospacedDigit()
+            .foregroundStyle(feeder.ready ? PetPalette.leafInk : PetPalette.warning)
+            .accessibilityIdentifier("keeper.smart.independent")
+          if !feeder.ready {
+            Text(feeder.reason).font(.footnote).foregroundStyle(PetPalette.warning)
           }
         }
         if painted.canEdit && plan.pending == nil {
           Button(action: edit) {
-            Label("设置自动与手动",
+            Label(canResume ? "调整或启用计划" : "设置自动与手动",
                   systemImage: "slider.horizontal.3").frame(maxWidth: .infinity)
           }.buttonStyle(PetActionStyle()).accessibilityIdentifier("keeper.smart.edit")
         }
-        if running && plan.canEnable {
+        if plan.enabled && plan.canEnable {
           Button(action: pause) {
             Label("暂停自动执行", systemImage: "pause.fill").font(.subheadline.bold()).frame(maxWidth: .infinity, minHeight: 44)
           }.buttonStyle(.bordered).accessibilityIdentifier("keeper.plan.pause")
@@ -106,24 +139,31 @@ struct KeeperSmartOverview: View {
           startPoint: .topLeading, endPoint: .bottomTrailing), in: .rect(cornerRadius: 20))
 
       VStack(alignment: .leading, spacing: 12) {
-        CareHeading(plan.smart == nil ? "推荐方案与理由" : "已保存的设备模式", "sparkles")
-        line("fork.knife", "喂食器", settings.feed, settings.mealLabel(draft), painted.feedReason)
+        CareHeading(plan.smart == nil ? "推荐方案与理由" : running ? "当前计划" : "已保存的设备模式", "sparkles")
+        if settings.devices.light { CareDaylight(draft: draft) }
+        line("fork.knife", "喂食器", settings.feed, settings.mealLabel(draft), painted.feedReason,
+             available: !waitingForFeeder)
         if settings.feed {
           if let feeder = painted.feeder {
             Text(feeder.dailyTarget(settings.portions)).font(.footnote.bold()).foregroundStyle(PetPalette.leafInk)
-            if !feeder.ready || (running && !feeder.active) {
+            if !feeder.ready && !independent {
               Text(feeder.reason).font(.footnote).foregroundStyle(PetPalette.warning)
+            } else if waitingForFeeder && !independent {
+              Text("喂食器尚未与本计划联动。").font(.footnote).foregroundStyle(PetPalette.warning)
             }
           } else {
             Text("喂食器尚未配置，请联系管理员。").font(.footnote).foregroundStyle(PetPalette.warning)
           }
         }
         Divider()
-        line("lightbulb.fill", "照明灯", settings.devices.light, "\(draft.lightOn)–\(draft.lightOff)", painted.lightReason)
+        line("lightbulb.fill", "照明灯", settings.devices.light, "\(draft.lightOn)–\(draft.lightOff)", painted.lightReason,
+             available: plan.ready)
         Divider()
-        line("sun.max.fill", "晒背灯", settings.devices.bask, "\(settings.baskOn)–\(settings.baskOff)", painted.baskReason)
+        line("sun.max.fill", "晒背灯", settings.devices.bask, "\(settings.baskOn)–\(settings.baskOff)", painted.baskReason,
+             available: painted.baskReady)
         Divider()
-        line("bubbles.and.sparkles", "氧气泵", settings.devices.oxygen, "\(draft.oxygenAt) 按需开启", painted.oxygenReason)
+        line("bubbles.and.sparkles", "氧气泵", settings.devices.oxygen, "\(draft.oxygenAt) 按需开启", painted.oxygenReason,
+             available: plan.ready)
         Label("加热棒不参与计划。手动项目不生成任务。", systemImage: "shield.checkered")
           .font(.footnote.weight(.medium)).foregroundStyle(PetPalette.leafInk)
       }.frame(maxWidth: .infinity, alignment: .leading).petPanel()
@@ -134,7 +174,8 @@ struct KeeperSmartOverview: View {
 struct KeeperSmartEditor: View {
   let plan: KeeperPlan
   let painted: KeeperPlan.Painted
-  let submit: (KeeperPlan.Edit) async -> Void
+  let check: () async -> String?
+  let submit: (KeeperPlan.Edit) async -> String?
   @State private var draft: KeeperPlan.Draft
   @State private var settings: KeeperPlan.Smart
   @State private var lampChecked = false
@@ -142,11 +183,14 @@ struct KeeperSmartEditor: View {
   @State private var start = false
   @State private var confirming = false
   @State private var sending = false
+  @State private var checking = false
+  @State private var problem: String?
   @Environment(\.dismiss) private var dismiss
   @Environment(\.dynamicTypeSize) private var type
 
-  init(plan: KeeperPlan, painted: KeeperPlan.Painted, submit: @escaping (KeeperPlan.Edit) async -> Void) {
-    self.plan = plan; self.painted = painted; self.submit = submit
+  init(plan: KeeperPlan, painted: KeeperPlan.Painted, check: @escaping () async -> String?,
+       submit: @escaping (KeeperPlan.Edit) async -> String?) {
+    self.plan = plan; self.painted = painted; self.check = check; self.submit = submit
     _settings = State(initialValue: plan.smart ?? painted.recommended.smart)
     _draft = State(initialValue: plan.smart == nil ? painted.recommended.draft(note: plan.note) : plan.draft)
   }
@@ -154,11 +198,19 @@ struct KeeperSmartEditor: View {
     if draft.note.utf16.count > 180 { return "共享备注最多 180 字。" }
     return settings.issue(draft, feeder: painted.feeder)
   }
-  private var mayStart: Bool {
-    issue == nil && plan.startIssue(settings) == nil && (!settings.devices.bask || lampChecked) && (!settings.feed || mealChecked)
+  private var unchecked: Int {
+    (settings.devices.bask && !lampChecked ? 1 : 0) + (settings.feed && !mealChecked ? 1 : 0)
   }
-  private var saveLabel: String { "仅保存并暂停智能计划" }
-  private var startLabel: String { settings.automatic ? "应用所选模式" : "全部改为手动" }
+  private var mayStart: Bool { issue == nil && plan.startIssue(settings) == nil && unchecked == 0 }
+  private var saveLabel: String { plan.enabled ? "仅保存并暂停自动执行" : "仅保存，暂不启用" }
+  private var startLabel: String { settings.automatic ? "保存并启用" : "全部改为手动" }
+  private var saveImpact: String {
+    let feeder = painted.feeder
+    if let feeder, feeder.automatic && !feeder.linked {
+      return "仅保存不会改变独立喂食定时（\(feeder.schedule)）。"
+    }
+    return feeder?.linked == true ? "仅保存会暂停关联投喂，灯和泵保持当前状态。" : "仅保存不会执行新定时，灯和泵保持当前状态。"
+  }
   private var confirmMessage: String {
     var lines = [plan.unit + " · 北京时间", settings.summary(draft), plan.smartImpact(settings, start: start)]
     if plan.requiresConsent { lines.append("需所有认养人同意后生效。") }
@@ -191,7 +243,7 @@ struct KeeperSmartEditor: View {
       .navigationTitle("调整智能饲养计划").navigationBarTitleDisplayMode(.inline)
       .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(sending) } }
       .confirmationDialog(start ? startLabel : saveLabel, isPresented: $confirming, titleVisibility: .visible) {
-        Button(start ? "确认应用" : "确认保存") { commit() }
+        Button(start ? (settings.automatic ? "确认启用" : "确认全部手动") : "确认保存") { commit() }
         Button("再看看", role: .cancel) {}
       } message: {
         Text(confirmMessage)
@@ -320,7 +372,7 @@ struct KeeperSmartEditor: View {
       if let feeder = painted.feeder {
         Text("当前 · " + feeder.schedule + (feeder.duration.map { " · 目标 " + $0 } ?? "")).font(.footnote.bold())
       }
-      Text("启用后将替换原投喂安排，关闭远程手喂。请勿额外加餐。")
+      Text("保存并启用后，将改用上方定时并关闭远程手喂。")
         .font(.footnote).foregroundStyle(PetPalette.warning)
     }.petPanel()
   }
@@ -329,37 +381,60 @@ struct KeeperSmartEditor: View {
     VStack(alignment: .leading, spacing: 12) {
       TextField("共享备注（选填）", text: $draft.note, axis: .vertical).lineLimit(1...5).petPanel()
       if let issue { Text(issue).font(.footnote.bold()).foregroundStyle(PetPalette.danger) }
-      if let reason = plan.startIssue(settings) {
+      if let problem {
+        Label(problem, systemImage: "exclamationmark.circle").font(.subheadline).foregroundStyle(PetPalette.warning)
+          .accessibilityIdentifier("keeper.smart.problem")
+      } else if let reason = plan.startIssue(settings) {
         Label(reason, systemImage: "exclamationmark.circle").font(.footnote).foregroundStyle(PetPalette.warning)
-      } else if settings.devices.bask || settings.feed {
+      }
+      if problem != nil || (plan.canEnable && plan.startIssue(settings) != nil) {
+        Button(action: recheck) {
+          Label("重新核对云端计划和设备", systemImage: "arrow.clockwise")
+            .font(.subheadline.bold()).frame(minHeight: 44)
+        }.accessibilityIdentifier("keeper.smart.recheck")
+      }
+      if plan.startIssue(settings) == nil && (settings.devices.bask || settings.feed) {
         VStack(alignment: .leading, spacing: 12) {
+          HStack {
+            Text("启用前确认").font(.headline)
+            Spacer()
+            CareBadge(title: unchecked == 0 ? "已确认" : "还差 \(unchecked) 项",
+                      color: unchecked == 0 ? PetPalette.positive : PetPalette.warning)
+              .accessibilityIdentifier("keeper.smart.remaining")
+          }
           if settings.devices.bask {
             Toggle("已核对晒台温度、灯具位置和本地过热关断保护", isOn: $lampChecked)
               .accessibilityIdentifier("keeper.smart.lampCheck")
           }
           if settings.feed, let duration = painted.feeder?.duration {
-            Toggle("已称量每次 \(duration)、每天 \(settings.portions) 份的总量，适合本缸", isOn: $mealChecked)
+            Toggle("已称量每次 \(duration)、每个投喂日 \(settings.portions) 份的总量，适合本缸", isOn: $mealChecked)
               .accessibilityIdentifier("keeper.smart.mealCheck")
           }
-        }.font(.subheadline).petPanel()
+        }.font(.subheadline).tint(PetPalette.positive).petPanel()
       }
       if plan.canEnable {
         Button { start = true; confirming = true } label: {
           Text(startLabel).frame(maxWidth: .infinity)
-        }.buttonStyle(PetActionStyle()).disabled(!mayStart).accessibilityIdentifier("keeper.smart.start")
+        }.buttonStyle(PetActionStyle()).disabled(!mayStart || problem != nil).accessibilityIdentifier("keeper.smart.start")
       }
       Button { start = false; confirming = true } label: {
         Text(saveLabel).frame(maxWidth: .infinity, minHeight: 36)
-      }.buttonStyle(.bordered).disabled(issue != nil).accessibilityIdentifier("keeper.smart.save")
-      Text("仅保存会暂停智能计划，独立定时喂食不变。灯和泵保持当前状态。").font(.footnote).foregroundStyle(PetPalette.secondary)
-      if sending { ProgressView("正在提交…") }
+      }.buttonStyle(.bordered).disabled(issue != nil || problem != nil).accessibilityIdentifier("keeper.smart.save")
+      Text(saveImpact).font(.footnote).foregroundStyle(PetPalette.secondary)
+      if sending { ProgressView(checking ? "正在核对…" : "正在提交…") }
     }
   }
 
+  private func recheck() {
+    guard !sending else { return }
+    sending = true; checking = true
+    Task { problem = await check(); checking = false; sending = false }
+  }
+
   private func commit() {
-    guard !sending, issue == nil, !start || mayStart else { return }
+    guard !sending, problem == nil, issue == nil, !start || mayStart else { return }
     sending = true
     let edit = KeeperPlan.Edit.smart(draft, settings, start: start)
-    Task { await submit(edit); sending = false }
+    Task { problem = await submit(edit); sending = false }
   }
 }

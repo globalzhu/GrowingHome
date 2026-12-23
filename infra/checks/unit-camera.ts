@@ -19,7 +19,7 @@ import {
 import { equipment } from "../../services/api/equipment";
 import { unitKits } from "../../services/api/unit-kits";
 import { powerAdmin } from "../../services/api/unit-power";
-import { feederReport } from "../../services/api/unit-feeder";
+import { feederMonitor, feederReport } from "../../services/api/unit-feeder";
 import { server } from "../../services/api/server";
 import { inviteDigest } from "../../services/api/mobile-trial";
 
@@ -40,11 +40,15 @@ const origin = "https://petgrowing.com",
   asset = "GH-005-0001",
   waterAsset = "GH-015-0001";
 const tmp = await mkdtemp(join(tmpdir(), "unit-live-"));
+// All the smart fixture's feeding and lighting slots are on the hour.
+// Start the isolated clock at :10, advancing normally for freshness and HLS.
+const hour = 3_600_000;
+const clockOffset = smart ? (hour + 10 * 60_000 - Date.now() % hour) % hour : 0;
 const db = await database(),
   env: Runtime = {
     local: false,
     singleRoom: true,
-    now: Date.now,
+    now: () => Date.now() + clockOffset,
     secret: nonce(),
     staffKeys: { admin },
     mediaBase: "",
@@ -57,7 +61,7 @@ function fixtureAdmin(sql: Context["sql"]): Context {
   return {
     sql,
     env,
-    now: Date.now(),
+    now: env.now(),
     staff: { actor: "admin" },
     params: {},
     query: {},
@@ -159,7 +163,7 @@ await db.tx(async (sql) => {
   );
   await sql(
     "insert into gh_trial_invites(digest,expires_ms,remaining,code_id) values($1,$2,1,$3)",
-    [inviteDigest(invite), Date.now() + 3600000, uuid()],
+    [inviteDigest(invite), env.now() + 3600000, uuid()],
   );
 });
 const app = await server(db, env, tmp, { staffOrigin: origin, mobile: true });
@@ -172,9 +176,17 @@ const simulatorTickets = new Set<string>();
 const simulatorPlaylists = new Set<string>();
 const second = gestures ? { kit: uuid(), channel: uuid(), asset: "GH-005-0002" } : undefined;
 let switchAttempts = 0;
+let smartSubmissions = 0;
 const switchWaitMs: number[] = [];
 const bridge = createServer((req, res) => {
   const path = (req.url ?? "/").replace("/trial-check/" + fixture, "");
+  const planAttempt = smart && req.method === "POST" && path === "/app/v1/keeper/plan" ? ++smartSubmissions : 0;
+  // First save never reaches the backend. Only an explicit retry may save it.
+  if (planAttempt === 1) {
+    req.resume();
+    res.writeHead(502, { "x-trial-fixture": fixture }).end();
+    return;
+  }
   // Count even rejected commands: a disabled control must send nothing.
   if (req.method === "POST" && path.split("?")[0] === "/app/v1/unit-power/switch") {
     switchAttempts++;
@@ -227,6 +239,13 @@ const bridge = createServer((req, res) => {
     backend + path,
     { method: req.method, headers: { ...req.headers, host: "petgrowing.com" } },
     (r) => {
+      // Lose the acknowledgement after the server commits activation.
+      // The app must read back the enabled plan without submitting it twice.
+      if (planAttempt === 3 && r.statusCode === 200) {
+        r.resume();
+        res.writeHead(502, { "x-trial-fixture": fixture }).end();
+        return;
+      }
       if (playlist && r.statusCode === 200) {
         simulatorTickets.add(playlist[1]);
         simulatorPlaylists.add(playlist[2]);
@@ -326,6 +345,10 @@ let edge: ReturnType<typeof spawn> | undefined;
 const exec = promisify(execFile),
   ffmpeg = process.env.FFMPEG ?? "ffmpeg";
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const independentFeeding = {
+  seconds: 0.5, dailyLimit: 6, minGapMinutes: 0, weekdays: [1,2,3,4,5,6,7],
+  times: ["11:00", "17:00"], automatic: true, remote: true, reserveAutomatic: true,
+};
 // Isolated outlet simulator. Exercise the regular grant, queue and edge
 // readback path without any gateway credentials or device network calls.
 async function powerFixture(adopter: string) {
@@ -370,10 +393,7 @@ async function powerFixture(adopter: string) {
     feederKey = pair.key;
     await feederReport(sql, "Bearer " + feederKey, sample(c.now), c.now);
     await powerAdmin("unitPowerFeederAction", { ...c, body: {
-      kind: "save", revision: 0, request: uuid(), confirmed: true, plan: {
-        seconds: 0.5, dailyLimit: 6, minGapMinutes: 0, weekdays: [1,2,3,4,5,6,7],
-        times: [], automatic: false, remote: true,
-      },
+      kind: "save", revision: 0, request: uuid(), confirmed: true, plan: independentFeeding,
     }});
   });
   function sample(at: number) {
@@ -387,7 +407,7 @@ async function powerFixture(adopter: string) {
   let pollError: unknown;
   async function poll(wait: boolean) {
     // A local command and its readback can occur in the same millisecond.
-    const at = Math.max(lastAt + 1, Date.now());
+    const at = Math.max(lastAt + 1, env.now());
     lastAt = at;
     if (feederKey) await db.tx(sql => feederReport(sql, "Bearer " + feederKey, sample(at), at));
     const response = await fetch(base + "/app/v1/power-edge", {
@@ -407,12 +427,12 @@ async function powerFixture(adopter: string) {
       assert.equal(command, null, "A wake must request a fresh reading before dispatch");
       wakes++;
     } else if (command) {
-      assert.ok(command.expires > Date.now());
+      assert.ok(command.expires > env.now());
       states[command.outlet - 1] = command.on;
       receipt = { id: command.id, status: "confirmed" };
-    } else if (wait && Date.now() < at + 5000) {
+    } else if (wait && env.now() < at + 5000) {
       // Preserve the idle interval if an older handler ignores the wait header.
-      await pause(at + 5000 - Date.now());
+      await pause(at + 5000 - env.now());
     }
   }
   async function start() {
@@ -567,6 +587,32 @@ async function checkCamera() {
   if (smart) {
     await db.tx(sql => sql("update gh_trial_pets set adopter=$1 where id in ('razor','sibling')", [home.me.id]));
     const power = await powerFixture(home.me.id);
+    const checkPlan = (enabled: boolean) => db.tx(async sql => {
+      const [saved] = await sql("select data,enabled_by from gh_keeper_plans where kit_id=$1", [unit]);
+      assert.equal(saved.enabled_by, enabled ? home.me.id : null);
+      const times = ["10:00", "12:00", "14:00", "16:00"];
+      const weekdays = [1,2,3,4,5,6];
+      assert.deepEqual([saved.data.mealAt, ...saved.data.smart.extraTimes], times);
+      assert.deepEqual(saved.data.smart.weekdays, weekdays);
+      assert.deepEqual(saved.data.smart.devices, {light:true,bask:true,oxygen:false});
+      assert.equal(saved.data.smart.feed, true);
+      const feeder = await feederMonitor(sql, unit, env.now());
+      assert.ok(feeder);
+      assert.equal(feeder.control.linked, enabled);
+      assert.equal(feeder.control.active, enabled);
+      assert.deepEqual(feeder.control.plan, enabled ? {
+        ...independentFeeding, times, weekdays, dailyLimit: 4, minGapMinutes: 60, remote: false,
+      } : independentFeeding);
+      assert.deepEqual(await sql("select id from gh_feeder_runs where kit_id=$1", [unit]), []);
+      assert.equal(switchAttempts, 0);
+    });
+    let checkedDraft = false;
+    roomStep = async step => {
+      assert.equal(step, "smart-saved");
+      assert.equal(smartSubmissions, 2);
+      await checkPlan(false);
+      checkedDraft = true;
+    };
     edge = start();
     await onAir();
     await power.start();
@@ -574,14 +620,10 @@ async function checkCamera() {
       const run = await launchUI("testSmartCare");
       const [result] = await once(run, "exit");
       assert.equal(result, 0);
-      const [saved] = await db.tx(sql => sql("select data,enabled_by from gh_keeper_plans where kit_id=$1", [unit]));
-      assert.equal(saved.enabled_by, null);
-      assert.deepEqual([saved.data.mealAt, ...saved.data.smart.extraTimes], ["10:00","12:00","14:00","16:00"]);
-      assert.deepEqual(saved.data.smart.weekdays, [1,2,3,4,5,6]);
-      assert.deepEqual(saved.data.smart.devices, {light:true,bask:true,oxygen:false});
-      assert.equal(saved.data.smart.feed, true);
-      assert.equal(switchAttempts, 0);
-      console.log("PASS adopter chose manual oxygen, kept automatic feeding and lamps, edited the weekdays and saved without arming hardware");
+      assert.ok(checkedDraft);
+      assert.equal(smartSubmissions, 3);
+      await checkPlan(true);
+      console.log("PASS draft kept independent timers; enabling linked four portions, automatic lamps and manual oxygen without immediate commands");
     } finally {
       assert.deepEqual((await power.close()).requests, []);
     }
