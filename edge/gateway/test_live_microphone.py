@@ -93,6 +93,30 @@ class MicrophoneStream(unittest.TestCase):
             with self.subTest(segment_seconds=seconds):
                 self.check_audio_recovery(seconds)
 
+    def test_slow_video_reads_do_not_inject_silence_into_buffered_pcm(self):
+        # Deliver a continuous mic tone in advance. Video throttling changes
+        # when FFmpeg can read the pipe, never the duration of those samples.
+        config = dict(audio=True, esp32_audio_socket="/fixture/mic.sock",
+                      esp32_denoise="hum", short_segments=True)
+        packet = struct.pack("<320h", *(round(9000 * math.sin(i * math.pi / 8)) for i in range(320)))
+        with tempfile.TemporaryDirectory() as root:
+            subprocess.run(
+                [FFMPEG, "-nostdin", "-v", "error", "-readrate", "0.75", "-f", "lavfi", "-i",
+                 "testsrc2=s=320x180:r=15", *camera.PCM_INPUT, "-t", "6", *camera.encoding_args(config)],
+                cwd=root, input=packet * 400, check=True, timeout=20)
+            parts = sorted(Path(root).glob("part-*.ts"))
+            self.assertEqual(len(parts), 6)
+            samples = self.decode_audio([p.read_bytes() for p in parts])
+        self.assertAlmostEqual(len(samples) / 16000, 6, delta=.15)
+        for start in range(1600, 6 * 16000 - 1600, 320):
+            self.assertGreater(amplitude(samples[start:start + 320], 1000), 5000)
+
+    def decode_audio(self, segments):
+        raw = subprocess.run([FFMPEG, "-v", "error", "-i", "pipe:0", "-map", "0:a:0",
+                              "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1"],
+                             input=b"".join(segments), stdout=subprocess.PIPE, check=True, timeout=10)
+        return array.array("h", raw.stdout)
+
     def check_audio_recovery(self, seconds):
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder, "camera.mp4")
@@ -135,10 +159,7 @@ class MicrophoneStream(unittest.TestCase):
                 done.set()
                 worker.join()
             self.assertFalse(os.path.lexists(path))
-            raw = subprocess.run([FFMPEG, "-v", "error", "-i", "pipe:0", "-map", "0:a:0",
-                                  "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1"],
-                                 input=b"".join(segments), stdout=subprocess.PIPE, check=True, timeout=10)
-            samples = array.array("h", raw.stdout)
+            samples = self.decode_audio(segments)
             self.assertAlmostEqual(len(samples) / 16000, 8, delta=.15)
             # Each block contains 100 cycles of the camera tone or 250 cycles of the mic.
             blocks = [samples[i:i + 4000] for i in range(0, len(samples) - 3999, 4000)]

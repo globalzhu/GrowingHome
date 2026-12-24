@@ -34,12 +34,13 @@ class Esp32Audio(unittest.TestCase):
         self.config = dict(MAIN, audio=True, esp32_audio_socket=str(self.path))
 
     def test_camera_audio_is_separate_and_never_a_fallback(self):
+        self.assertNotIn("-use_wallclock_as_timestamps", camera.PCM_INPUT)
         self.assertIn("0:a:0?", camera.encoding_args(dict(MAIN, audio=True)))
         for conf in (self.config, dict(self.config, esp32_denoise=False),
                      dict(MAIN, audio=True, esp32_denoise=True),
                      dict(MAIN, audio=True, esp32_denoise="hum"),
                      dict(self.config, audio=False, esp32_denoise="hum")):
-            self.assertNotIn("equalizer", " ".join(camera.encoding_args(conf)))
+            self.assertNotIn("-af", camera.encoding_args(conf))
         disabled = dict(self.config, audio=False)
         with camera.microphone(disabled) as mic:
             self.assertIsNone(mic)
@@ -50,8 +51,7 @@ class Esp32Audio(unittest.TestCase):
                 args = camera.encoding_args(profile)
                 self.assertIn("1:a:0", args)
                 self.assertNotIn("0:a:0?", args)
-                self.assertEqual(args[args.index("-af") + 1],
-                                 "asetpts=PTS-STARTPTS,aresample=16000:async=1:first_pts=0," + expected)
+                self.assertEqual(args[args.index("-af") + 1], expected)
         for invalid in (None, "", "relative", "/a\0b", "/" + "a"*103, "/" + "声"*35):
             with self.assertRaises(ValueError):
                 camera.encoding_args(dict(self.config, esp32_audio_socket=invalid))
@@ -96,6 +96,23 @@ class Esp32Audio(unittest.TestCase):
             self.assertEqual([call.args[1] for call in write.call_args_list],
                              packets + [camera.PCM_SILENCE])
 
+    def test_short_pipe_stalls_preserve_due_samples_only(self):
+        packets = [bytes([i]) * 640 for i in range(1, 6)]
+        mic = camera.Microphone(Mock(), None, None)
+        mic.receiver.recv.side_effect = [*packets, *([BlockingIOError] * 6)]
+        # First three ticks are due together. The second batch includes a
+        # missing mic tick that should be silent exactly once.
+        ready = ([1], [], []), ([1], [], []), ([], [], [])
+        with patch.object(mic.stop, "wait", side_effect=[False] * 6 + [True]), \
+             patch("unit_camera.time.monotonic", return_value=0), \
+             patch("unit_camera.select.select", side_effect=ready * 2), \
+             patch("unit_camera.os.write", side_effect=lambda fd, data: len(data)) as write:
+            mic.feed()
+        self.assertEqual([call.args[1] for call in write.call_args_list],
+                         [b"".join(packets[:3]), b"".join(packets[3:]) + camera.PCM_SILENCE])
+        self.assertEqual(mic.report(), " esp32_frames=5 esp32_active=0 esp32_received=5 esp32_busy=4")
+        self.assertEqual(mic.report(), " esp32_frames=0 esp32_active=0 esp32_received=0 esp32_busy=0")
+
     def test_clock_keeps_running_during_disconnect_and_backpressure(self):
         silence = bytes(640)
         varying = b"\x01\x00\xff\xff"*160
@@ -109,7 +126,7 @@ class Esp32Audio(unittest.TestCase):
             self.assertEqual(self.read(mic), constant)
             self.assertEqual(self.read(mic), varying)
             self.assertEqual(self.read(mic), silence)
-            self.assertEqual(mic.report(), " esp32_frames=2 esp32_active=1")
+            self.assertIn(" esp32_frames=2 esp32_active=1 esp32_received=2 ", mic.report())
             # Leave a silence frame unread while live packets continue.
             self.assertTrue(select.select([mic.stdin], [], [], 1)[0])
             for _ in range(6):
@@ -117,11 +134,11 @@ class Esp32Audio(unittest.TestCase):
             time.sleep(.15)
             self.assertEqual(self.read(mic), silence)
             self.assertEqual(self.read(mic), silence)
-            self.assertEqual(mic.report(), " esp32_frames=0 esp32_active=0")
+            self.assertRegex(mic.report(), r" esp32_frames=0 esp32_active=0 esp32_received=6 esp32_busy=[1-9]")
             tx.send(varying)
             self.assertEqual(self.read(mic), varying)
             self.assertEqual(self.read(mic), silence)
-            self.assertEqual(mic.report(), " esp32_frames=1 esp32_active=1")
+            self.assertIn(" esp32_frames=1 esp32_active=1 esp32_received=1 ", mic.report())
         self.assertFalse(mic.worker.is_alive())
         with self.assertRaises(OSError):
             os.fstat(mic.stdin)

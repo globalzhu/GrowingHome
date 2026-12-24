@@ -40,9 +40,12 @@ def ingest_endpoint(endpoint, fixture=None):
 BEIJING = timezone(timedelta(hours=8))
 AUDIO_KBPS = 80
 PCM_SILENCE = bytes(640)  # 20 ms of mono s16le at 16 kHz
+PCM_BATCH = 6  # At most 120 ms (3840 bytes) in a single pipe write.
+# Raw PCM timestamps start at zero and advance by the number of samples.
+# A slow video input can delay pipe reads. Using the read time as an audio
+# timestamp makes async resampling insert silence, delaying the next read again.
 PCM_INPUT = ["-f", "s16le", "-ar", "16000", "-ac", "1", "-probesize", "32",
-             "-analyzeduration", "1", "-thread_queue_size", "2",
-             "-use_wallclock_as_timestamps", "1", "-i", "pipe:0"]
+             "-analyzeduration", "1", "-thread_queue_size", "2", "-i", "pipe:0"]
 # Soften the broad 1–3 kHz hiss by at most 3 dB. Avoid a noise floor or
 # gate: in a quiet tank even the wanted ambience can be below -45 dBFS.
 TANK_DENOISE = "equalizer=f=1750:t=q:w=0.9:g=-3:r=f32"
@@ -98,25 +101,28 @@ class Microphone:
         self.receiver, self.stdin, self.writer = receiver, stdin, writer
         self.stop = threading.Event()
         self.worker = threading.Thread(target=self.feed, name="esp32-audio")
-        self.counts = self.reported = (0, 0)
+        self.counts = self.reported = (0, 0, 0, 0)
 
     def report(self):
-        frames, active = self.counts
-        old, old_active = self.reported
-        self.reported = frames, active
-        return f" esp32_frames={frames - old} esp32_active={active - old_active}"
+        current = self.counts
+        frames, active, received, busy = (n - old for n, old in zip(current, self.reported))
+        self.reported = current
+        return (f" esp32_frames={frames} esp32_active={active}"
+                f" esp32_received={received} esp32_busy={busy}")
 
     def feed(self):
         # Absorb short serial bursts without letting old audio accumulate.
         # RTSP setup and segment uploads can block independently of this clock.
-        packets: deque[bytes] = deque(maxlen=6)  # tolerate a 100 ms USB burst, cap delay at 120 ms
+        packets: deque[bytes] = deque(maxlen=PCM_BATCH)
+        pending = []
         deadline = time.monotonic()
-        frames = active = 0
+        frames = active = received = busy = 0
         while not self.stop.wait(max(0, deadline - time.monotonic())):
             now = time.monotonic()
             expired = now - deadline >= .06
             if expired:
                 packets.clear()
+                pending.clear()
                 deadline = now
             deadline += .02
             for _ in range(32):
@@ -124,19 +130,32 @@ class Microphone:
                     packet = self.receiver.recv(len(PCM_SILENCE) + 1)
                 except BlockingIOError:
                     break
-                if not expired and len(packet) == len(PCM_SILENCE):
-                    packets.append(packet)
+                if len(packet) == len(PCM_SILENCE):
+                    received += 1
+                    if not expired:
+                        packets.append(packet)
             frame = packets.popleft() if packets else None
-            # Keep at most one unread frame in the pipe even during RTSP
-            # retries. Do not allow a blocked encoder to delay shutdown.
+            # Keep already due ticks (including genuine gaps) separate from
+            # future USB packets. Catch up on a short stall with one bounded
+            # write. After a long RTSP stall resume at the current tick.
             if select.select([self.stdin], [], [], 0)[0]:
+                busy += 1
+                if len(pending) < PCM_BATCH:
+                    pending.append(frame)
+                self.counts = frames, active, received, busy
                 continue
-            if os.write(self.writer, frame or PCM_SILENCE) != len(PCM_SILENCE):
+            if len(pending) == PCM_BATCH:
+                pending.clear()
+            pending.append(frame)
+            data = b"".join(part or PCM_SILENCE for part in pending)
+            if os.write(self.writer, data) != len(data):
                 return
-            if frame is not None:
-                frames += 1
-                active += frame != frame[:2] * (len(frame) // 2)
-                self.counts = frames, active
+            for part in pending:
+                if part is not None:
+                    frames += 1
+                    active += part != part[:2] * (len(part) // 2)
+            pending.clear()
+            self.counts = frames, active, received, busy
 
 
 @contextmanager
@@ -288,14 +307,11 @@ def encoding_args(config, overlay=""):
     if config.get("audio") is True:
         # An explicitly selected microphone never falls back to camera audio.
         if microphone_path(config):
-            # Keep wall-clock deltas for drift correction, but remove the
-            # absolute origin before first_pts=0 pads the gap with silence.
-            filters = "asetpts=PTS-STARTPTS,aresample=16000:async=1:first_pts=0"
+            audio = ["-map", "1:a:0"]
             if config.get("esp32_denoise") is True:
-                filters += "," + TANK_DENOISE
+                audio += ["-af", TANK_DENOISE]
             elif config.get("esp32_denoise") == "hum":
-                filters += "," + TANK_HUM
-            audio = ["-map", "1:a:0", "-af", filters]
+                audio += ["-af", TANK_HUM]
         else:
             audio = ["-map", "0:a:0?"]
         audio += ["-c:a", "aac", "-ac", "1", "-ar", "48000", "-b:a", f"{AUDIO_KBPS}k"]
