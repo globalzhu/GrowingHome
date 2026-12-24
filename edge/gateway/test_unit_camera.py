@@ -6,6 +6,7 @@ import re
 import select
 import shutil
 import socket
+import struct
 import subprocess
 import tempfile
 import threading
@@ -39,14 +40,16 @@ class Esp32Audio(unittest.TestCase):
         for conf in (self.config, dict(self.config, esp32_denoise=False),
                      dict(MAIN, audio=True, esp32_denoise=True),
                      dict(MAIN, audio=True, esp32_denoise="hum"),
-                     dict(self.config, audio=False, esp32_denoise="hum")):
+                     dict(MAIN, audio=True, esp32_denoise="natural"),
+                     dict(self.config, audio=False, esp32_denoise="natural")):
             self.assertNotIn("-af", camera.encoding_args(conf))
         disabled = dict(self.config, audio=False)
         with camera.microphone(disabled) as mic:
             self.assertIsNone(mic)
             self.assertFalse(self.path.exists())
             self.assertIn("-an", camera.encoding_args(disabled))
-        for mode, expected in ((True, camera.TANK_DENOISE), ("hum", camera.TANK_HUM)):
+        for mode, expected in ((True, camera.TANK_DENOISE), ("hum", camera.TANK_HUM),
+                               ("natural", camera.TANK_NATURAL)):
             for profile in camera.AdaptiveVideo(dict(self.config, esp32_denoise=mode)).profiles:
                 args = camera.encoding_args(profile)
                 self.assertIn("1:a:0", args)
@@ -112,6 +115,39 @@ class Esp32Audio(unittest.TestCase):
                          [b"".join(packets[:3]), b"".join(packets[3:]) + camera.PCM_SILENCE])
         self.assertEqual(mic.report(), " esp32_frames=5 esp32_active=0 esp32_received=5 esp32_busy=4")
         self.assertEqual(mic.report(), " esp32_frames=0 esp32_active=0 esp32_received=0 esp32_busy=0")
+
+    def test_natural_smooths_only_missing_packets_and_silence_edges(self):
+        join = camera.PcmJoiner()
+        positive = struct.pack("<h", 31000) * 320
+        negative = struct.pack("<h", -31000) * 320
+        first = join.render((1, positive))
+        self.assertEqual(first[:64], bytes(64))
+        self.assertEqual(join.render((2, positive)), positive)
+        # Even a sharp change is untouched when the packets are consecutive.
+        self.assertEqual(join.render((3, negative)), positive[-64:] + negative[:-64])
+        for part in ((5, positive), None, None, (6, negative)):
+            samples = struct.unpack("<320h", join.render(part))
+            self.assertLessEqual(max(abs(a - b) for a, b in zip(samples, samples[1:])), 1000)
+            self.assertEqual(samples[31:33], (0, 0))
+            self.assertEqual(samples[64:], struct.unpack("<256h", part[1][:512]) if part else (0,) * 256)
+        self.assertEqual(join.render((7, negative)), negative)
+
+    def test_natural_fades_queue_overflow_without_replaying_stale_audio(self):
+        positive = struct.pack("<h", 31000) * 320
+        negative = struct.pack("<h", -31000) * 320
+        stale = struct.pack("<h", 1234) * 320
+        mic = camera.Microphone(Mock(), None, None, smooth_gaps=True)
+        mic.receiver.recv.side_effect = [positive, BlockingIOError, stale, *([negative] * 6),
+                                         BlockingIOError, BlockingIOError]
+        with patch.object(mic.stop, "wait", side_effect=[False] * 3 + [True]), \
+             patch("unit_camera.time.monotonic", return_value=0), \
+             patch("unit_camera.select.select", side_effect=[([], [], []), ([1], [], []), ([], [], [])]), \
+             patch("unit_camera.os.write", side_effect=lambda fd, data: len(data)) as write:
+            mic.feed()
+        samples = struct.unpack("<640h", write.call_args_list[1].args[1])
+        self.assertEqual(samples[:32], tuple(range(31000, -1, -1000)))
+        self.assertEqual(samples[32:64], tuple(range(0, -32000, -1000)))
+        self.assertEqual(samples[64:], (-31000,) * 576)
 
     def test_clock_keeps_running_during_disconnect_and_backpressure(self):
         silence = bytes(640)

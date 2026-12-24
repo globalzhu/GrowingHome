@@ -88,10 +88,37 @@ class MicrophoneStream(unittest.TestCase):
             self.assertLess(ratio, 0.80)
         self.assertGreater(amplitude(result[17000:23000], 1500), 1400)
 
+    def test_natural_reduces_steady_midrange_and_keeps_quiet_detail(self):
+        # A broad peak near 800 Hz at about -26 dBFS, a short foreground
+        # sound in the same band, then a much quieter tank with some hiss.
+        rng = random.Random(276)
+        wave = array.array("h")
+        a = b = 0
+        for i in range(4 * 16000):
+            t = 2 * math.pi * i / 16000
+            if i < 32000:
+                a, b = 1.76 * a - .86 * b + rng.gauss(0, 270), a
+                tone = 4500 * math.sin(1300 * t) if 16000 <= i < 22400 else 0
+                wave.append(round(a + rng.gauss(0, 240) + tone))
+            else:
+                wave.append(round(120 * math.sin(440 * t) + 90 * math.sin(5300 * t)
+                                  + 95 * math.sin(100 * t)))
+        result = self.filter_mic(wave, mode="natural")
+        for start in (6400, 24400):
+            window = slice(start, start + 4800)
+            ratio = sum(v*v for v in result[window]) / sum(v*v for v in wave[window])
+            self.assertTrue(.16 < ratio < .36)
+        self.assertGreater(amplitude(result[16000:20800], 1300), 3200)
+        for start in range(41600, 64000, 1600):
+            block = result[start:start + 1600]
+            self.assertTrue(105 < amplitude(block, 440) < 125)
+            self.assertTrue(40 < amplitude(block, 5300) < 53)
+            self.assertTrue(20 < amplitude(block, 100) < 36)
+
     def test_external_tone_silence_recovery_never_camera_audio(self):
-        for seconds in (2, 1):
-            with self.subTest(segment_seconds=seconds):
-                self.check_audio_recovery(seconds)
+        for seconds, mode in ((2, "hum"), (1, "hum"), (1, "natural")):
+            with self.subTest(segment_seconds=seconds, mode=mode):
+                self.check_audio_recovery(seconds, mode)
 
     def test_slow_video_reads_do_not_inject_silence_into_buffered_pcm(self):
         # Deliver a continuous mic tone in advance. Video throttling changes
@@ -117,7 +144,7 @@ class MicrophoneStream(unittest.TestCase):
                              input=b"".join(segments), stdout=subprocess.PIPE, check=True, timeout=10)
         return array.array("h", raw.stdout)
 
-    def check_audio_recovery(self, seconds):
+    def check_audio_recovery(self, seconds, mode):
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder, "camera.mp4")
             subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=15",
@@ -126,7 +153,7 @@ class MicrophoneStream(unittest.TestCase):
             path = str(Path(folder, "mic.sock"))
             config = dict(endpoint="http://127.0.0.1/app/v1/camera-ingest/" + "a" * 36,
                           key="fixture", esp32_audio_socket=path, audio=True,
-                          esp32_denoise="hum", ffmpeg=FFMPEG, short_segments=seconds == 1)
+                          esp32_denoise=mode, ffmpeg=FFMPEG, short_segments=seconds == 1)
             packet = struct.pack("<320h", *(round(9000 * math.sin(i * math.pi / 8)) for i in range(320)))
             line = b"mic_pcm=" + base64.b64encode(packet) + b"\n"
             done, muted = threading.Event(), threading.Event()

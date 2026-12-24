@@ -59,10 +59,13 @@ Tapo 可以直接查看摄像头。懒阳窝还需要缸边采集机通过局域
 | `false` 或省略 | 初次接入，或声音过轻 | 保留麦克风原声 |
 | `"hum"` | 有低沉嗡声，频谱在 100 和 200 Hz 有稳定尖峰 | 窄带均衡，中心分别衰减 10 和 8 dB |
 | `true` | 有持续刺耳的中频嘶声 | 在 1.75 kHz 附近最多衰减 3 dB |
+| `"natural"` | 持续的中频水声和高频嘶声盖住其他动静，偶尔有拼接杂音 | 保留嗡声处理，减轻低频振动、900 Hz 附近的共鸣和高频嘶声，按音量调节衰减 |
 
-两种处理都不设静音门限。对固定频率的嗡声，先看多段声音中反复出现的峰值，再用 [FFmpeg 均衡器](https://ffmpeg.org/ffmpeg-filters.html#equalizer)限制衰减范围。参见 [Audacity 的嗡声和谐波处理建议](https://manual.audacityteam.org/man/notch_filter.html)。如果频率和目标声音重合，目标声音也会减弱。采集帧数正常但声音太轻时，切回 `false` 并比较同类环境下的音量。麦克风宜单独固定在干燥、远离振动和水花的位置，留出拾音孔，移动前先断电。
+`"natural"` 档在均衡后对约 −30 至 −24 dBFS 的声音最多再衰减 6 dB。更轻的环境声和较响的动静衰减较少。相同音量、频段的声音也会一起变轻。此档保留 2 毫秒音频，在缺包或队列丢帧处淡出、淡入，连续帧之间不做淡化。
 
-隔离验证可在仓库根目录运行 `python3 -m unittest discover -s edge/gateway -p 'test_unit_*.py'` 和 `python3 -m unittest discover -s edge/gateway -p 'test_live_microphone.py'`。设置 `FFMPEG` 指向带 libx264、AAC 和 equalizer 的可执行文件。合成夹具区分摄像头 400 Hz 和麦克风 1000 Hz，覆盖突发数据、断音、恢复、低音量环境声、嗡声和邻近频率、持续噪声中的短音。样本转换可用 `c++ -std=c++17 -I firmware/esp32-core/include firmware/esp32-core/test/microphone_test.cpp -o /tmp/gh-mic-test && /tmp/gh-mic-test` 复验。
+所有档位都不设静音门限。对固定频率的嗡声，先看多段声音中反复出现的峰值，再用 [FFmpeg 均衡器](https://ffmpeg.org/ffmpeg-filters.html#equalizer)限制衰减范围。参见 [Audacity 的嗡声和谐波处理建议](https://manual.audacityteam.org/man/notch_filter.html)。采集帧数正常但声音太轻时，切回 `false` 并比较同类环境下的音量。麦克风宜单独固定在干燥、远离振动和水花的位置，留出拾音孔，移动前先断电。
+
+隔离验证可在仓库根目录运行 `python3 -m unittest discover -s edge/gateway -p 'test_unit_*.py'` 和 `python3 -m unittest discover -s edge/gateway -p 'test_live_microphone.py'`。设置 `FFMPEG` 指向带 libx264、AAC、equalizer、highpass、treble 和 compand 的可执行文件。合成夹具区分摄像头 400 Hz 和麦克风 1000 Hz，覆盖突发数据、断音、恢复、拼接、低音量环境声、嗡声和邻近频率、持续噪声中的短音。样本转换可用 `c++ -std=c++17 -I firmware/esp32-core/include firmware/esp32-core/test/microphone_test.cpp -o /tmp/gh-mic-test && /tmp/gh-mic-test` 复验。
 
 ### 主码流与带宽保护
 

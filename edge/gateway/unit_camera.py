@@ -14,6 +14,7 @@ import sys
 import signal
 import socket
 import stat
+import struct
 import subprocess
 import tempfile
 import threading
@@ -53,6 +54,14 @@ TANK_DENOISE = "equalizer=f=1750:t=q:w=0.9:g=-3:r=f32"
 # of the spectrum at its original level, including quiet sounds between peaks.
 TANK_HUM = ("equalizer=f=100:t=q:w=18:g=-10:r=f32,"
             "equalizer=f=200:t=q:w=24:g=-8:r=f32")
+# The steady background is strongest around 500–1500 Hz. Soften it and
+# high-frequency hiss, then dip the typical noise level by up to 6 dB.
+# Leave quiet passages and louder foreground sounds at unity on the curve.
+TANK_NATURAL = ("highpass=f=65:r=f32," + TANK_HUM + ","
+                "equalizer=f=900:t=q:w=0.95:g=-2:r=f32,"
+                "treble=f=3200:t=q:w=0.5:g=-6:r=f32,"
+                "compand=attacks=0.008:decays=0.2:soft-knee=3:volume=-50:"
+                "points=-80/-80|-42/-42|-30/-36|-24/-30|-18/-18|0/0")
 # Leave headroom for the lid before correcting the wide-angle 16:9 feed.
 # For each dimension n = 60q+r, pad to 64q+r (even offsets for YUV420).
 # The final scale recovers n exactly, including the smaller adaptive sizes.
@@ -96,9 +105,37 @@ def bind_microphone(receiver, path):
         os.umask(previous)
 
 
+class PcmJoiner:
+    """Keep 2 ms of lookahead to fade only the edges of known gaps."""
+    edge = struct.Struct("<32h")
+    fade_in = tuple(i / 31 for i in range(32))
+    fade_out = fade_in[::-1]
+
+    def __init__(self):
+        self.tail = bytes(self.edge.size)
+        self.previous = None
+
+    def fade(self, pcm, gains):
+        return self.edge.pack(*(round(x * gain) for x, gain in zip(self.edge.unpack_from(pcm), gains)))
+
+    def render(self, packet):
+        number, pcm = packet if packet is not None else (None, PCM_SILENCE)
+        n = self.edge.size
+        tail = self.tail
+        if self.previous is None or number != self.previous + 1:
+            if self.previous is not None:
+                tail = self.fade(tail, self.fade_out)
+            if number is not None:
+                pcm = self.fade(pcm, self.fade_in) + pcm[n:]
+        self.previous = number
+        self.tail = pcm[-n:]
+        return tail + pcm[:-n]
+
+
 class Microphone:
-    def __init__(self, receiver, stdin, writer):
+    def __init__(self, receiver, stdin, writer, *, smooth_gaps=False):
         self.receiver, self.stdin, self.writer = receiver, stdin, writer
+        self.joiner = PcmJoiner() if smooth_gaps else None
         self.stop = threading.Event()
         self.worker = threading.Thread(target=self.feed, name="esp32-audio")
         self.counts = self.reported = (0, 0, 0, 0)
@@ -113,7 +150,7 @@ class Microphone:
     def feed(self):
         # Absorb short serial bursts without letting old audio accumulate.
         # RTSP setup and segment uploads can block independently of this clock.
-        packets: deque[bytes] = deque(maxlen=PCM_BATCH)
+        packets = deque(maxlen=PCM_BATCH)
         pending = []
         deadline = time.monotonic()
         frames = active = received = busy = 0
@@ -133,7 +170,9 @@ class Microphone:
                 if len(packet) == len(PCM_SILENCE):
                     received += 1
                     if not expired:
-                        packets.append(packet)
+                        # Local sequence numbers expose queue drops at the
+                        # eventual write, even across a multi-frame batch.
+                        packets.append((received, packet))
             frame = packets.popleft() if packets else None
             # Keep already due ticks (including genuine gaps) separate from
             # future USB packets. Catch up on a short stall with one bounded
@@ -147,13 +186,17 @@ class Microphone:
             if len(pending) == PCM_BATCH:
                 pending.clear()
             pending.append(frame)
-            data = b"".join(part or PCM_SILENCE for part in pending)
+            if self.joiner:
+                data = b"".join(self.joiner.render(part) for part in pending)
+            else:
+                data = b"".join(part[1] if part else PCM_SILENCE for part in pending)
             if os.write(self.writer, data) != len(data):
                 return
             for part in pending:
                 if part is not None:
+                    pcm = part[1]
                     frames += 1
-                    active += part != part[:2] * (len(part) // 2)
+                    active += pcm != pcm[:2] * (len(pcm) // 2)
             pending.clear()
             self.counts = frames, active, received, busy
 
@@ -174,7 +217,7 @@ def microphone(config):
                 cleanup.callback(os.close, stdin)
                 cleanup.callback(os.close, writer)
                 os.set_blocking(writer, False)
-                mic = Microphone(receiver, stdin, writer)
+                mic = Microphone(receiver, stdin, writer, smooth_gaps=config.get("esp32_denoise") == "natural")
                 mic.worker.start()
                 cleanup.callback(mic.worker.join)
                 cleanup.callback(mic.stop.set)
@@ -312,6 +355,8 @@ def encoding_args(config, overlay=""):
                 audio += ["-af", TANK_DENOISE]
             elif config.get("esp32_denoise") == "hum":
                 audio += ["-af", TANK_HUM]
+            elif config.get("esp32_denoise") == "natural":
+                audio += ["-af", TANK_NATURAL]
         else:
             audio = ["-map", "0:a:0?"]
         audio += ["-c:a", "aac", "-ac", "1", "-ar", "48000", "-b:a", f"{AUDIO_KBPS}k"]
