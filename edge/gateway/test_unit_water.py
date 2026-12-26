@@ -313,7 +313,8 @@ class Temperature(unittest.TestCase):
             started.set()
             release.wait(2)
 
-        def readings(_):
+        def readings(_, levels_path):
+            self.assertIsNone(levels_path)
             yield 21.0
             self.assertTrue(started.wait(1))
             yield 21.0
@@ -521,6 +522,172 @@ class Microphone(unittest.TestCase):
             self.assertIn("已恢复", log.getvalue())
             self.assertEqual(usb.call_count, 2)
             clock.sleep.assert_called_once_with(3)
+
+
+class WaterChangeMic(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "unit.json"
+        self.state = self.path.with_name("water.json")
+        self.config = dict(Microphone.config, usb_profile="water-change-mic", water_state=str(self.state))
+
+    def run_cli(self, config, *actions):
+        self.path.write_text(json.dumps(config))
+        self.path.chmod(0o600)
+        with patch.object(os, "umask"), patch.object(sys, "argv", ["unit_water.py", str(self.path), *actions]):
+            unit.main()
+
+    def test_mixed_usb_publishes_levels_locally_without_pairing_or_commands(self):
+        status = frame(dict(LOCKED, highWet=False))
+        bad = frame(dict(READY, lowWet=1)) + b"x" * awc.MAX_FRAME + frame(READY)
+        port = Microphone.stream(Microphone.line[:100], Microphone.line[100:] + bad[:1000],
+                                 bad[1000:] + status[:35], status[35:] + b"probe_1_c=24.125\n")
+        serial, feed = Mock(), Mock()
+        serial.Serial.return_value = nullcontext(port)
+        with patch.dict(sys.modules, {"serial": serial}), patch("unit_water.temperature_api") as api, \
+                patch("water_change.level_feed", return_value=nullcontext(feed)) as session, \
+                patch("water_change.listen") as control, patch("water_change.Bridge") as bridge, \
+                patch("unit_water.socket.socket") as sock, patch("sys.stderr", new_callable=io.StringIO) as log:
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_cli(self.config)
+            session.assert_called_once_with(self.path)
+            feed.assert_called_once_with(dict(LOCKED, highWet=False))
+            sock.return_value.__enter__.return_value.sendto.assert_called_once_with(
+                Microphone.packet, self.config["esp32_audio_socket"])
+            control.assert_not_called()
+            bridge.assert_not_called()
+            port.write.assert_not_called()
+            self.assertEqual(serial.Serial.call_args.kwargs["baudrate"], 921600)
+            api.return_value.assert_called_once_with(self.state.read_bytes())
+            self.assertEqual(json.loads(self.state.read_bytes()), dict(
+                asset=TEMP["water_asset"], at=ANY, celsius=24.125))
+            self.assertEqual(log.getvalue(), "")
+
+    def test_paired_mode_controls_first_even_with_full_mic_socket(self):
+        draining = dict(READY, phase="drain", ready=False, drain=True, run=RUN)
+        status = frame(draining)
+        port = Microphone.stream(Microphone.line + b"probe_1_c=22.5\nawc={}\n" + status[:12], status[12:])
+        port.write.side_effect = len
+        listener, serial, sender = Mock(), Mock(), Mock()
+        listener.accept.side_effect = BlockingIOError
+        serial.Serial.return_value = nullcontext(port)
+        sender.sendto.side_effect = BlockingIOError
+        feed = Mock(side_effect=lambda _: self.assertEqual(writes(port), [awc.command(draining, "stop")]))
+        temp, cloud = Mock(), Mock(busy=False)
+        cloud.take.return_value = None
+        with patch.dict(sys.modules, {"serial": serial}), patch("water_change.socket_path", return_value="fixture"), \
+                patch("water_change.listen", return_value=nullcontext(listener)), \
+                patch("water_change.level_feed", return_value=nullcontext(feed)), \
+                patch("unit_water.audio_sender", return_value=nullcontext(sender)), \
+                patch("water_change.Uploader", side_effect=[temp, cloud]), \
+                patch("sys.stderr", new_callable=io.StringIO) as log:
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_cli(dict(self.config, water_change=dict(CFG, enabled=False)))
+        self.assertEqual(serial.Serial.call_args.kwargs["baudrate"], 921600)
+        port.readline.assert_not_called()
+        self.assertTrue(all(c.args == (4096,) for c in port.read.call_args_list))
+        feed.assert_called_once_with(draining)
+        sender.sendto.assert_called_once_with(Microphone.packet, self.config["esp32_audio_socket"])
+        temp.submit.assert_called_once_with(self.state.read_bytes())
+        cloud.submit.assert_called_once_with(dict(at=ANY, state=draining, enabled=False))
+        self.assertEqual(log.getvalue(), "")
+
+    def test_muted_and_invalid_audio_preserve_fast_mode_and_safety(self):
+        for audio in (None, False, 1, "true", True):
+            config = dict(self.config, audio=audio, water_change=CFG)
+            if audio is True:
+                config["esp32_audio_socket"] = "bad.sock"
+            serial = Mock()
+            port = Microphone.stream(Microphone.line + frame(LOCKED))
+            serial.Serial.return_value = nullcontext(port)
+            with self.subTest(audio=audio), patch.dict(sys.modules, {"serial": serial}), \
+                    patch("water_change.listen", return_value=nullcontext(Mock())), \
+                    patch("water_change.Bridge") as bridge, patch("water_change.Uploader"), \
+                    patch("unit_water.socket.socket") as sock, patch("sys.stderr", new_callable=io.StringIO) as log:
+                with self.assertRaises(KeyboardInterrupt):
+                    unit.collect_combined(config, CFG, "fixture")
+                self.assertEqual(serial.Serial.call_args.kwargs["baudrate"], 921600)
+                bridge.return_value.receive.assert_called_once_with(port, LOCKED)
+                sock.assert_not_called()
+                self.assertNotIn("mic_pcm", log.getvalue())
+                self.assertNotIn("bad.sock", log.getvalue())
+
+    def test_direct_stop_handles_mixed_stream_even_without_audio_settings(self):
+        config = dict(CONFIG, usb_profile="water-change-mic")
+        port = Microphone.stream(Microphone.line + frame(READY), frame(dict(LOCKED, seq=2)))
+        port.write.side_effect = len
+        serial = Mock()
+        serial.Serial.return_value = nullcontext(port)
+        with patch.dict(sys.modules, {"serial": serial}), patch("unit_water.socket.socket") as sock:
+            self.assertTrue(unit.direct_stop(config))
+        self.assertEqual(serial.Serial.call_args.kwargs["baudrate"], 921600)
+        self.assertTrue(serial.Serial.call_args.kwargs["exclusive"])
+        self.assertEqual(writes(port), [awc.command(READY, "stop")])
+        port.readline.assert_not_called()
+        sock.assert_not_called()
+
+    def test_legacy_paired_with_audio_path_stays_at_115200_without_local_audio_or_levels(self):
+        port = device(Microphone.line, frame(LOCKED))
+        serial = Mock()
+        serial.Serial.return_value = nullcontext(port)
+        with patch.dict(sys.modules, {"serial": serial}), patch("water_change.socket_path", return_value="fixture"), \
+                patch("water_change.listen", return_value=nullcontext(Mock())), patch("water_change.Bridge") as bridge, \
+                patch("water_change.level_feed") as listener, patch("unit_water.socket.socket") as sock:
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_cli(dict(Microphone.config, water_change=CFG))
+        self.assertEqual(serial.Serial.call_args.kwargs["baudrate"], 115200)
+        port.read.assert_not_called()
+        bridge.return_value.receive.assert_called_once_with(port, LOCKED)
+        listener.assert_not_called()
+        sock.assert_not_called()
+
+    def test_unpaired_can_read_levels_and_probe_without_mic(self):
+        port = Microphone.stream(Microphone.line + frame(LOCKED) + b"probe_1_c=25.0\n")
+        serial, feed = Mock(), Mock()
+        serial.Serial.return_value = nullcontext(port)
+        config = dict(TEMP, usb_profile="water-change-mic")
+        with patch.dict(sys.modules, {"serial": serial}), patch("unit_water.socket.socket") as sock, \
+                patch("water_change.level_feed", return_value=nullcontext(feed)), \
+                closing(unit.probe_readings(config, self.path)) as readings:
+            self.assertEqual([next(readings) for _ in range(3)], [None, None, 25.0])
+        self.assertEqual(serial.Serial.call_args.kwargs["baudrate"], 921600)
+        feed.assert_called_once_with(LOCKED)
+        sock.assert_not_called()
+        port.write.assert_not_called()
+
+    def test_levels_command_and_profile_errors_never_open_serial(self):
+        with patch("unit_water.serial_port") as usb, patch("water_change.level_feed") as feed, \
+                patch("water_change.show_levels") as show, patch("water_change.local_request") as control, \
+                patch("sys.stderr", new_callable=io.StringIO) as log:
+            self.run_cli(self.config, "--levels")
+            show.assert_called_once_with(self.path)
+            for settings, actions in [(TEMP, ["--levels"]), (self.config, ["--levels", "--arm"]),
+                                      (self.config, ["--levels", "--stop"]), (self.config, ["--arm"]),
+                                      (dict(CONFIG, usb_profile="typo"), ["--stop"]),
+                                      (dict(TEMP, usb_profile=None), [])]:
+                with self.subTest(actions=actions), self.assertRaises(SystemExit):
+                    self.run_cli(settings, *actions)
+            self.assertIn("usb_profile", log.getvalue())
+            control.assert_not_called()
+            feed.assert_not_called()
+            usb.assert_not_called()
+            show.assert_called_once()
+
+    def test_passive_listener_lifetime_follows_exclusive_port(self):
+        first = Microphone.stream()
+        first.read.side_effect = OSError
+        session = MagicMock()
+        with patch("unit_water.serial_port", side_effect=[OSError, nullcontext(first)]), \
+                patch("water_change.level_feed", return_value=session) as listener, \
+                patch("unit_water.audio_sender", return_value=nullcontext(None)), \
+                patch("unit_water.time.sleep"), patch("sys.stderr", new_callable=io.StringIO), \
+                closing(unit.probe_readings(self.config, self.path)) as readings:
+            self.assertIsNone(next(readings))
+            listener.assert_not_called()
+            self.assertIsNone(next(readings))
+            listener.assert_called_once_with(self.path)
+            session.__exit__.assert_called_once()
 
 
 if __name__ == "__main__":

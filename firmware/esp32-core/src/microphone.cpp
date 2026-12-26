@@ -42,19 +42,19 @@ void begin() {
   memcpy(line, Prefix, sizeof(Prefix) - 1);
 }
 
-void poll(uint32_t now) {
+void poll(uint32_t now, int reserveBytes, bool allowRestart) {
   static uint32_t previous = 0;
   if (now == previous) return;
   previous = now;
   if (!rx) {
-    if (now - lastData >= 5000) begin();
+    if (allowRestart && now - lastData >= 5000) begin();
     return;
   }
   // No wait and at most one DMA frame per call. Temperature and commands run first.
   size_t bytes = 0;
   i2s_channel_read(rx, words, sizeof(words), &bytes, 0);
   if (bytes != sizeof(words)) {
-    if (now - lastData >= 2000) {
+    if (allowRestart && now - lastData >= 2000) {
       i2s_channel_disable(rx);
       i2s_del_channel(rx);
       rx = nullptr;
@@ -63,7 +63,7 @@ void poll(uint32_t now) {
     return;
   }
   lastData = now;
-  if (!converter.convert(words, pcm) || Serial.availableForWrite() < int(sizeof(line)) + 128) return;
+  if (!converter.convert(words, pcm) || Serial.availableForWrite() < int(sizeof(line)) + reserveBytes) return;
   // The ESP32 is little endian. One complete ASCII line cannot split a probe reading.
   const int n = base64_encode_chars(reinterpret_cast<const char *>(pcm), sizeof(pcm),
                                     line + sizeof(Prefix) - 1);

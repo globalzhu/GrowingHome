@@ -42,5 +42,5 @@ class Converter {
 };
 
 void begin();
-void poll(uint32_t now);
+void poll(uint32_t now, int reserveBytes = 128, bool allowRestart = true);
 }  // namespace mic

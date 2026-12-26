@@ -1,9 +1,9 @@
-"""Forward USB DS18B20 readings, with an optional local mic or paired water controller."""
+"""Forward USB DS18B20 readings with optional local audio and water-level monitoring."""
 import argparse
 import base64
 import binascii
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager, ExitStack
+from contextlib import closing, contextmanager, ExitStack, nullcontext
 from http.client import HTTPException
 import json
 import math
@@ -56,9 +56,29 @@ def sample(config, state, celsius):
     return body
 
 
+def uses_water_mic(config):
+    if "usb_profile" not in config:
+        return False
+    if config["usb_profile"] != "water-change-mic":
+        raise ValueError("未知的 usb_profile，使用 water-change-mic 或省略该字段")
+    return True
+
+
 def uses_audio_usb(config):
     # Muting the stream does not change the board's baud rate.
-    return "water_change" not in config and bool(config.get("esp32_audio_socket"))
+    return uses_water_mic(config) or (
+        "water_change" not in config and bool(config.get("esp32_audio_socket")))
+
+
+def audio_destination(config):
+    if not uses_audio_usb(config):
+        return None
+    try:
+        return microphone_path(config)
+    except ValueError:
+        print("麦克风路径无效，停用收音" if uses_water_mic(config) else "麦克风路径无效，仅采集水温",
+              file=sys.stderr, flush=True)
+        return None
 
 
 @contextmanager
@@ -123,24 +143,30 @@ class ProbeStatus:
               file=sys.stderr, flush=True)
 
 
-def probe_readings(config):
+def levels_session(levels_path):
+    # Create the passive listener only while this process owns the USB port.
+    return awc.level_feed(levels_path) if levels_path is not None else nullcontext()
+
+
+def probe_readings(config, levels_path=None):
     """Only reopen the read-only port. A paired controller has its own lifecycle."""
     usb = ProbeStatus("水温 USB 采集")
     chunked = uses_audio_usb(config)
-    try:
-        destination = microphone_path(config) if chunked else None
-    except ValueError:
-        print("麦克风路径无效，仅采集水温", file=sys.stderr, flush=True)
-        destination = None
+    destination = audio_destination(config)
     while True:
         try:
-            with serial_port(config, 1) as port, audio_sender(destination is not None) as sender:
+            with serial_port(config, 1) as port, levels_session(levels_path) as feed, \
+                    audio_sender(destination is not None) as sender:
                 last = time.monotonic()
                 reason = "未收到水温帧"
                 for line in lines(port, max_age=2, chunked=chunked):
                     now = time.monotonic()
                     if sender is not None and line.startswith(b"mic_pcm="):
                         forward_pcm(sender, destination, line)
+                    elif feed is not None and line.startswith(b"awc="):
+                        report = awc.read_report(line)
+                        if report is not None:
+                            feed(report)
                     # PCM alone never confirms the probe task is alive.
                     celsius = read_probe(line)
                     if celsius is not None:
@@ -168,12 +194,12 @@ def probe_readings(config):
         time.sleep(3)
 
 
-def collect(config, state):
+def collect(config, state, levels_path=None):
     """Keep sampling during slow HTTPS requests. No backlog or replay."""
     send = temperature_api(config)
     cloud = ProbeStatus("水温云端上报")
     pending = None
-    with ThreadPoolExecutor(max_workers=1) as worker, closing(probe_readings(config)) as readings:
+    with ThreadPoolExecutor(max_workers=1) as worker, closing(probe_readings(config, levels_path)) as readings:
         for celsius in readings:
             if pending is not None and pending.done():
                 try:
@@ -227,16 +253,28 @@ def lines(port, max_age=None, chunked=False):
             yield b""  # Bound direct stop waits even on a quiet or noisy link.
 
 
-def collect_combined(config, cfg, path):
-    with serial_port(config, 0.2) as port, awc.listen(path) as listener:
+def controller_lines(port, config):
+    if uses_audio_usb(config):
+        return lines(port, max_age=2, chunked=True)
+    return lines(port)
+
+
+def collect_combined(config, cfg, path, levels_path=None):
+    destination = audio_destination(config)
+    with serial_port(config, 0.2) as port, awc.listen(path) as listener, \
+            levels_session(levels_path) as feed, audio_sender(destination is not None) as sender:
         state = Path(config["water_state"]) if "water_state" in config else None
         temp = awc.Uploader(temperature_api(config), "水温") if state else None
         bridge = awc.Bridge(cfg, listener)
         try:
-            for line in lines(port):
+            for line in controller_lines(port, config):
                 report = awc.read_report(line)
                 if report is not None:
                     bridge.receive(port, report)
+                    if feed is not None:
+                        feed(report)
+                elif sender is not None and line.startswith(b"mic_pcm="):
+                    forward_pcm(sender, destination, line)
                 elif temp:
                     celsius = read_probe(line)
                     if celsius is not None:
@@ -253,7 +291,7 @@ def direct_stop(config):
     with serial_port(config, 0.2) as port:
         deadline = time.monotonic() + awc.MAX_AGE
         previous = None
-        for line in lines(port):
+        for line in controller_lines(port, config):
             if time.monotonic() >= deadline:
                 return False
             s = awc.read_report(line)
@@ -271,11 +309,21 @@ def main():
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--arm", action="store_true", help="向正在运行的采集进程请求一次现场解锁")
     actions.add_argument("--stop", action="store_true", help="现场停泵并锁定，无采集进程时尝试独占串口")
+    actions.add_argument("--levels", action="store_true", help="从本机采集进程只读查看最新高低水位")
     args = parser.parse_args()
     if args.config.stat().st_mode & 0o077:
         parser.error("Expected a private config (0600)")
     os.umask(0o077)
     config = json.loads(args.config.read_text())
+    try:
+        combined = uses_water_mic(config)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if args.levels:
+        if not combined:
+            parser.error("--levels 需要 usb_profile 为 water-change-mic")
+        awc.show_levels(args.config)
+        return
     path = awc.socket_path(args.config) if "water_change" in config else None
     if args.arm or args.stop:
         if not path:
@@ -294,12 +342,13 @@ def main():
         return
 
     cfg = awc.settings(config) if path else None
+    levels_path = args.config if combined else None
     while True:
         try:
             if cfg:
-                collect_combined(config, cfg, path)
+                collect_combined(config, cfg, path, levels_path=levels_path)
             else:
-                collect(config, Path(config["water_state"]))
+                collect(config, Path(config["water_state"]), levels_path=levels_path)
         except PermissionError:
             raise
         except OSError:

@@ -6,6 +6,9 @@
 #include <esp_system.h>
 
 #include "water_protocol.h"
+#ifdef GH_LIVE_MIC
+#include "microphone.h"
+#endif
 
 namespace {
 constexpr int DrainPin = 16, FillPin = 17;
@@ -13,6 +16,7 @@ constexpr int LowPin = 25, HighPin = 26, Leak1Pin = 27, Leak2Pin = 23;
 constexpr int TankPin = 32, FreshPin = 33, WastePin = 18;
 constexpr uint8_t ShtAddress = 0x44;
 constexpr uint32_t SampleMs = 10000;
+constexpr size_t ReportBytes = 512;
 
 char boot[17];
 awc::Protocol protocol(boot);
@@ -123,12 +127,20 @@ void setup() {
     pinMode(pin, INPUT_PULLUP);
   }
   snprintf(boot, sizeof(boot), "%08lx%08lx", (unsigned long)esp_random(), (unsigned long)esp_random());
+#ifdef GH_LIVE_MIC
+  Serial.setTxBufferSize(4096);
+  Serial.begin(921600);
+#else
   Serial.setTxBufferSize(1024);
   Serial.begin(115200);
+#endif
   probes.begin();
   probes.setWaitForConversion(false);
   hasWire = Wire.begin(21, 22);
   if (hasWire) Wire.setTimeOut(10);
+#ifdef GH_LIVE_MIC
+  mic::begin();
+#endif
   enableLoopWDT();
 }
 
@@ -142,11 +154,16 @@ void loop() {
   const uint32_t now = millis();
   controller.sample(now, in);
   applyPumps();
-  if (now - lastReport >= 500) {
-    char out[512];
+  if (now - lastReport >= 500 && Serial.availableForWrite() >= int(ReportBytes)) {
+    char out[ReportBytes];
     const size_t length = protocol.report(out, sizeof(out), controller, in, airC, humidity);
     if (length) Serial.write(reinterpret_cast<const uint8_t*>(out), length);
     lastReport = now;
   }
+#ifdef GH_LIVE_MIC
+  // 串口只有本循环写入。先执行联锁并发完整报告，再尝试发送一帧音频。
+  // 留出下次控制报告和水温行的空间，收音故障恢复推迟到泵停转后。
+  mic::poll(millis(), ReportBytes + 32, !controller.drain() && !controller.fill());
+#endif
   delay(1);
 }

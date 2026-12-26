@@ -1,8 +1,41 @@
 # 缸边 Mac 的 USB 换水网关
 
-每个 ESP32 只运行一个 `unit_water.py` 进程，独占 115200 串口。它读取换水控制器和 DS18B20，摄像头进程继续从本地文件读取水温。未配置 `water_change` 时，原来的水温采集不向串口写指令。
+每个 ESP32 只运行一个 `unit_water.py` 进程，独占 USB 串口。它读取换水控制器和 DS18B20，摄像头进程继续从本地文件读取水温。未配置 `water_change` 时，原来的水温采集不向串口写指令。
 
 **发现漫水、漏水或泵失控，先切断两泵电源，确认水流停止。** 软件停泵依赖 Mac 和 USB 可用，确认消息只表示 ESP32 报告两路输出已关且进入锁定或故障状态。泵电源开关、防虹吸和现场检查仍然必要。
+
+## 水温、收音和换水共用一块板
+
+| PlatformIO 环境 | 波特率 | 采集机配置 |
+| --- | --- | --- |
+| `esp32dev` | 115200 | 保留原水温配置 |
+| `esp32dev-mic` | 921600 | 原水温配置加 `esp32_audio_socket`，不配 `water_change` |
+| `water-change` | 115200 | 原换水配置，不转发收音 |
+| `water-change-mic` | 921600 | 加顶层 `"usb_profile": "water-change-mic"`，可在未配对时只读查看水位 |
+
+前三种固件均省略 `usb_profile`。旧换水配置即使保留音频路径，也继续使用 115200。新配置必须与整合固件一起切换，串口监视器会占用端口，避免打开。
+
+1. 断开两泵电源。将原固件、分区表、采集代码和配置备份到本机私有目录。构建命令为 `pio run -d firmware/esp32-core -e water-change-mic`。此环境无需网络凭据。核对板型、端口和分区后再安排安装，切换前停止串口采集。
+2. 同步更新 `unit_water.py` 和 `water_change.py`，配套使用本版本的 `unit_camera.py`。保留原水温配置、麦克风路径和收音授权，在顶层加入 `usb_profile`。例如，以下是已授权直播收音的配置片段，路径替换为两个采集进程共用的本机绝对路径。
+
+   ```json
+   {
+     "usb_profile": "water-change-mic",
+     "audio": true,
+     "esp32_audio_socket": "/path/to/private/mic.sock"
+   }
+   ```
+
+3. 首次安装保留原水温上报字段，不添加 `water_change`。重启采集后在另一个终端运行下方命令。它读取下一份报告，不独占串口，不依赖换水密钥。约 3 秒未收到新帧时查询失败。和采集进程使用同一账号、同一个配置文件。
+
+   ```sh
+   python3 edge/gateway/unit_water.py /path/to/unit.json --levels
+   ```
+
+   `lowWet` 对应 P25 低位，`highWet` 对应 P26 高位，`true` 表示检测到水。水面在两者之间时应依次为 `true`、`false`。开机后应见 `phase` 为 `locked`，`drain` 和 `fill` 均为 `false`。检查 `alarms` 中的保护输入，常闭浮球未接时会报警。低位干而高位湿时会提示 `level_conflict`。泵输出字段只反映控制信号。
+4. 水温、收音和液位都确认正常后，按下方步骤单独配对换水。配对后仍保留 `usb_profile`，并保持 `enabled` 为 `false` 直到现场保护核验完成。切换回旧版时同时恢复匹配的固件、配置和采集程序。
+
+整合版每 500 毫秒发送一行 `awc=`，水温继续使用 `probe_1_c=`。每个 `mic_pcm=` 行只包含一帧 20 毫秒音频。固件先处理控制和采样，串口空间不足时放弃音频帧。只有 `audio` 明确为 `true` 且套接字有效才在 Mac 本机转发音频。静音不改波特率。不要记录串口原文。
 
 ## 准备配置
 

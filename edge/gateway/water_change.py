@@ -202,6 +202,54 @@ def listen(path):
             Path(path).unlink(missing_ok=True)
 
 
+@contextmanager
+def level_feed(config_path):
+    """Separate, read-only endpoint owned by the current USB session.
+
+    A connection gets the next new controller frame only. There is no stored
+    last-known value, command parser, audio stream or serial write on this path.
+    """
+    boot, seq = None, 0
+    with listen(socket_path(config_path) + ".levels") as listener:
+        def feed(state):
+            nonlocal boot, seq
+            if state["boot"] == boot and state["seq"] <= seq:
+                return
+            boot, seq = state["boot"], state["seq"]
+            for _ in range(4):
+                try:
+                    peer, _ = listener.accept()
+                except OSError:  # Includes EAGAIN. Inspection must never stall control.
+                    break
+                with peer, suppress(OSError):
+                    peer.setblocking(False)
+                    peer.sendall(b"awc=" + json.dumps(state, separators=(",", ":")).encode() + b"\n")
+
+        yield feed
+
+
+def show_levels(config_path):
+    """Wait for one fresh report from the serial owner, never open USB directly."""
+    try:
+        with socket.socket(socket.AF_UNIX) as peer:
+            peer.settimeout(MAX_AGE)
+            peer.connect(socket_path(config_path) + ".levels")
+            with peer.makefile("rb") as stream:
+                line = stream.readline(MAX_FRAME + 1)
+    except OSError:
+        raise SystemExit("未收到新水位报告，请检查采集进程、USB 和固件版本") from None
+    state = read_report(line) if line.endswith(b"\n") else None
+    if state is None:
+        raise SystemExit("水位报告无效或连接已断开")
+    # A missing float must remain visible even while the controller is locked.
+    fields = ("lowWet", "highWet", "phase", "drain", "fill", "ready", "fault")
+    result = {k: state[k] for k in fields}
+    result["alarms"] = sorted(k for k in ALARMS if state[k])
+    if state["highWet"] and not state["lowWet"]:
+        result["alarms"].append("level_conflict")
+    print(json.dumps(result, separators=(",", ":")))
+
+
 def local_request(path, op):
     with socket.socket(socket.AF_UNIX) as peer:
         peer.settimeout(MAX_AGE + 1)

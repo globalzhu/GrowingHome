@@ -6,7 +6,7 @@
 
 ## 引脚与输入方向
 
-使用经典 ESP32-WROOM 开发板，先核对模组丝印、实际引脚和端子板标识。Type-C 只说明连接器外形。板型不同不能直接沿用本表，特别是 [Espressif 所列的 WROVER 模组](https://docs.espressif.com/projects/esp-dev-kits/zh_CN/latest/esp32/esp32-devkitc/user_guide.html)占用 GPIO16/17。只刷 `water-change` 环境，通用 MQTT 固件的继电器用途和触发方向不同。
+使用经典 ESP32-WROOM 开发板，先核对模组丝印、实际引脚和端子板标识。Type-C 只说明连接器外形。板型不同不能直接沿用本表，特别是 [Espressif 所列的 WROVER 模组](https://docs.espressif.com/projects/esp-dev-kits/zh_CN/latest/esp32/esp32-devkitc/user_guide.html)占用 GPIO16/17。同一块板需要水温、直播收音和双泵换水时，选择 `water-change-mic`。不接麦克风时可以继续用 `water-change`。两者共用下列引脚、安全联锁和 USB 控制协议。通用 MQTT 固件的继电器用途和触发方向不同，不能用于控制这两台泵。
 
 | 部件 | ESP32 GPIO | 断开泵电源时应核对的状态 |
 | --- | --- | --- |
@@ -18,8 +18,10 @@
 | 缸下、桶旁两块 LM393 | 27、23 | 各接一块 DO，干燥为高，沾水为低 |
 | 排水、补水 DFR0473 | 16、17 | 高电平吸合，低电平关闭，触点用 COM 和 NO |
 | DS18B20 水温 | 4 | 沿用原有 3.3 V 单总线及上拉，读取首支探头 |
+| INMP441 收音 | 14、13、36 | 仅整合版，SCK、WS、SD 分别接 P14、P13、SVP，L/R 和 GND 接地，VDD 接 3.3 V |
 | SHT30 空气温湿度 | 21、22 | SDA、SCL，地址 0x44，校验失败时不报告该次读数 |
 
+- 紫色扩展板的 P13、P14 行上，黑色 G 列可给水位探头接地，黄色 S 列留给麦克风。检查 [INMP441 接法](unit-camera-care.md#用水温板上的麦克风给直播收音)，不要把麦克风接到 5 V。
 - [XKC-Y25-NPN](https://www.sz-xkc.com/detail/1432.html) 两只用 5 V，经一块四路电平转换板的两条独立通道接入。HV 接 5 V、LV 接 3.3 V，信号侧共地。按到货说明选择有水时输出低的模式。LM393 小板用 3.3 V，感应板放在接水处，比较器保持干燥。禁止将 5 V 或 12 V 送进 GPIO。
 - 三只 P45 用作独立的开关输入。断线会触发报警。到货后用通断档验证浮球的实际方向、支架固定以及整个行程。漏水板信号线断开可能表现为干燥，每次联调都要分别滴水测试。
 - 每个 [DFR0473](https://wiki.dfrobot.com/dfr0473/) 用稳定的低压电源供电，信号参考地和 ESP32 的地相连。核实驱动输入在上电、复位和 USB 插拔时保持低电平，必要时在两路输入各加外部下拉。两个 12 V 电源分别通过各自的保险和继电器常开触点驱动对应泵。市电适配器留在箱外干燥处。6×30 mm、1 A 是已选的保险管规格，须按实际电源、启动电流和[直流熔断额定参数](https://www.eaton.com/us/en-us/products/electronic-components/topics/fuse-technology.html)复核。
@@ -34,8 +36,8 @@
 
 ## 到货联调顺序
 
-1. 保留原水温程序和原配置的可恢复副本。核对板型，先断开两台泵的 12 V 电源，在 `firmware/esp32-core` 目录用 PlatformIO 运行 `pio run -e water-change`。无须填写 Wi-Fi、MQTT 或 OTA 密钥。确认端口且仅在装配时给指定的控制板写入该环境的固件。原串口采集进程及监视器需先退出。
-2. 服务端更新后，管理员在「饲养单元 → 对应水生单元 → 自动换水」选择已入库且检测正常的 GH-003 实物。配对可以先于启用。保存仅显示一次的采集机配置。重配会废止旧密钥，清空定时和授权，保留历史。台架和正式单元之间移交主控时，先停泵并切断泵电源，在原单元「更换控制器」处解绑，按设备台账核对安装与归属后在新单元重新配对。
+1. 保留原水温程序和原配置的可恢复副本。核对板型，先断开两台泵的 12 V 电源，在 `firmware/esp32-core` 目录运行 `pio run -e water-change-mic`，不需要收音的原版使用 `pio run -e water-change`。无须填写 Wi-Fi、MQTT 或 OTA 密钥。确认端口且仅在装配时给指定的控制板写入该环境的固件。原串口采集进程及监视器需先退出。
+2. 整合版可在配对前检查水位。按[本机只读水位](../edge/gateway/water_change.md#水温收音和换水共用一块板)更新采集程序与串口配置。确认水温和收音正常，再执行 `--levels`。核对两个水位、各保护输入和泵输出，初装缺少浮球时切勿短接保护。服务端更新后，管理员在「饲养单元 → 对应水生单元 → 自动换水」选择已入库且检测正常的 GH-003 实物。配对可以先于启用。保存仅显示一次的采集机配置。重配会废止旧密钥，清空定时和授权，保留历史。台架和正式单元之间移交主控时，先停泵并切断泵电源，在原单元「更换控制器」处解绑，按设备台账核对安装与归属后在新单元重新配对。
 3. 依照[缸边网关说明](../edge/gateway/water_change.md)把 `water_change` 加入权限为 600 的私有配置。先保持 `enabled=false`。同一串口只运行一个 `unit_water.py`。旧水温及摄像头密钥仍独立使用。后台只显示同单元最近 30 秒内合规的探头水温。
 4. 在泵电源断开时核对每个输入和输出。模拟缸水缓慢下降和回升，检查先后顺序。逐个断开三只浮球、润湿两块漏水板，确认面板对应报警。复位和拔插 USB 都应保持双泵关闭。不能确认方向或防虹吸效果时，保留只读模式。
 5. 仅在已按现场实物安装主控、启用套装的隔离测试单元中做初次试验。将本机配置改为 `enabled=true` 并重启网关，待锁定状态上报后在缸边执行一次 `--arm`。再在 PC 端填写实测的超时上限、确认现场核验，保持定时关闭。先用断开负载的继电器和模拟液位校验动作次序。然后在隔离清水台架上有人看护地验证单次换水、急停、断线和报警。停机锁定后先排除问题，再现场解锁和重新核验。
@@ -54,8 +56,9 @@
 以下命令仅构建或运行模拟测试，不打开真实串口。网关依赖 Python 3 和 pyserial。跨层测试使用 PlatformIO 安装的 ArduinoJson 头文件，也可指定 `ARDUINOJSON_SRC` 指向其 src 目录。
 
 ```sh
-pio run -d firmware/esp32-core -e water-change
-python3 -m unittest discover -s edge/gateway -p 'test_unit_water.py'
+pio run -d firmware/esp32-core -e water-change -e water-change-mic
+python3 -m unittest discover -s edge/gateway -p 'test_unit_*.py'
+python3 -m unittest discover -s edge/gateway -p 'test_live_microphone.py'
 node_modules/.bin/tsx --test tests/water-change.test.ts infra/checks/water-change-loop.ts
 node_modules/.bin/tsx infra/checks/water-change-browser.ts
 ```
