@@ -366,7 +366,9 @@ final class LivePlayback: ObservableObject {
 
   private func prepare(_ mode: LiveQuality, directory: URL, channel: String, end: Date,
                        recovering: Bool = false) {
-    cancelSwitch()
+    // A direct repair replaces only the visible item. A muted switch may
+    // still be waiting for its own first frame and has its own timeout.
+    if !recovering { cancelSwitch() }
     let fast = !recovering && useFastStream(for: mode)
     if !recovering, let player, player.currentItem?.status != .failed,
        directory == currentDirectory, end == deadline, mode.file == quality.file, fast == playingFast {
@@ -462,7 +464,7 @@ final class LivePlayback: ObservableObject {
     // The standby already decoded this stream. If its clock keeps moving
     // but the room lost video during the handoff, bind a fresh item directly
     // to the room once before treating the stream as too slow.
-    if checkingHandoff, warmup == nil, !displayReady, !failed, moving, now - lastProgress >= .seconds(2) {
+    if checkingHandoff, !displayReady, !failed, moving, now - lastProgress >= .seconds(2) {
       prepare(quality, directory: currentDirectory, channel: channel, end: deadline, recovering: true)
       return
     }

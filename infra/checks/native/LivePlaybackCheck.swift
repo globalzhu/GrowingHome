@@ -182,11 +182,16 @@ enum TrialMediaAudio { static func configurePlayback() {} }
     stream.select(.balanced)
     try await wait { stream.quality == .balanced }
     let lost = stream.player
+    // Request a second (blocked) switch immediately. The visible item
+    // must recover before that switch times out, without cancelling it.
+    stream.select(.smooth)
     try await wait {
       stream.player !== lost && layer.isReadyForDisplay && stream.player?.timeControlStatus == .playing &&
         stream.player?.currentItem?.presentationSize == wide
     }
     precondition(stream.quality == .balanced && lost?.currentItem == nil)
+    precondition(stream.switching == .smooth)
+    stream.select(.balanced)
     let fixed = stream.player
     service.variants = false
     try await wait { !stream.ladder.available }
@@ -221,6 +226,14 @@ enum TrialMediaAudio { static func configurePlayback() {} }
     try await wait { stream.ladder.supports(.standard) }
     stream.select(.standard)
     try await wait { stream.quality == .standard && layer.isReadyForDisplay }
+    // A reattached layer may briefly report the previous item's readiness.
+    // Verify visible progress before testing preservation of a healthy item.
+    guard let startTime = stream.player?.currentTime().seconds else { preconditionFailure() }
+    try await wait {
+      guard let player = stream.player else { return false }
+      return stream.quality == .standard && layer.isReadyForDisplay &&
+        player.timeControlStatus == .playing && player.currentTime().seconds > startTime + 0.25
+    }
     let active = stream.player
     precondition(active !== original && active?.timeControlStatus == .playing)
     stream.select(.smooth)
