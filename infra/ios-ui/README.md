@@ -82,4 +82,6 @@ GH_TRIAL_LOCAL_PORT=4191 GH_UI_FIXTURE_FILE="$PWD/.tools/mobile-ui-fixture-4191/
 
 只验收设备面板时，运行 `GH_CAMERA_SIM="$SIM_UDID" FFMPEG="$FFMPEG" node --import tsx infra/checks/unit-camera.ts --ios --power`。检查离线锁定、刷新、取消和逐路回读。输出的 `switchWaitMs` 是本机代理记录的开关 POST 往返耗时，使用模拟排插，不含手机到公网和实际硬件耗时。
 
+单独验收喂食时，运行 `GH_CAMERA_SIM="$SIM_UDID" FFMPEG="$FFMPEG" node --import tsx infra/checks/unit-camera.ts --ios --feeder`。仅供安装隔离 Debug 包的测试模拟器使用。通过直播间关闭自动喂食，取消一次手动操作，确认一次半秒喂食，再打开定时并确认第二次半秒喂食。检查开关保留两个原时刻、未触发投喂，只有两条手动投喂回执，未操作排插。
+
 在上述独立验收模拟器上运行 `GH_CAMERA_SIM="$SIM_UDID" FFMPEG="$FFMPEG" node --import tsx infra/checks/unit-camera.ts --ios --smart`，使用内存库、模拟排插和半秒喂食器。验收从直播间设备进入东锦智能计划，切换氧气泵为手动，修改投喂星期并保存四份时刻。模拟首次提交未送达，核对编辑内容仍保留，手动重试后显示未启用并沿用独立定时。完成两项确认后才能启用。模拟启用回执丢失，检查 App 回读状态、没有重复提交，关闭重开仍显示已启用。核对两次变更均未立即发出开关或投喂指令。

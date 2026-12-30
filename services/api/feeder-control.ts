@@ -69,10 +69,8 @@ const paused = (plan: Plan | null) =>
 export const current = (f: Monitor, now: number) =>
   Number(f.observed_ms) > now - freshMs && Number(f.observed_ms) <= now + 2000;
 
-// Keep the original hardware approval and the administrator's manual
-// allowance, including weekdays and portions reserved for automatic meals.
-// Older keeper grants did not record permission to feed by hand. Never
-// infer that permission from approval of an automatic pulse.
+// Keep reading older keeper tags: only a positive manual allowance proves
+// that hand feeding was authorized. An automatic pulse alone never does.
 function grant(f: Monitor) {
   const tag =
     /^(keeper|manual):([1-9]\d*):([1-9]|1[0-2]):([0-9a-f]{64})(?::([0-9]|1[0-2]):([1-7]{1,7}))?$/.exec(
@@ -80,12 +78,7 @@ function grant(f: Monitor) {
     );
   const p = f.plan;
   const limit = Number(tag?.[3] ?? p?.dailyLimit ?? 0);
-  const reserved = p?.automatic && p.reserveAutomatic ? p.times.length : 0;
-  const manual = tag
-    ? Math.min(limit, Number(tag[5] ?? 0))
-    : p?.remote
-      ? Math.max(0, limit - reserved)
-      : 0;
+  const manual = tag ? Number(tag[5] ?? 0) : p?.remote ? limit : 0;
   const days = tag?.[6]?.split("").map(Number) ?? p?.weekdays ?? [];
   const scope = tag?.[4] ?? f.approval;
   return {
@@ -120,14 +113,14 @@ async function keeperMatches(sql: SQL, f: Monitor) {
   );
 }
 
-function checkPlan(plan: Plan) {
+function planIssue(plan: Plan) {
   const { times, weekdays } = plan;
   if (
     new Set(weekdays).size !== weekdays.length ||
     new Set(times).size !== times.length ||
     (plan.automatic && (!times.length || times.length > plan.dailyLimit))
   )
-    deny(422, "FEEDER_PLAN");
+    return "FEEDER_PLAN";
   if (!plan.automatic) return;
   const slots = weekdays
     .flatMap((d) =>
@@ -142,7 +135,12 @@ function checkPlan(plan: Plan) {
       (t, i) => (slots[i + 1] ?? slots[0] + 7 * 1440) - t < plan.minGapMinutes,
     )
   )
-    deny(422, "FEEDER_GAP");
+    return "FEEDER_GAP";
+}
+
+function checkPlan(plan: Plan) {
+  const issue = planIssue(plan);
+  if (issue) deny(422, issue);
 }
 
 async function active(sql: SQL, kit: string) {
@@ -310,12 +308,12 @@ export async function keeperFeederStatus(
     reason:
       blocked ??
       (active
-        ? `智能饲养已接管，所选日期全缸每天分 ${f.plan!.times.length} 次投喂，远程手喂已关闭，错过不补喂。`
-        : auth.mode === "manual"
+        ? `智能饲养已接管，所选日期全缸每天分 ${f.plan!.times.length} 次投喂，手动喂食权限不变，错过不补喂。`
+        : auth.mode === "manual" && !f.plan?.automatic
           ? remote
             ? "已停止定时投喂，可在设备面板按原授权手动喂食。"
             : "已停止定时投喂。远程手喂需管理员授权。"
-          : `启用后将替换原喂食时间，关闭远程手喂。全缸每天最多分 ${Math.min(4, auth.limit)} 次投喂，错过不补喂。`),
+          : `启用后将替换原喂食时间，手动喂食权限不变。全缸每天最多自动投喂 ${Math.min(4, auth.limit)} 次，错过不补喂。`),
   };
 }
 
@@ -338,7 +336,7 @@ export async function configureKeeperFeeder(
   if (!meal) {
     // A keeper pause may retain the calibrated pulse for an explicit restart.
     // Never touch a replacement schedule authored on the staff console.
-    if (auth.mode === "keeper" && enabled(f.plan))
+    if (auth.mode === "keeper" && f.plan?.automatic)
       await configure(sql, f, paused(f.plan), f.approval, f.review, now);
     return;
   }
@@ -363,8 +361,8 @@ export async function configureKeeperFeeder(
       automatic: false,
       remote: auth.manual > 0,
       dailyLimit: auth.limit,
-      weekdays: auth.days,
-      times: [],
+      // Keep the last timetable so the device panel can show it before
+      // an explicit restart. Manual requests do not use these weekdays.
       reserveAutomatic: false,
     };
     await configure(sql, f, plan, auth.tag("manual", revision), false, now);
@@ -382,6 +380,7 @@ export async function configureKeeperFeeder(
     dailyLimit: times.length,
     // Enforce the gap across edits as well as between scheduled slots.
     minGapMinutes: Math.max(60, f.plan.minGapMinutes),
+    // Manual permission lives in the scoped grant, independent of the timer.
     remote: false,
     automatic: true,
     reserveAutomatic: true,
@@ -417,16 +416,16 @@ function describe(r: Run, now: number) {
   );
 }
 
-// Use delivery time in Beijing for both manual and scheduled commands. Keep
-// the strictest daily ceiling already charged and every prior cooldown.
+// Count all deliveries for the history/confirmation snapshot. Only scheduled
+// deliveries consume an automatic portion or impose a gap on a future slot.
 async function usage(sql: SQL, kit: string, now: number) {
   const [u] = await sql(
     `select
     count(*) filter(where sent_ms>=$2)::int used,
     count(*) filter(where sent_ms>=$2 and actor<>'automatic')::int manual,
-    min(daily_limit) filter(where sent_ms>=$2) ceiling,
-    max(sent_ms)::float8 last_ms,
-    max(sent_ms + gap_minutes*60000)::float8 until_ms
+    min(daily_limit) filter(where sent_ms>=$2 and actor='automatic') ceiling,
+    max(sent_ms) filter(where actor='automatic')::float8 last_ms,
+    max(sent_ms + gap_minutes*60000) filter(where actor='automatic')::float8 until_ms
     from gh_feeder_runs where kit_id=$1 and kind='feed' and sent_ms>=$3`,
     [kit, startDay(now), now - DAY],
   );
@@ -440,54 +439,52 @@ function earliest(p: Plan, quota: Awaited<ReturnType<typeof usage>>) {
   );
 }
 
-// A missed automatic slot does not become an extra manual portion.
-function manualLimit(f: Monitor, quota: Awaited<ReturnType<typeof usage>>) {
-  const p = f.plan;
-  if (!p) return 0;
-  const auth = grant(f);
-  const reserved =
-    auth.mode === "manual"
-      ? auth.limit - auth.manual
-      : p.reserveAutomatic && p.automatic
-        ? p.times.length
-        : 0;
-  return Math.max(
-    0,
-    Math.min(p.dailyLimit, quota.ceiling ?? p.dailyLimit) - reserved,
-  );
-}
-
-async function reason(
-  sql: SQL,
-  f: Monitor,
-  scope: string,
-  now: number,
-  quota: Awaited<ReturnType<typeof usage>>,
-  auto = false,
-) {
-  const p = f.plan;
+function deviceBlock(f: Monitor, scope: string, now: number) {
   if (f.review) return "请管理员核实现场";
+  if (!f.plan || !approved(f, scope))
+    return "请管理员在「喂食设置」重新确认设备和授权";
   if (!current(f, now)) return "喂食器暂无新读数";
   if (f.switch_on !== false) return "喂食器尚未确认关闭";
   if (f.pulse !== 1) return "尚未确认设备支持安全的 1 秒点动";
-  if (!p || !(auto ? p.automatic : p.remote)) return "未开启远程喂食";
-  if (!supports(f, p)) return "缸边机未确认支持当前喂食时长";
-  if (!approved(f, scope)) return "设备或授权有变，请管理员重新确认";
-  if (!p.weekdays.includes(weekday(now))) return "今天未安排喂食";
-  if (quota.used >= Math.min(quota.ceiling ?? p.dailyLimit, p.dailyLimit))
-    return "已达今日次数上限";
-  if (!auto && quota.manual >= manualLimit(f, quota))
-    return p.automatic
-      ? "已达今日手动喂食上限，定时餐额度已预留"
-      : "已达今日手动喂食上限";
-  if (dayEnd(now) - now <= 2000) return "即将跨日，请稍后重新核对";
-  if (!auto && now < earliest(p, quota)) return "尚未到最短喂食间隔";
-  // The same guard runs before enqueue and again on the delivery poll.
-  if (!auto && grant(f).mode === "manual") {
+  if (!supports(f, f.plan)) return "缸边机未确认支持当前喂食时长";
+  return null;
+}
+
+// Check at display, enqueue and delivery. No schedule setting is a condition
+// for a hand feed. A previous pulse must still have a confirmed OFF receipt.
+async function manualBlock(sql: SQL, f: Monitor, scope: string, now: number) {
+  const block = deviceBlock(f, scope, now);
+  if (block) return block;
+  const auth = grant(f);
+  if (!auth.manual) return "请管理员在「喂食设置」允许远程手动喂食";
+  if (auth.mode) {
     const { feedingHold } = await import("./painted-care");
     if (await feedingHold(sql, f.kit_id, now))
       return "同缸近期有拒食记录，暂缓手动投喂";
   }
+  return null;
+}
+
+async function automaticBlock(
+  sql: SQL,
+  f: Monitor,
+  scope: string,
+  now: number,
+) {
+  if (!f.plan || !approved(f, scope))
+    return "请管理员在「喂食设置」重新确认设备和授权";
+  // A fresh OFF reading is needed to start, never to disable a schedule.
+  if (f.plan.automatic) return null;
+  if (!f.plan.times.length) return "请先在「喂食设置」添加自动喂食时间";
+  const plan = { ...f.plan, automatic: true };
+  if (planIssue(plan)) return "请在「喂食设置」核对餐数和间隔";
+  if (grant(f).mode === "keeper" && !(await keeperMatches(sql, { ...f, plan })))
+    return "关联计划已暂停或变更，请在「智能饲养计划」中重新启用";
+  const block = deviceBlock(f, scope, now);
+  if (block) return block;
+  const { feedingHold } = await import("./painted-care");
+  if (await feedingHold(sql, f.kit_id, now))
+    return "同缸近期有拒食记录，暂停自动投喂，请人工复核";
   return null;
 }
 
@@ -509,25 +506,31 @@ export async function control(
   const managed =
     linked && !review && approved(f, scope) && (await keeperMatches(sql, f));
   const quota = await usage(sql, f.kit_id, now);
-  const why = review
-    ? "请管理员核实现场"
-    : pending
-      ? "等待设备回执"
-      : linked
-        ? managed
-          ? "智能饲养已接管，远程手喂已关闭"
-          : "智能饲养投喂已暂停"
-        : await reason(sql, f, scope, now, quota);
+  const busy = review ? "请管理员核实现场" : pending ? "等待设备回执" : null;
+  const why = busy ?? (await manualBlock(sql, f, scope, now));
+  const automaticReason =
+    busy ??
+    (linked && !managed && f.plan?.automatic
+      ? "关联计划已暂停或变更，请在「智能饲养计划」中重新启用"
+      : await automaticBlock(sql, f, scope, now));
+  const plan = f.plan && {
+    ...f.plan,
+    automatic: !review && (linked ? managed : f.plan.automatic),
+    remote: !review && approved(f, scope) && grant(f).manual > 0,
+  };
   return {
     revision: f.revision,
     linked,
     active: managed,
     pulse: current(f, now) ? f.pulse : null,
     halfSecond: current(f, now) && f.half_second,
-    plan: review || (linked && !managed) ? paused(f.plan) : f.plan,
+    plan,
+    canSetAutomatic: !automaticReason,
+    automaticReason,
     usedCount: quota.used,
     manualUsed: quota.manual,
-    manualLimit: manualLimit(f, quota),
+    manualLimit: null,
+    manualIndependent: true,
     canFeed: !why,
     reason: why ?? `可申请喂食 ${f.plan?.seconds} 秒`,
     pending,
@@ -556,14 +559,9 @@ async function queue(
   now: number,
   slot: number | null = null,
 ) {
-  const expiry =
-    kind === "stop"
-      ? now + 12000
-      : Math.min(
-          now + 12000,
-          dayEnd(now) - 1000,
-          slot ? slot + minute : Infinity,
-        );
+  const expiry = slot
+    ? Math.min(now + 12000, dayEnd(now) - 1000, slot + minute)
+    : now + 12000;
   await sql(
     `insert into gh_feeder_runs(id,kit_id,revision,kind,actor,room,created_ms,expires_ms,status,slot_ms,daily_limit,gap_minutes,timing_source)
     values($1,$2,$3,$4,$5,$6,$7,$8,'queued',$9,$10,$11,$12)`,
@@ -635,6 +633,18 @@ export async function act(
       review,
       now,
     );
+  } else if (a.kind === "autoOn" || a.kind === "autoOff") {
+    const automatic = a.kind === "autoOn";
+    if (!f.plan || f.plan.automatic === automatic) deny(409, "FEEDER_STALE");
+    if (
+      review ||
+      pending ||
+      (await automaticBlock(sql, f, installed.scope, now))
+    )
+      deny(409, "FEEDER_UNSAFE");
+    // Keep the exact original grant, including any keeper revision. Starting
+    // only arms future slots. Neither operation ever queues a device command.
+    await configure(sql, f, { ...f.plan, automatic }, f.approval, false, now);
   } else if (a.kind === "pause") {
     await configure(sql, f, paused(f.plan), null, review, now);
   } else if (a.kind === "review") {
@@ -656,11 +666,7 @@ export async function act(
     if (!pending || r.kind !== "stop")
       await queue(sql, f, a.request, "stop", actor, null, now);
   } else {
-    if (
-      review ||
-      pending ||
-      (await reason(sql, f, installed.scope, now, await usage(sql, kit, now)))
-    )
+    if (review || pending || (await manualBlock(sql, f, installed.scope, now)))
       deny(409, "FEEDER_BLOCKED");
     await queue(sql, f, a.request, "feed", actor, member?.room ?? null, now);
   }
@@ -719,32 +725,12 @@ export async function dispatch(
     if (r.status === "sent" || f.switch_on) return alert();
     return ok;
   }
-  if (r?.status === "sent") {
-    if (sample?.receipt?.id === r.id) {
-      const status = f.switch_on ? "unknown" : sample.receipt.status;
-      await finish(sql, r.id, status);
-      if (status !== "off") return alert();
-    } else if (f.switch_on && now > Number(r.expires_ms) + 1000) {
-      await finish(sql, r.id, "unknown");
-      return alert();
-    } else return ok;
-  }
-  if (r?.kind === "stop" && r.status === "queued")
-    return sample ? send(sql, r, now, null) : ok;
-  if (f.switch_on) return alert();
-  if (
-    (enabled(f.plan) || grant(f).mode) &&
-    (!approved(f, scope) || !supports(f, f.plan))
-  ) {
-    await configure(sql, f, paused(f.plan), null, f.review, now);
-    return ok;
-  }
-  if (!sample || f.review) return ok;
   // The first live poll crossing a scheduled minute can arm it. When
-  // a manual pulse overlaps a reserved meal, wait for its OFF receipt
+  // a manual pulse overlaps a scheduled meal, wait for its OFF receipt
   // and a subsequent fresh poll within that same minute.
   const slot = Math.floor(now / minute) * minute;
   const due =
+    sample &&
     f.plan?.automatic &&
     Number(f.enabled_ms) < slot &&
     (Number(f.received_ms) < slot || Number(f.waiting_slot) === slot) &&
@@ -756,28 +742,47 @@ export async function dispatch(
       kit,
       slot,
     ]);
+  if (r?.status === "sent") {
+    if (sample?.receipt?.id === r.id) {
+      const status = f.switch_on ? "unknown" : sample.receipt.status;
+      await finish(sql, r.id, status);
+      if (status !== "off") return alert();
+    } else if (f.switch_on && now > Number(r.expires_ms) + 1000) {
+      await finish(sql, r.id, "unknown");
+      return alert();
+    } else {
+      if (due && r.kind === "feed" && r.actor !== "automatic") await keepSlot();
+      return ok;
+    }
+  }
+  if (r?.kind === "stop" && r.status === "queued")
+    return sample ? send(sql, r, now, null) : ok;
+  if (f.switch_on) return alert();
+  if (
+    (enabled(f.plan) || f.approval) &&
+    (!approved(f, scope) || !supports(f, f.plan))
+  ) {
+    await configure(sql, f, paused(f.plan), null, f.review, now);
+    return ok;
+  }
+  if (!sample || f.review) return ok;
   if (r?.kind === "feed" && r.status === "queued") {
     if (
       r.revision !== f.revision ||
       now - sample.at > 8000 ||
       (r.room &&
         !(await allowed(sql, kit, r.actor.slice("member:".length), r.room))) ||
-      (await reason(sql, f, scope, now, await usage(sql, kit, now)))
+      (await manualBlock(sql, f, scope, now))
     ) {
       await finish(sql, r.id, "cancelled");
       return ok;
     }
-    if (due && f.plan?.reserveAutomatic) await keepSlot();
+    if (due) await keepSlot();
     return send(sql, r, now, f.plan);
   }
   if (due && f.plan?.automatic) {
     if (r) {
-      if (
-        f.plan.reserveAutomatic &&
-        r.kind === "feed" &&
-        r.actor !== "automatic"
-      )
-        await keepSlot();
+      if (r.kind === "feed" && r.actor !== "automatic") await keepSlot();
       return ok;
     }
     if (
@@ -788,7 +793,14 @@ export async function dispatch(
       return ok;
     }
     const quota = await usage(sql, kit, now);
-    if (await reason(sql, f, scope, now, quota, true)) return ok;
+    if (
+      deviceBlock(f, scope, now) ||
+      !f.plan.weekdays.includes(weekday(now)) ||
+      quota.used - quota.manual >=
+        Math.min(quota.ceiling ?? f.plan.dailyLimit, f.plan.dailyLimit) ||
+      dayEnd(now) - now <= 2000
+    )
+      return ok;
     const ready = earliest(f.plan, quota);
     if (now < ready) {
       if (ready < slot + minute) await keepSlot();

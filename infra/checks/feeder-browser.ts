@@ -183,14 +183,17 @@ try {
   const feed = button("喂食 1 秒");
   assert.ok(await feed.isDisabled());
   await button("喂食设置").click();
-  await panel.getByLabel("允许远程喂食").check();
+  const allowManual = panel.getByLabel("允许远程手动喂食");
+  const dailyLimit = panel.getByLabel("定时餐每天最多");
+  await allowManual.check();
   await panel.getByLabel("自动喂食", { exact: true }).check();
   await button("＋ 添加时刻").click();
   await panel.getByLabel("第1餐时间").fill("11:00");
-  await panel.getByLabel("每天最多", { exact: false }).fill("6");
+  await dailyLimit.fill("2");
+  await panel.getByLabel("定时餐最短间隔").fill("60");
   await button("＋ 添加时刻").click();
   await panel.getByLabel("第2餐时间").fill("17:00");
-  assert.ok(await panel.getByLabel("为每餐预留 1 次").isChecked());
+  assert.equal(await panel.getByLabel("为每餐预留 1 次").count(), 0);
   const enable = button("保存并启用");
   assert.ok(await enable.isDisabled());
   await report();
@@ -208,9 +211,25 @@ try {
   }
   await enable.click();
   await panel.getByText("设置已保存。").waitFor();
+  const toggleAutomatic = async (enabled: boolean, seconds: 0.5 | 1) => {
+    await button(enabled ? "开启自动喂食" : "关闭自动喂食").click();
+    await panel
+      .getByText(enabled ? "自动已开启" : "自动已关闭", { exact: true })
+      .waitFor();
+    await panel.getByText("每天 11:00、17:00（北京时间）").waitFor();
+    await panel.getByText("手动已授权 · 不限次数").waitFor();
+    assert.ok(await button(`喂食 ${seconds} 秒`).isEnabled());
+    assert.equal(
+      await report(),
+      null,
+      "Changing a timer must never dispense food",
+    );
+  };
+  await toggleAutomatic(false, 1);
   for (let i = 1; i <= 4; i++) {
-    // Change the target twice within one quota period. Keep exercising
-    // collectors without the capability on the first manual portion.
+    // Feed by hand before and after re-enabling automatic meals, including
+    // more than two manual portions within the 60-minute scheduled gap.
+    if (i === 3) await toggleAutomatic(true, 0.5);
     const seconds = i === 2 ? 0.5 : 1;
     if (i === 2 || i === 3) {
       halfSecond = true;
@@ -255,15 +274,13 @@ try {
       }),
       null,
     );
-    await panel
-      .getByText("手动已用 " + i + " / 4 次 · 定时预留 2 次")
-      .waitFor();
+    await panel.getByText("今日手动 " + i + " 次").waitFor();
+    await panel.getByText("今日自动 0 次").waitFor();
   }
-  await panel.getByText(/已达今日手动喂食上限/).waitFor();
-  assert.ok(await feed.isDisabled());
   const log = panel.getByRole("table", { name: "投喂回读明细" });
   const rows = log.locator("tbody tr");
   await log.getByText("1056 毫秒").waitFor();
+  assert.ok(await feed.isEnabled());
   await log.getByText("1000 毫秒", { exact: true }).waitFor();
   assert.equal(await rows.count(), 1);
   await log.getByText("1.056 秒").waitFor();
@@ -274,8 +291,9 @@ try {
   const stop = await report();
   assert.ok(stop && stop.kind === "stop" && stop.seconds === 0);
   assert.equal(await report({ receipt: { id: stop.id, status: "off" } }), null);
-  await panel.getByText("自动已暂停").waitFor();
+  await panel.getByText("自动已关闭", { exact: true }).waitFor();
   assert.ok(await feed.isDisabled());
+  assert.ok(await button("开启自动喂食").isDisabled());
   await button("展开记录").click();
   assert.equal(await rows.count(), 4, "A stop is not a feed");
   assert.equal(
@@ -446,7 +464,8 @@ try {
   await report();
   await button("喂食设置").click();
   await half.check();
-  await panel.getByLabel("允许远程喂食").check();
+  await allowManual.check();
+  await dailyLimit.fill("6");
   await consent.check();
   await enable.click();
   await panel.getByText("设置已保存。").waitFor();
@@ -486,9 +505,11 @@ try {
     ["10:00", "12:00", "14:00", "16:30"],
   );
   assert.ok(keeper.painted.feeder.active);
+  assert.ok(keeper.painted.feeder.remote);
   await button("调整智能计划").waitFor();
   assert.equal(await button("调整关爱计划").count(), 0);
   await panel.getByText(/智能饲养计划已关联.*联动已启用/).waitFor();
+  assert.ok(await button("喂食 0.5 秒").isEnabled());
   await button("暂停自动执行").click();
   await panel.getByText(/智能饲养计划已关联.*联动已暂停/).waitFor();
   await button("启用自动执行").click();
@@ -554,7 +575,7 @@ try {
   assert.deepEqual(applied.tasks, []);
   assert.deepEqual(errors, []);
   console.log(
-    "PASS isolated feeder setup, quota, stop, readbacks, cursor, automatic devices, food only, no inspection tasks, manual modes and independent timer control",
+    "PASS isolated feeder setup, independent manual feeds and timers, stop, readbacks, cursor, automatic devices, food only, no inspection tasks and manual modes",
   );
 } finally {
   await browser?.close();

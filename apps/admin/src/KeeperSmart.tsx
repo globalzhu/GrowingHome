@@ -55,11 +55,12 @@ export function feederEffect(
 ) {
   if (!apply)
     return "只保存并暂停智能计划，已关联的投喂暂停，独立定时保持不变。";
-  if (feed) return "应用后将替换原定时，暂停远程手动喂食。";
   return (
-    "应用后停止本缸的自动投喂，包括独立定时。" +
+    (feed
+      ? "应用后将替换原定时。"
+      : "应用后停止本缸的自动投喂，包括独立定时。") +
     (f?.remote
-      ? "保留原有远程手喂权限。"
+      ? "保留手动喂食权限，手喂不占定时餐次数。"
       : f?.remote === false
         ? "当前没有远程手喂权限。"
         : "手动喂食沿用原有权限。")
@@ -94,7 +95,7 @@ function issue(draft: Draft, feeder: Painted["feeder"]) {
   if (!s.weekdays.length) return "请至少选择一个投喂日。";
   const times = mealTimes(draft);
   if (feeder?.dailyLimit && times.length > feeder.dailyLimit)
-    return `超出喂食器每天 ${feeder.dailyLimit} 次的上限，请减少份数。`;
+    return `超出自动喂食每天 ${feeder.dailyLimit} 次的上限，请减少份数。`;
   if (times.some((t) => !t || t < "06:00" || t > "22:00"))
     return "请在 06:00 至 22:00 内填写所有投喂时刻。";
   if (bask && times.some((t) => t < s.baskOn || t >= s.baskOff))
@@ -395,7 +396,7 @@ export function SmartDialog({
               </div>
               <b>{portions(meals.length, f?.seconds)}</b>
               <small>
-                请称量全天总出粮量，逐只观察摄食，避免额外手喂。每日最多 {limit}{" "}
+                请称量全天总出粮量，逐只观察摄食。自动喂食每日最多 {limit}{" "}
                 份，至少间隔 {Math.max(60, f?.minGapMinutes ?? 0)} 分钟。
               </small>
             </>

@@ -7,6 +7,17 @@ import Vision
     override func setUpWithError() throws {
         continueAfterFailure = false
         let id = try XCTUnwrap(Bundle(for: Self.self).object(forInfoDictionaryKey: "AppUnderTest") as? String)
+        if name.contains("testFeederControls") {
+            #if targetEnvironment(simulator)
+            let env = ProcessInfo.processInfo.environment
+            guard id == "org.growinghome.ios", env["GH_TRIAL_FIXTURE"] != nil,
+                  let port = UInt16(env["GH_TRIAL_LOCAL_PORT"] ?? ""), port >= 1024 else {
+                throw XCTSkip("Requires the isolated Debug feeder fixture")
+            }
+            #else
+            throw XCTSkip("Only supported on an isolated simulator")
+            #endif
+        }
         app = XCUIApplication(bundleIdentifier: id)
         app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         if let fixture = ProcessInfo.processInfo.environment["GH_TRIAL_FIXTURE"] {
@@ -1009,6 +1020,58 @@ import Vision
         expectRoom("栗子、同缸伙伴")
         tapInViewport(close)
         XCTAssertTrue(preview.waitForExistence(timeout: 8))
+    }
+
+    func testFeederControls() throws {
+        try fixtureHome()
+        try fixtureLogin("NEUTRAL")
+        app.swipeUp()
+        XCTAssertTrue(app.staticTexts["live.status"].firstMatch.waitForExistence(timeout: 30))
+        tapInViewport(app.buttons["live.enter"])
+        tapInViewport(app.buttons["live.more"])
+        if !app.buttons["live.power"].waitForExistence(timeout: 4), app.buttons["live.more"].isHittable {
+            tapInViewport(app.buttons["live.more"])
+        }
+        tapInViewport(app.buttons["live.power"])
+        tapInViewport(app.buttons["live.power.feeder"])
+        let automatic = app.switches["live.feeder.automatic"].firstMatch
+        let feed = app.buttons["live.feeder.feed"]
+        let confirm = app.buttons["live.feeder.confirm"]
+        func ready() {
+            XCTAssertTrue(feed.waitForExistence(timeout: 8))
+            XCTAssertTrue(feed.wait(for: \.isEnabled, toEqual: true, timeout: 16))
+            XCTAssertTrue(feed.label.contains("0.5"))
+            XCTAssertTrue(app.buttons["live.feeder.stop"].isHittable)
+        }
+        func toggle(to value: String) {
+            XCTAssertTrue(automatic.wait(for: \.isEnabled, toEqual: true, timeout: 8))
+            let offset = CGVector(dx: max(0.5, 1 - 22 / automatic.frame.width), dy: 0.5)
+            automatic.coordinate(withNormalizedOffset: offset).tap()
+            expectValue(automatic, value)
+            ready()
+        }
+        func manual() {
+            tapInViewport(feed)
+            tapInViewport(confirm)
+            XCTAssertTrue(confirm.waitForNonExistence(timeout: 4))
+            ready()
+        }
+        expectValue(automatic, "1")
+        ready()
+        capture("feeder-automatic")
+        toggle(to: "0")
+        capture("feeder-manual")
+        tapInViewport(feed)
+        tapInViewport(app.buttons["live.feeder.cancel"])
+        ready()
+        try signalCamera("feeder-cancel")
+        manual()
+        try signalCamera("feeder-off")
+        toggle(to: "1")
+        try signalCamera("feeder-on")
+        manual()
+        expectValue(automatic, "1")
+        capture("feeder-after-receipts")
     }
 
     func testSmartCare() throws {

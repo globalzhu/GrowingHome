@@ -140,7 +140,10 @@ struct PetChannel: Codable, Identifiable {
 
 struct PowerUnit: Decodable {
   struct Feeder: Decodable {
-    enum Action: String, Codable { case feed, stop }
+    enum Action: String, Codable {
+      case feed, stop, autoOn, autoOff
+      var isSchedule: Bool { self == .autoOn || self == .autoOff }
+    }
     struct Plan: Decodable, Equatable {
       let seconds: Double
       let dailyLimit, minGapMinutes: Int
@@ -164,6 +167,8 @@ struct PowerUnit: Decodable {
       let plan: Plan?
       let usedCount: Int
       let manualUsed, manualLimit: Int?
+      let manualIndependent, canSetAutomatic: Bool?
+      let automaticReason: String?
       let canFeed, pending, review: Bool
       let reason: String
       let latest: String?
@@ -272,6 +277,25 @@ struct PowerUnit: Decodable {
     feeder?.control.map { .init(kit: kit, revision: $0.revision) }
   }
 
+  // Only enable a saved timetable. The server checks the same revision again.
+  // Turning it off is safe even after the last device reading has expired.
+  func automaticIssue(at date: Date) -> String? {
+    guard let feeder, let control = feeder.control, let plan = control.plan else {
+      return "请管理员先设置喂食器"
+    }
+    guard let allowed = control.canSetAutomatic else { return "请在电脑后台「喂食设置」调整定时" }
+    guard !control.review else { return "请管理员先现场复核" }
+    guard !control.pending else { return "等待设备回执" }
+    guard allowed else { return control.automaticReason ?? "当前无法更改定时" }
+    if plan.automatic { return nil }
+    guard !plan.times.isEmpty else { return "请先在「喂食设置」添加时刻" }
+    guard feeder.power(at: date) == false, control.pulse == 1,
+          plan.seconds == 1 || (plan.seconds == 0.5 && control.halfSecond == true) else {
+      return "请等喂食器确认关停和目标时长"
+    }
+    return nil
+  }
+
   // Only a fresh, authorized read may enable a new pulse. Stop is independent.
   func feeding(playing: Bool, at date: Date) -> Feeder.Availability {
     guard let feeder, let target = feederTarget, let control = feeder.control else {
@@ -280,7 +304,10 @@ struct PowerUnit: Decodable {
     if control.review { return .blocked("上次操作需要管理员现场核实，喂食已暂停") }
     if control.pending { return .blocked("正在等待设备回执，请勿重复投喂") }
     guard let plan = control.plan else { return .blocked("请管理员在电脑后台设置喂食计划") }
-    guard plan.remote else { return .paused(automatic: plan.automatic) }
+    guard plan.remote else {
+      if control.manualIndependent == true { return .blocked(control.reason) }
+      return .paused(automatic: plan.automatic)
+    }
     guard let on = feeder.power(at: date) else { return .blocked("暂无最新读数，正在自动刷新") }
     guard !on else { return .blocked("请先确认喂食器已关停") }
     guard playing else { return .blocked("直播画面恢复后才能喂食") }
@@ -290,15 +317,18 @@ struct PowerUnit: Decodable {
     if plan.seconds == 0.5 && control.halfSecond != true {
       return .blocked("缸边机未确认支持 0.5 秒喂食")
     }
-    guard control.usedCount >= 0, control.usedCount < plan.dailyLimit else {
-      return .blocked("今日喂食次数已用完")
-    }
-    if let used = control.manualUsed, let limit = control.manualLimit {
-      guard used >= 0, used < limit, used < plan.dailyLimit - plan.reservedCount else {
-        return .blocked("今日手动喂食次数已用完")
+    guard control.usedCount >= 0, (control.manualUsed ?? 0) >= 0 else { return .blocked("投喂记录待核实") }
+    // Earlier servers share a daily quota. Keep their safeguards until the
+    // response explicitly advertises independent hand feeding.
+    if control.manualIndependent != true {
+      guard control.usedCount < plan.dailyLimit else { return .blocked("今日喂食次数已用完") }
+      if let used = control.manualUsed, let limit = control.manualLimit {
+        guard used < limit, used < plan.dailyLimit - plan.reservedCount else {
+          return .blocked("今日手动喂食次数已用完")
+        }
+      } else if plan.reservedCount > 0 {
+        return .blocked("手动剩余次数待核实，定时餐已预留")
       }
-    } else if plan.reservedCount > 0 {
-      return .blocked("手动剩余次数待核实，定时餐已预留")
     }
     return .ready(.init(target: target, plan: plan, usedCount: control.usedCount,
                         manualUsed: control.manualUsed, manualLimit: control.manualLimit))

@@ -285,7 +285,8 @@ test("a mismatched or unavailable basking lamp locks only S4, including pending 
 });
 
 test("unit adoption, outlet interlock, freshness and single delivery", async (t) => {
-  const { f, kit, name, profile, room, poll, act, read } = await powerFixture(t);
+  const { f, kit, name, profile, room, poll, act, read } =
+    await powerFixture(t);
   assert.equal((await poll([false, false, false])).command, null);
   const asset = "GH-040-0001";
   await f.rows("insert into equipment_assets values($1,'GH-040',$2)", [
@@ -424,19 +425,51 @@ test("unit adoption, outlet interlock, freshness and single delivery", async (t)
   assert.equal(stop?.kind, "stop");
   await feederPoll({ receipt: { id: stop!.id, status: "off" } });
   await assert.rejects(action("a", "feed", room, 4), /FEEDER_BLOCKED/);
+  await assert.rejects(action("a", "autoOn", room, 4), /FEEDER_UNSAFE/);
   f.advance(16 * 60000);
   await feederPoll({ halfSecond: true });
-  await admin("save", 4, { plan: { ...plan, seconds: 0.5 }, confirmed: true });
+  const restored = {
+    ...plan,
+    seconds: 0.5,
+    times: ["10:00", "16:00"],
+    minGapMinutes: 60,
+  };
+  await admin("save", 4, { plan: restored, confirmed: true });
   const legacy = (await read("a")).units[0].feeder!.control;
-  const modern = (await read("a", { ...room, feeder: "ms" })).units[0].feeder!.control;
+  const modern = (await read("a", { ...room, feeder: "ms" })).units[0].feeder!
+    .control;
   assert.equal(legacy.plan, null);
   assert.equal(legacy.canFeed, false);
   assert.equal(legacy.revision, modern.revision);
   assert.equal(modern.plan?.seconds, 0.5);
   assert.equal(modern.halfSecond, true);
   assert.equal(modern.canFeed, true);
+  assert.equal(modern.canSetAutomatic, true);
+  assert.equal(modern.manualIndependent, true);
   await assert.rejects(read("a", { ...room, feeder: "unknown" }));
-  await action("a", "feed", room, 5);
+  await assert.rejects(action("b", "autoOn", room, 5), /FORBIDDEN/);
+  await assert.rejects(action("a", "autoOn", wrong, 5), /FORBIDDEN/);
+  const toggle = uuid();
+  await action("a", "autoOn", room, 5, toggle);
+  await action("a", "autoOn", room, 5, toggle.toUpperCase());
+  await assert.rejects(action("a", "autoOff", room, 5), /FEEDER_STALE/);
+  await assert.rejects(action("b", "autoOff", room, 6), /FORBIDDEN/);
+  const state = async () =>
+    (await read("a", { ...room, feeder: "ms" })).units[0].feeder!.control;
+  assert.deepEqual((await state()).plan, { ...restored, automatic: true });
+  assert.equal(await feederPoll({ halfSecond: true }), null);
+  await action("a", "feed", room, 6);
+  const snack = await feederPoll({ halfSecond: true });
+  assert.equal(snack?.seconds, 0.5);
+  await feederPoll({
+    halfSecond: true,
+    receipt: { id: snack!.id, status: "off" },
+  });
+  await action("a", "autoOff", room, 6);
+  assert.deepEqual((await state()).plan, restored);
+  assert.equal((await state()).canFeed, true);
+  assert.equal(await feederPoll({ halfSecond: true }), null);
+  await action("a", "feed", room, 7);
   await poll([false, false, true]);
   await act("a", 2);
   await f.api("admin", "unitPowerAdopt", kit, {

@@ -33,6 +33,12 @@ if (lowSource) {
 }
 if (powerOnly) assert.ok(process.argv.includes("--ios") && !gestures && !smart && process.env.GH_CAMERA_SIM);
 if (smart) assert.ok(process.argv.includes("--ios") && !gestures && process.env.GH_CAMERA_SIM);
+const feederOnly = process.argv.includes("--feeder");
+if (feederOnly) {
+  assert.ok(process.argv.includes("--ios") && !gestures && !smart && !powerOnly);
+  assert.ok(process.env.GH_CAMERA_SIM && !process.argv.includes("--low-source"));
+  assert.equal(process.env.GH_UI_BUNDLE ?? "org.growinghome.ios", "org.growinghome.ios");
+}
 if (gestures) {
   assert.ok(process.argv.includes("--ios") && process.env.GH_CAMERA_SIM, "--gestures requires --ios and GH_CAMERA_SIM");
   assert.ok(!process.argv.includes("--portrait"), "Gesture checks use the landscape tank fixture");
@@ -182,6 +188,7 @@ const simulatorPlaylists = new Set<string>();
 const second = gestures ? { kit: uuid(), channel: uuid(), asset: "GH-005-0002" } : undefined;
 let switchAttempts = 0;
 let smartSubmissions = 0;
+let feederAttempts = 0;
 const switchWaitMs: number[] = [];
 const bridge = createServer((req, res) => {
   const path = (req.url ?? "/").replace("/trial-check/" + fixture, "");
@@ -192,6 +199,7 @@ const bridge = createServer((req, res) => {
     res.writeHead(502, { "x-trial-fixture": fixture }).end();
     return;
   }
+  if (req.method === "POST" && path.split("?")[0] === "/app/v1/unit-power/feeder") feederAttempts++;
   // Count even rejected commands: a disabled control must send nothing.
   if (req.method === "POST" && path.split("?")[0] === "/app/v1/unit-power/switch") {
     switchAttempts++;
@@ -356,6 +364,12 @@ const independentFeeding = {
   seconds: 0.5, dailyLimit: 6, minGapMinutes: 0, weekdays: [1,2,3,4,5,6,7],
   times: ["11:00", "17:00"], automatic: true, remote: true, reserveAutomatic: true,
 };
+// Leave the device clock untouched. Both meals are hours away, reserving
+// every automatic portion while keeping the iOS 15-second freshness check.
+const feederPlan = {
+  ...independentFeeding, dailyLimit: 2, minGapMinutes: 60,
+  times: [3, 6].map(h => new Date(Date.now() + (8 + h) * hour).toISOString().slice(11, 16)).sort(),
+};
 // Isolated outlet simulator. Exercise the regular grant, queue and edge
 // readback path without any gateway credentials or device network calls.
 async function powerFixture(adopter: string) {
@@ -387,7 +401,7 @@ async function powerFixture(adopter: string) {
   });
   let feederKey: string | undefined;
   const feederAsset = "fixture-feeder";
-  if (smart) await db.tx(async sql => {
+  if (smart || feederOnly) await db.tx(async sql => {
     const c = { ...fixtureAdmin(sql), params: { id: unit } };
     await sql("insert into equipment_assets values($1,'GH-040',$2)", [feederAsset, JSON.stringify({
       state: "installed", location: "摄像头验收缸 · 涂鸦喂食器 · fixture-usb",
@@ -400,7 +414,7 @@ async function powerFixture(adopter: string) {
     feederKey = pair.key;
     await feederReport(sql, "Bearer " + feederKey, sample(c.now), c.now);
     await powerAdmin("unitPowerFeederAction", { ...c, body: {
-      kind: "save", revision: 0, request: uuid(), confirmed: true, plan: independentFeeding,
+      kind: "save", revision: 0, request: uuid(), confirmed: true, plan: feederOnly ? feederPlan : independentFeeding,
     }});
   });
   function sample(at: number) {
@@ -416,7 +430,19 @@ async function powerFixture(adopter: string) {
     // A local command and its readback can occur in the same millisecond.
     const at = Math.max(lastAt + 1, env.now());
     lastAt = at;
-    if (feederKey) await db.tx(sql => feederReport(sql, "Bearer " + feederKey, sample(at), at));
+    if (feederKey) {
+      const auth = "Bearer " + feederKey;
+      const { command } = await db.tx(sql => feederReport(sql, auth, sample(at), at));
+      if (command) {
+        assert.ok(feederOnly && command.kind === "feed" && command.seconds === 0.5);
+        await pause(500);
+        const off = env.now();
+        const reply = await db.tx(sql => feederReport(sql, auth, {
+          ...sample(off), receipt: { id: command.id, status: "off" },
+        }, off));
+        assert.equal(reply.command, undefined);
+      }
+    }
     const response = await fetch(base + "/app/v1/power-edge", {
       method: "POST",
       headers: {
@@ -613,6 +639,45 @@ async function checkCamera() {
     verifySwitches(states, requests, power.wakes);
     return;
   }
+  if (feederOnly) {
+    const power = await powerFixture(home.me.id);
+    const steps = ["feeder-cancel", "feeder-off", "feeder-on"];
+    const checkFeeder = async (automatic: boolean, count: number, posts: number) => {
+      assert.equal(feederAttempts, posts);
+      assert.equal(switchAttempts, 0);
+      await db.tx(async sql => {
+        const feeder = await feederMonitor(sql, unit, env.now());
+        assert.ok(feeder);
+        assert.equal(feeder.control.plan?.automatic, automatic);
+        assert.deepEqual(feeder.control.plan?.times, feederPlan.times);
+        assert.equal(feeder.control.canFeed, true);
+        const actions = await sql("select kind from gh_feeder_actions where kit_id=$1 and actor like 'member:%' order by created_ms", [unit]);
+        assert.deepEqual(actions.map(a => a.kind), ["autoOff", "feed", "autoOn", "feed"].slice(0, posts));
+        const rows = await sql("select kind,actor like 'member:%' as member,status,target_ms from gh_feeder_runs where kit_id=$1", [unit]);
+        assert.deepEqual(rows, Array(count).fill({ kind: "feed", member: true, status: "off", target_ms: 500 }));
+      });
+    };
+    roomStep = async step => {
+      assert.equal(step, steps.shift());
+      if (step === "feeder-cancel") return checkFeeder(false, 0, 1);
+      if (step === "feeder-off") return checkFeeder(false, 1, 2);
+      return checkFeeder(true, 1, 3);
+    };
+    edge = start();
+    await onAir();
+    await power.start();
+    try {
+      const run = await launchUI("testFeederControls");
+      const [result] = await once(run, "exit");
+      assert.equal(result, 0);
+      assert.deepEqual(steps, []);
+      await checkFeeder(true, 2, 4);
+      console.log("PASS iOS disabled and restored both automatic meals, cancelled once and confirmed two separate 500 ms manual feeds");
+    } finally {
+      assert.deepEqual((await power.close()).requests, []);
+    }
+    return;
+  }
   // Reuse the published camera, sibling pages and real relay without the
   // analysis, simulated strip or synchronized second viewer in the full run.
   if (smart) {
@@ -632,7 +697,7 @@ async function checkCamera() {
       assert.equal(feeder.control.linked, enabled);
       assert.equal(feeder.control.active, enabled);
       assert.deepEqual(feeder.control.plan, enabled ? {
-        ...independentFeeding, times, weekdays, dailyLimit: 4, minGapMinutes: 60, remote: false,
+        ...independentFeeding, times, weekdays, dailyLimit: 4, minGapMinutes: 60,
       } : independentFeeding);
       assert.deepEqual(await sql("select id from gh_feeder_runs where kit_id=$1", [unit]), []);
       assert.equal(switchAttempts, 0);

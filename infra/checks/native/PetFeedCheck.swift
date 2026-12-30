@@ -343,7 +343,30 @@ private final class ScaleFeedFixture: URLProtocol {
         precondition(exhausted.feeding(playing: true, at: at).portion == nil && exhausted.feederTarget == portion.target)
         precondition(power(plan:reserved).feeding(playing: true, at: at).portion == nil)
         precondition(power(["usedCount":5,"manualUsed":3,"manualLimit":3], plan:reserved).feeding(playing: true, at: at).portion == nil)
-        print("PASS: reserved automatic slots stay separate from the four manual pulses, including zero-gap operation")
+        print("PASS: older servers retain their original shared and reserved limits")
+        let independent: [String: Any] = ["manualIndependent":true, "canSetAutomatic":true,
+            "manualLimit":NSNull(), "manualUsed":5, "usedCount":7, "halfSecond":true]
+        let saved: [String: Any] = ["seconds":0.5, "dailyLimit":2, "minGapMinutes":60,
+            "times":["10:00","16:00"], "reserveAutomatic":true, "automatic":false]
+        let manual = power(independent, plan:saved)
+        let auto = power(independent, plan:saved.merging(["automatic":true]) { _, new in new })
+        for sample in [manual, auto] {
+            let choice = sample.feeding(playing:true, at:at).portion
+            precondition(choice?.manualUsed == 5 && choice?.plan.seconds == 0.5)
+            precondition(sample.automaticIssue(at:at) == nil)
+            precondition(sample.feeding(playing:false, at:at).portion == nil)
+            precondition(sample.feeding(playing:true, at:at.addingTimeInterval(15)).portion == nil)
+        }
+        precondition(auto.feeding(playing:true, at:at).portion != manual.feeding(playing:true, at:at).portion)
+        precondition(manual.automaticIssue(at:at.addingTimeInterval(15)) != nil)
+        precondition(auto.automaticIssue(at:at.addingTimeInterval(15)) == nil)
+        precondition(live.automaticIssue(at:at) != nil)
+        for change: [String: Any] in [["pending":true], ["review":true], ["pulse":2], ["halfSecond":false]] {
+            let unit = power(independent.merging(change) { _, new in new }, plan:saved)
+            precondition(unit.automaticIssue(at:at) != nil)
+            precondition(unit.feeding(playing:true, at:at).portion == nil)
+        }
+        print("PASS: manual feeds remain available with timers on or off and all automatic portions used")
         precondition(live.feeding(playing: false, at: at).portion == nil && live.feeding(playing: true, at: at.addingTimeInterval(15)).portion == nil)
         precondition(monitored.feederTarget == nil && monitored.feeding(playing: true, at: at).portion == nil)
         precondition(power(["revision":8]).feeding(playing: true, at: at).portion != portion)
@@ -376,6 +399,10 @@ private final class ScaleFeedFixture: URLProtocol {
             preconditionFailure("Negative acknowledgement must not be treated as an accepted request")
         } catch PetService.Issue.api("RECEIPT") {}
         precondition(FeedFixture.feederCalls.withLock { $0 } == ["feed", "stop", "feed"])
+        for kind in [PowerUnit.Feeder.Action.autoOff, .autoOn] {
+            try await service.requestFeeder(kind, target: portion.target, request: UUID(), pet: "one", channel: channel, token: "sample")
+        }
+        precondition(FeedFixture.feederCalls.withLock { $0 } == ["feed", "stop", "feed", "autoOff", "autoOn"])
         print("PASS: timed feed eligibility, independent stop, scoped commands and no retry on ambiguous delivery")
         let receipt = try await service.switchOutlet(pet: "one", channel: channel, kit: unit.kit,
             outlet: 3, expected: false, request: unit.latest!.id, token: "sample")

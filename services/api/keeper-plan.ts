@@ -452,7 +452,7 @@ async function editPlan(
     rationale =
       "东锦白天活动，上岸晒背调节体温，夜间关灯休息。" +
       (fields.smart.feed
-        ? "启用后替换原定时，关闭远程手喂，所选日期每天投喂 " +
+        ? "启用后替换原定时，手动喂食权限不变，所选日期每天自动投喂 " +
           (1 + fields.smart.extraTimes.length) +
           " 次。"
         : fields.smart.devices && start

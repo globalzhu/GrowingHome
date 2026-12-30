@@ -377,14 +377,21 @@ test("keeper meals retain the original ceiling, gap, duration and staff stop acr
   assert.equal(linked.plan.seconds, 0.5);
   assert.equal(linked.plan.dailyLimit, 4);
   assert.equal(linked.plan.minGapMinutes, 120);
-  assert.equal(linked.manualLimit, 0);
-  await action("feed", 5, {}, 409);
+  assert.ok(linked.canFeed && linked.plan.remote);
+  assert.equal(linked.manualLimit, null);
+  assert.equal(linked.manualIndependent, true);
   await f.rows(
     "update gh_keeper_plans set revision=revision+1 where kit_id=$1",
     [kit],
   );
+  const stale = await status();
+  assert.equal(stale.plan.automatic, false);
+  assert.equal(stale.canSetAutomatic, false);
+  await action("autoOn", 5, {}, 409);
   assert.equal(await poll(3100, { halfSecond: true }), null);
   assert.equal((await show())?.active, false);
+  assert.equal((await status()).canSetAutomatic, false);
+  await action("autoOn", 6, {}, 409);
   await save(6, source);
   await pause();
   assert.equal((await show())?.linked, false);
@@ -399,7 +406,7 @@ test("keeper meals retain the original ceiling, gap, duration and staff stop acr
   await assert.rejects(apply(8, []), /FEEDER_UNSAFE/);
 });
 
-test("only explicit manual mode replaces independent timers, preserves approved days and never refunds reserved meals", async (t) => {
+test("manual mode preserves the timetable and authorized hand feeding across keeper changes", async (t) => {
   const {
     save,
     poll,
@@ -428,24 +435,74 @@ test("only explicit manual mode replaces independent timers, preserves approved 
   const switched = await status();
   assert.ok(switched.canFeed && switched.plan.remote);
   assert.equal(switched.plan.automatic, false);
-  assert.equal(switched.manualLimit, 1);
+  assert.deepEqual(switched.plan.times, original.times);
+  assert.deepEqual(switched.plan.weekdays, original.weekdays);
+  assert.equal(switched.manualLimit, null);
   assert.equal(await poll(3100), null);
   await apply(2, ["13:00"]);
   assert.equal((await show())?.remote, true);
-  assert.equal((await status()).canFeed, false);
+  assert.equal((await status()).canFeed, true);
+  await action("feed", 3);
+  const command = await poll();
+  assert.equal(command?.seconds, 1);
+  await acknowledge(command!.id);
   await manual();
   await pause();
   const restored = await status();
   assert.equal(restored.revision, 4);
-  assert.deepEqual(restored.plan.weekdays, original.weekdays);
-  assert.equal(restored.manualLimit, 1);
+  assert.deepEqual(restored.plan.weekdays, [5]);
+  assert.deepEqual(restored.plan.times, original.times);
+  assert.equal(restored.manualUsed, 1);
+  assert.equal(restored.canFeed, true);
   await action("feed", 4);
-  const command = await poll();
-  assert.equal(command?.seconds, 1);
-  await acknowledge(command!.id);
-  await poll(61 * 60000);
-  assert.match((await status()).reason, /手动喂食上限/);
-  await action("feed", 4, {}, 409);
+  await acknowledge((await poll())!.id);
+  await action("autoOn", 4);
+  assert.equal((await status()).plan.automatic, true);
+  assert.equal(await poll(), null);
+});
+
+test("a keeper timer can be disabled and rearmed without detaching or granting new privileges to old plans", async (t) => {
+  const { f, kit, action, status, save, poll, acknowledge, show, apply, at } =
+    await keeperControls(t);
+  await poll();
+  await save(0, {
+    ...remote,
+    automatic: true,
+    reserveAutomatic: true,
+    times: ["10:00", "13:00"],
+  });
+  await apply(1, ["13:00"]);
+  const original = await show();
+  assert.ok(original?.active && original.remote);
+  await action("autoOff", 2);
+  const disabled = await show();
+  assert.ok(disabled?.linked && !disabled.active && !disabled.automatic);
+  assert.deepEqual(disabled.times, original.times);
+  assert.equal(await poll(3100), null);
+  await action("feed", 3);
+  await acknowledge((await poll())!.id);
+  await action("autoOn", 3);
+  const restarted = await show();
+  assert.ok(restarted?.linked && restarted.active && restarted.remote);
+  assert.equal(await poll(), null);
+  at("11T12:59:58");
+  await poll();
+  const scheduled = await poll(2100);
+  assert.equal(scheduled?.kind, "feed");
+  await acknowledge(scheduled!.id);
+  assert.equal((await status()).canFeed, true);
+
+  // Older keeper grants don't contain evidence of manual authorization.
+  await f.rows(
+    "update gh_unit_feeder set approval=array_to_string((string_to_array(approval,':'))[1:4], ':') where kit_id=$1",
+    [kit],
+  );
+  await action("autoOff", 4);
+  assert.equal((await status()).canFeed, false);
+  await action("autoOn", 5);
+  assert.equal((await show())?.active, true);
+  assert.equal((await show())?.remote, false);
+  await action("feed", 6, {}, 409);
 });
 
 test("manual mode cannot create or resurrect remote permission after an admin pause or stop", async (t) => {
@@ -489,7 +546,7 @@ test("a new refusal prevents queued and subsequent manual feeds", async (t) => {
     [kit],
   );
   await poll();
-  await save(0);
+  await save(0, { ...remote, times: ["10:00"] });
   await manual();
   await action("feed", 2);
   await f.rows(
@@ -501,10 +558,12 @@ test("a new refusal prevents queued and subsequent manual feeds", async (t) => {
   const held = await status();
   assert.equal(held.usedCount, 0);
   assert.match(held.reason, /拒食/);
+  assert.match(held.automaticReason, /拒食/);
+  await action("autoOn", 2, {}, 409);
   await action("feed", 2, {}, 409);
 });
 
-test("1-second remote pulses require confirmation, fresh matching hardware, dedupe and retain limits after editing", async (t) => {
+test("1-second manual pulses require confirmation, fresh matching hardware and dedupe across edits", async (t) => {
   const { f, action, status, save, poll, acknowledge } = await controls(t);
   await save(0, remote, 409);
   await save(0, { ...remote, remote: false }, 200, false);
@@ -548,24 +607,20 @@ test("1-second remote pulses require confirmation, fresh matching hardware, dedu
   assert.equal(await poll(), null);
   assert.equal((await status()).usedCount, 1);
   await save(2, { ...remote, minGapMinutes: 15, dailyLimit: 12 });
-  await poll(16 * 60000);
-  await action("feed", 3, {}, 409);
-  await poll(15 * 60000);
   await action("feed", 3);
   const next = await poll();
   assert.ok(next);
   await acknowledge(next.id);
-  await poll(16 * 60000);
   const c = await status();
   assert.equal(c.usedCount, 2);
-  assert.match(c.reason, /次数上限/);
-  await action("feed", 3, {}, 409);
+  assert.equal(c.canFeed, true);
   await action("pause", 3);
-  await save(4);
   assert.equal((await status()).canFeed, false);
+  await save(4);
+  assert.equal((await status()).canFeed, true);
 });
 
-test("Beijing automation only crosses future slots while online, shares cooldown with manual feeds across midnight", async (t) => {
+test("Beijing automation only crosses future slots while online; manual feeds ignore the automatic gap and weekday", async (t) => {
   const { action, status, save, poll, acknowledge, at } = await controls(t);
   const plan = { ...remote, automatic: true, times: ["02:00", "23:55"] };
   at("11T01:59:55");
@@ -575,35 +630,46 @@ test("Beijing automation only crosses future slots while online, shares cooldown
   assert.equal(cmd?.seconds, 1);
   assert.equal(await poll(), null);
   await acknowledge(cmd!.id);
-  await action("feed", 1, {}, 409);
-  assert.equal((await status()).usedCount, 1);
+  await action("feed", 1);
+  await acknowledge((await poll())!.id);
+  assert.equal((await status()).usedCount, 2);
   at("11T23:54:59");
   await poll();
   const second = await poll(1200);
   assert.equal(second?.kind, "feed");
   await acknowledge(second!.id);
-  assert.equal((await status()).usedCount, 2);
-  at("12T00:01:00");
+  assert.equal((await status()).usedCount, 3);
+  at("11T23:59:59");
   await poll();
-  assert.equal((await status()).usedCount, 0);
-  assert.match((await status()).reason, /间隔/);
-  await action("feed", 1, {}, 409);
+  await action("feed", 1);
+  const midnight = await poll(1500);
+  assert.equal(midnight?.kind, "feed");
+  await acknowledge(midnight!.id);
+  assert.equal((await status()).usedCount, 1);
+  assert.equal((await status()).manualUsed, 1);
   at("12T02:00:04");
   assert.equal(await poll(), null);
   assert.equal(await poll(5000), null);
   await save(1, plan);
   assert.equal(await poll(5000), null);
-  assert.equal((await status()).usedCount, 0);
-  await save(2, { ...remote, weekdays: [5] });
-  await action("feed", 3, {}, 409);
+  assert.equal((await status()).usedCount, 1);
+  await save(2, { ...plan, weekdays: [5], times: ["12:00"] });
+  at("12T11:59:58");
+  await poll();
+  assert.equal(await poll(2300), null);
+  await action("feed", 3);
+  await acknowledge((await poll())!.id);
   await save(3, plan);
   at("12T23:54:58");
   await poll();
   await action("feed", 4);
   const manual = await poll(100);
   await acknowledge(manual!.id);
-  assert.equal(await poll(2000), null);
-  assert.equal((await status()).usedCount, 1);
+  const evening = await poll(2000);
+  assert.equal(evening?.kind, "feed");
+  await acknowledge(evening!.id);
+  assert.equal((await status()).usedCount, 4);
+  assert.equal((await status()).manualUsed, 3);
 });
 
 test("uncertain pulses and anomalous switch state lock out feeding; stop cancels or preempts and never refunds", async (t) => {
@@ -722,17 +788,140 @@ test("11:00 and 17:00 keep a full six-hour gap despite poll jitter, losing the m
   }
 });
 
-test("zero gap allows another one-second request only after a positive shutoff receipt and still spends the shared quota", async (t) => {
+test("automatic toggles are idempotent, preserve saved settings and never dispense or catch up missed slots", async (t) => {
+  const { f, kit, action, status, save, poll, acknowledge, at } =
+    await controls(t);
+  at("11T10:59:43");
+  await poll();
+  const plan = {
+    ...remote,
+    automatic: true,
+    times: ["11:00", "17:00"],
+    reserveAutomatic: true,
+  };
+  await save(0, plan);
+  // The edge may be offline when disabling a timer.
+  f.advance(15000);
+  assert.equal((await status()).canSetAutomatic, true);
+  const request = uuid();
+  await action("autoOff", 1, {}, 200, request);
+  await action("autoOff", 1, {}, 200, request);
+  await action("autoOn", 2, {}, 409, request);
+  const disabled = await status();
+  assert.equal(disabled.revision, 2);
+  assert.deepEqual(disabled.plan, { ...plan, automatic: false });
+  assert.equal(disabled.canSetAutomatic, false);
+  assert.match(disabled.automaticReason, /读数/);
+  await action("autoOn", 2, {}, 409);
+  assert.equal(await poll(), null);
+  assert.equal((await status()).canFeed, true);
+  assert.equal(await poll(3000), null);
+  assert.deepEqual(
+    await f.rows("select kind from gh_feeder_runs where kit_id=$1", [kit]),
+    [],
+  );
+  await action("autoOn", 1, {}, 409);
+  await action("autoOff", 2, {}, 409);
+  await action("autoOn", 2, { plan }, 422);
+  const restart = uuid();
+  await action("autoOn", 2, {}, 200, restart);
+  await action("autoOn", 2, {}, 200, restart);
+  const enabled = await status();
+  assert.deepEqual(enabled.plan, plan);
+  assert.equal(enabled.revision, 3);
+  assert.equal(enabled.automaticReason, null);
+  assert.equal(await poll(2000), null);
+  assert.deepEqual(
+    await f.rows("select kind from gh_feeder_runs where kit_id=$1", [kit]),
+    [],
+  );
+  at("11T16:59:58");
+  await poll();
+  const meal = await poll(2100);
+  assert.equal(meal?.kind, "feed");
+  assert.equal((await status()).canSetAutomatic, false);
+  await action("autoOff", 3, {}, 409);
+  await acknowledge(meal!.id);
+  await action("autoOff", 3);
+  await action("feed", 4);
+  await action("autoOn", 4, {}, 409);
+  const manual = await poll();
+  assert.equal(manual?.kind, "feed");
+  await action("autoOn", 4, {}, 409);
+  await acknowledge(manual!.id);
+  await action("autoOn", 4);
+  assert.equal(await poll(), null);
+  assert.equal((await status()).usedCount, 2);
+  assert.equal((await status()).manualUsed, 1);
+});
+
+test("automatic toggles require valid times, approval and matching hardware; they cannot undo staff suspension or review", async (t) => {
+  const { f, kit, action, status, save, poll, acknowledge } = await controls(t);
+  const plan = { ...remote, times: ["10:00"] };
+  await poll();
+  await save(0);
+  await action("autoOn", 1, {}, 409);
+  assert.match((await status()).automaticReason, /时间/);
+  assert.equal((await status()).canFeed, true);
+  await save(1, { ...plan, times: ["10:00", "10:05"] });
+  assert.equal((await status()).canSetAutomatic, false);
+  await action("autoOn", 2, {}, 409);
+  await save(2, { ...plan, automatic: true, remote: false });
+  await action("autoOff", 3);
+  assert.equal((await status()).canFeed, false);
+  await action("autoOn", 4);
+  await action("feed", 5, {}, 409);
+  await action("pause", 5);
+  await action("autoOn", 6, {}, 409);
+  await action("feed", 6, {}, 409);
+  await save(6, plan);
+  await action("stop", 7);
+  const stop = await poll();
+  assert.equal(stop?.kind, "stop");
+  await acknowledge(stop!.id);
+  assert.equal((await status()).canSetAutomatic, false);
+  await action("autoOn", 8, {}, 409);
+  await action("feed", 8, {}, 409);
+  await save(8, plan);
+  await action("feed", 9);
+  await acknowledge((await poll())!.id, "unknown");
+  assert.equal((await status()).review, true);
+  await action("autoOn", 10, {}, 409);
+  await action("review", 10);
+  await action("autoOn", 11, {}, 409);
+  await save(11, plan);
+  await f.rows("update gh_unit_kits set revision=revision+1 where id=$1", [
+    kit,
+  ]);
+  assert.equal((await status()).canSetAutomatic, false);
+  await action("autoOn", 12, {}, 409);
+  await action("feed", 12, {}, 409);
+});
+
+test("after both reserved meals, authorized manual pulses still need separate confirmed shutoffs but have no timer limit", async (t) => {
   const { action, status, save, poll, acknowledge, at } = await controls(t);
-  at("11T09:29:55");
+  at("11T09:00:00");
   await poll();
   await save(0, {
     ...remote,
-    minGapMinutes: 0,
     automatic: true,
+    reserveAutomatic: true,
     times: ["11:00", "17:00"],
+    minGapMinutes: 60,
   });
-  for (const n of [1, 2]) {
+  for (const hour of ["10", "16"]) {
+    at("11T" + hour + ":59:55");
+    await poll();
+    const meal = await poll(5100);
+    assert.equal(meal?.kind, "feed");
+    await acknowledge(meal!.id);
+  }
+  const full = await status();
+  assert.equal(full.usedCount, full.plan.dailyLimit);
+  assert.equal(full.manualUsed, 0);
+  assert.equal(full.manualLimit, null);
+  assert.equal(full.manualIndependent, true);
+  for (let n = 1; n <= 5; n++) {
     assert.equal((await status()).canFeed, true);
     const request = uuid();
     await action("feed", 1, {}, 200, request);
@@ -745,122 +934,110 @@ test("zero gap allows another one-second request only after a positive shutoff r
     assert.equal(await poll(200), null);
     await acknowledge(request);
     await action("feed", 1, {}, 200, request);
-    assert.equal((await status()).usedCount, n);
+    const after = await status();
+    assert.equal(after.usedCount, n + 2);
+    assert.equal(after.manualUsed, n);
+    assert.equal(after.canFeed, true);
   }
-  await action("feed", 1, {}, 409);
-  for (const hour of ["10", "16"]) {
-    at("11T" + hour + ":59:55");
-    await poll();
-    assert.equal(await poll(5100), null);
-    assert.match((await status()).reason, /次数上限/);
-  }
-  for (const hour of ["10", "16"]) {
-    at("12T" + hour + ":59:55");
-    await poll();
-    const scheduled = await poll(5100);
-    assert.equal(scheduled?.seconds, 1);
-    await acknowledge(scheduled!.id);
-    assert.equal(await poll(5100), null);
-  }
-  assert.equal((await status()).usedCount, 2);
-});
-
-test("reserved 11:00 and 17:00 pulses survive four manual feeds and missed slots never convert to manual credits", async (t) => {
-  const { action, status, save, poll, acknowledge, at } = await controls(t);
-  at("11T09:00:00");
-  await poll();
-  await save(0, {
-    ...remote,
-    automatic: true,
-    reserveAutomatic: true,
-    times: ["11:00", "17:00"],
-    dailyLimit: 6,
-    minGapMinutes: 0,
-  });
-
-  async function useManualAllowance() {
-    for (let n = 1; n <= 4; n++) {
-      const before = await status();
-      assert.equal(before.manualLimit, 4);
-      assert.equal(before.manualUsed, n - 1);
-      assert.equal(before.canFeed, true);
-      const id = uuid();
-      await action("feed", 1, {}, 200, id);
-      const cmd = await poll(100);
-      assert.equal(cmd?.id, id);
-      assert.equal(cmd?.seconds, 1);
-      await action("feed", 1, {}, 409);
-      assert.equal(await acknowledge(id), null);
-      const after = await status();
-      assert.equal(after.usedCount, n);
-      assert.equal(after.manualUsed, n);
-      assert.equal(after.canFeed, n < 4);
-    }
-    await action("feed", 1, {}, 409);
-  }
-
-  await useManualAllowance();
-  for (const [hour, total] of [
-    ["10", 5],
-    ["16", 6],
-  ] as const) {
-    at("11T" + hour + ":59:55");
-    assert.equal(await poll(), null);
-    const scheduled = await poll(5100);
-    assert.equal(scheduled?.kind, "feed");
-    assert.equal(scheduled?.seconds, 1);
-    await acknowledge(scheduled!.id);
-    assert.equal(await poll(5000), null);
-    const c = await status();
-    assert.equal(c.usedCount, total);
-    assert.equal(c.manualUsed, 4);
-    assert.equal(c.manualLimit, 4);
-    assert.equal(c.canFeed, false);
-    await action("feed", 1, {}, 409);
-  }
-
   at("12T00:00:01");
   await poll();
-  assert.equal((await status()).usedCount, 0);
-  // Skip both meals while disconnected. Even after 17:00 only four
-  // manual pulses may be issued for this Beijing calendar day.
-  at("12T17:01:00");
-  assert.equal(await poll(), null);
-  await useManualAllowance();
-  at("12T23:59:55");
-  await poll();
-  await action("feed", 1, {}, 409);
-  assert.equal(await poll(5100), null);
   const next = await status();
   assert.equal(next.usedCount, 0);
   assert.equal(next.manualUsed, 0);
-  assert.equal(next.manualLimit, 4);
   assert.equal(next.canFeed, true);
 });
 
-test("a manual pulse crossing a reserved slot finishes before a distinct scheduled command", async (t) => {
+test("automatic limits survive edits, toggles and midnight gaps even when manual feeding continues", async (t) => {
   const { action, status, save, poll, acknowledge, at } = await controls(t);
-  at("11T10:59:57");
+  const plan = {
+    ...remote,
+    automatic: true,
+    times: ["22:00"],
+    dailyLimit: 1,
+    minGapMinutes: 60,
+  };
+  at("11T21:59:58");
+  await poll();
+  await save(0, plan);
+  const first = await poll(2200);
+  await acknowledge(first!.id);
+  await action("autoOff", 1);
+  await action("autoOn", 2);
+  await save(3, {
+    ...plan,
+    dailyLimit: 2,
+    minGapMinutes: 0,
+    times: ["23:58", "23:59"],
+  });
+  // The first pulse's gap has elapsed. Its original daily ceiling still
+  // applies even after the timer is rearmed and its daily limit raised.
+  at("11T23:57:58");
+  await poll();
+  assert.equal(await poll(2300), null);
+  at("11T23:58:58");
+  await poll();
+  assert.equal(await poll(2300), null);
+  await action("feed", 4);
+  await acknowledge((await poll())!.id);
+  assert.equal((await status()).usedCount, 2);
+  await save(4, { ...plan, times: ["00:05"] });
+  at("12T00:04:58");
+  await poll();
+  const morning = await poll(2300);
+  assert.equal(morning?.kind, "feed");
+  await acknowledge(morning!.id);
+  await save(5, { ...plan, times: ["23:55"] });
+  at("12T23:54:58");
+  await poll();
+  assert.equal(await poll(2300), null);
+  await save(6, { ...plan, times: ["23:55"], dailyLimit: 2 });
+  at("13T23:54:58");
+  await poll();
+  const night = await poll(2300);
+  await acknowledge(night!.id);
+  await save(7, {
+    ...plan,
+    minGapMinutes: 0,
+    times: ["00:01", "01:00"],
+    dailyLimit: 2,
+  });
+  at("14T00:00:58");
+  await poll();
+  assert.equal(await poll(2300), null);
+  await action("feed", 8);
+  await acknowledge((await poll())!.id);
+  at("14T00:59:58");
+  await poll();
+  assert.equal((await poll(2300))?.kind, "feed");
+});
+
+test("a manual pulse queued or already sent at the scheduled minute must finish before the timer can run", async (t) => {
+  const { action, status, save, poll, acknowledge, at } = await controls(t);
+  at("11T10:00:00");
   await poll();
   await save(0, {
     ...remote,
-    dailyLimit: 6,
     automatic: true,
-    reserveAutomatic: true,
-    minGapMinutes: 0,
+    reserveAutomatic: false,
     times: ["11:00", "17:00"],
   });
-  await action("feed", 1);
-  const first = await poll(3500);
-  assert.ok(first);
-  assert.equal(await acknowledge(first.id), null);
-  const second = await poll(5000);
-  assert.equal(second?.seconds, 1);
-  assert.notEqual(second?.id, first.id);
-  await acknowledge(second!.id);
-  assert.equal(await poll(5000), null);
-  assert.equal((await status()).usedCount, 2);
-  assert.equal((await status()).manualUsed, 1);
+  for (const hour of ["10", "16"]) {
+    at("11T" + hour + ":59:57");
+    await poll();
+    await action("feed", 1);
+    const first = await poll(hour === "10" ? 3500 : 2500);
+    assert.ok(first);
+    // The 17:00 poll crosses the minute without a matching OFF receipt.
+    assert.equal(await poll(600), null);
+    assert.equal(await acknowledge(first.id), null);
+    const second = await poll(5000);
+    assert.equal(second?.seconds, 1);
+    assert.notEqual(second?.id, first.id);
+    await acknowledge(second!.id);
+    assert.equal(await poll(5000), null);
+  }
+  assert.equal((await status()).usedCount, 4);
+  assert.equal((await status()).manualUsed, 2);
 });
 
 const unmeasured = { onAt: null, offAt: null, durationMs: null };
@@ -1094,7 +1271,8 @@ test("500 ms targets require an explicit edge capability, preserve both schedule
   await save(0, plan);
   const c = await status();
   assert.equal(c.halfSecond, true);
-  assert.equal(c.manualLimit, 4);
+  assert.equal(c.manualLimit, null);
+  assert.equal(c.manualIndependent, true);
   assert.equal(c.canFeed, true);
   assert.match(c.reason, /0\.5/);
   await action("feed", 1);

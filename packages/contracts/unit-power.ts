@@ -63,6 +63,7 @@ export const feederPlan = z.strictObject({
   times: z.array(z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)).max(12),
   automatic: z.boolean(),
   remote: z.boolean(),
+  // Accepted for previously saved plans. Timers always have their own quota.
   reserveAutomatic: z.boolean().optional(),
 });
 export const feederControl = z.object({
@@ -74,7 +75,10 @@ export const feederControl = z.object({
   plan: feederPlan.nullable(),
   usedCount: z.int().nonnegative(),
   manualUsed: z.int().nonnegative(),
-  manualLimit: z.int().nonnegative(),
+  manualLimit: z.int().nonnegative().nullable(),
+  manualIndependent: z.boolean(),
+  canSetAutomatic: z.boolean(),
+  automaticReason: z.string().nullable(),
   canFeed: z.boolean(),
   reason: z.string(),
   pending: z.boolean(),
@@ -93,13 +97,13 @@ export const feederAction = z.union([
   }),
   z.strictObject({
     ...request,
-    kind: z.enum(["feed", "stop", "pause", "review"]),
+    kind: z.enum(["feed", "stop", "autoOn", "autoOff", "pause", "review"]),
   }),
 ]);
 export const memberFeederAction = z.strictObject({
   ...request,
   kit: z.uuid(),
-  kind: z.enum(["feed", "stop"]),
+  kind: z.enum(["feed", "stop", "autoOn", "autoOff"]),
 });
 export const feederStatus = z.object({
   asset,

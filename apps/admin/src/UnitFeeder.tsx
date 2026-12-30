@@ -214,7 +214,6 @@ const initial: Plan = {
   times: [],
   automatic: false,
   remote: false,
-  reserveAutomatic: true,
 };
 const halfNote =
   "缸边采集器以 0.5 秒为目标提前关停，硬件仍以 1 秒点动兜底。实际通电时长可能有偏差。";
@@ -296,14 +295,15 @@ function Editor({
           request: crypto.randomUUID(),
           revision: version,
           kind: "save",
-          plan: { ...draft, times },
+          plan: { ...draft, times, reserveAutomatic: undefined },
           confirmed,
         });
       }}
     >
       {control.linked && (
         <p className="feed-prompt">
-          保存这里的独立设置将解除智能饲养计划与喂食器的联动。如只调整投喂日期和时间，请在「小比兜 · 关爱计划」中修改。
+          保存这里的独立设置将解除智能饲养计划与喂食器的联动。如只调整投喂日期和时间，请在「小比兜
+          · 关爱计划」中修改。
         </p>
       )}
       <div className="feed-row">
@@ -313,7 +313,7 @@ function Editor({
             checked={draft.remote}
             onChange={(e) => update({ remote: e.target.checked })}
           />
-          允许远程喂食
+          允许远程手动喂食
         </label>
         <label>
           <input
@@ -323,18 +323,8 @@ function Editor({
           />
           自动喂食
         </label>
-        {draft.automatic && (
-          <label>
-            <input
-              type="checkbox"
-              checked={!!draft.reserveAutomatic}
-              onChange={(e) => update({ reserveAutomatic: e.target.checked })}
-            />
-            为每餐预留 1 次
-          </label>
-        )}
         <label>
-          每天最多{" "}
+          定时餐每天最多{" "}
           <input
             required
             type="number"
@@ -346,7 +336,7 @@ function Editor({
           次
         </label>
         <label>
-          最短间隔{" "}
+          定时餐最短间隔{" "}
           <input
             required
             type="number"
@@ -355,7 +345,7 @@ function Editor({
             value={draft.minGapMinutes}
             onChange={(e) => update({ minGapMinutes: Number(e.target.value) })}
           />{" "}
-          分钟（0 表示关停确认后可再喂）
+          分钟
         </label>
       </div>
       <div className="feed-row" role="radiogroup" aria-label="每次目标时长">
@@ -381,8 +371,8 @@ function Editor({
               : "手动喂食和定时餐使用同一时长。"}
         </small>
       </div>
-      <div className="feed-row" role="group" aria-label="允许喂食的星期">
-        喂食日
+      <div className="feed-row" role="group" aria-label="自动喂食的星期">
+        自动喂食日
         {dayNames.map((day, index) => {
           const d = index + 1,
             selected = draft.weekdays.includes(d);
@@ -441,10 +431,7 @@ function Editor({
         </button>
       </div>
       <small>
-        {draft.automatic && draft.reserveAutomatic
-          ? `每天手动最多 ${Math.max(0, draft.dailyLimit - times.length)} 次，定时预留 ${times.length} 次。错过的定时餐不转为手动额度。`
-          : "手动和自动共用每日次数。"}
-        错过的餐次不会补投。修改设置不会清除已用次数。
+        喂食日、次数上限和间隔只用于自动喂食。手动喂食不限次数，每次确认关停后可再喂。错过的定时餐不会补投。
       </small>
       {active && (
         <label>
@@ -455,7 +442,7 @@ function Editor({
             onChange={(e) => setConfirmed(e.target.checked)}
           />
           我已核对每次目标 {draft.seconds} 秒、硬件点动 1
-          秒、喂食日和次数，并确认涂鸦与机身没有重复定时。
+          秒、手动权限和自动安排，并确认涂鸦与机身没有重复定时。
         </label>
       )}
       {issue && <p role="status">{issue}</p>}
@@ -515,6 +502,10 @@ export function UnitFeeder({
   const ready = on === false && c.pulse === 1 && !c.pending && !c.review;
   const unavailable = seconds === 0.5 && !c.halfSecond;
   const canFeed = ready && plan?.remote && c.canFeed && !unavailable;
+  const automaticIssue =
+    !plan?.automatic && on === null
+      ? "需先确认设备在线且已关停。"
+      : c.automaticReason;
   const simple = (kind: Exclude<Choice, "save">): Action => ({
     kind,
     revision: c.revision,
@@ -526,8 +517,12 @@ export function UnitFeeder({
       (action.kind !== "stop" || sending.current.kind === "stop")
     )
       return;
-    if (action.kind === "feed" && (!canFeed || Date.now() >= observed + 15000))
+    if (
+      (action.kind === "feed" || action.kind === "autoOn") &&
+      Date.now() >= observed + 15000
+    )
       return;
+    if (action.kind === "feed" && !canFeed) return;
     sending.current = action;
     setBusy(action.kind);
     setPrompt(undefined);
@@ -539,10 +534,12 @@ export function UnitFeeder({
       tell(
         {
           feed: "请求已提交，请核对关停回执和实际出粮。",
+          autoOn: "已开启自动喂食，下次按计划投喂。",
+          autoOff: "已关闭自动喂食，保留原时刻和手动权限。",
           stop: "已请求关停并暂停喂食。未确认关停时，请立即在现场或涂鸦关停。",
-          pause: "已暂停手动和自动喂食。",
+          pause: "已暂停手动和自动喂食。请在「喂食设置」中重新授权。",
           save: "设置已保存。",
-          review: "已记录现场复核，原占用次数保留。",
+          review: "已记录现场复核。请在「喂食设置」中重新授权。",
         }[action.kind],
       );
     } catch {
@@ -577,7 +574,7 @@ export function UnitFeeder({
           className="eq-status"
           data-tone={on === false ? undefined : "warn"}
         >
-          {on === null ? "暂无读数" : on ? "已通电，请核实关停" : "已关闭"}
+          {on === null ? "暂无读数" : on ? "已通电，请核实关停" : "设备已关停"}
         </span>
         <span>
           {c.pulse === 1 && on !== null ? "设备点动 1 秒" : "1 秒点动待核实"}
@@ -588,39 +585,49 @@ export function UnitFeeder({
         </small>
       </div>
       <div className="feed-row">
-        <b>
-          今日已占用 {c.usedCount}
-          {plan ? " / " + plan.dailyLimit : ""} 次
-        </b>
-        <span>{plan?.remote ? "远程已启用" : "远程已暂停"}</span>
+        <b>今日手动 {c.manualUsed} 次</b>
+        <span>{plan?.remote ? "手动已授权 · 不限次数" : "手动未授权"}</span>
         {plan && <span>每次目标 {seconds} 秒</span>}
-        {plan?.automatic && plan.reserveAutomatic && (
-          <span>
-            手动已用 {c.manualUsed} / {c.manualLimit} 次 · 定时预留{" "}
-            {plan.times.length} 次
-          </span>
-        )}
-        <span>
-          {plan?.automatic
-            ? "自动 · " + days(plan) + " " + plan.times.join("、")
-            : "自动已暂停"}
-        </span>
-        {plan && (
-          <span>
-            {plan.minGapMinutes
-              ? `间隔至少 ${plan.minGapMinutes} 分钟`
-              : "确认关停后可再喂"}
-          </span>
+      </div>
+      <div className="feed-row">
+        <b>今日自动 {c.usedCount - c.manualUsed} 次</b>
+        <span>{plan?.automatic ? "自动已开启" : "自动已关闭"}</span>
+        {plan?.times.length ? (
+          <>
+            <button
+              disabled={
+                !!busy ||
+                editing ||
+                !!prompt ||
+                !c.canSetAutomatic ||
+                (!plan.automatic && (!ready || unavailable))
+              }
+              onClick={() => act(simple(plan.automatic ? "autoOff" : "autoOn"))}
+            >
+              {plan.automatic ? "关闭自动喂食" : "开启自动喂食"}
+            </button>
+            <span>
+              {days(plan)} {plan.times.join("、")}（北京时间）
+            </span>
+            <small>
+              每天最多 {plan.dailyLimit} 次
+              {plan.minGapMinutes > 0 &&
+                ` · 间隔至少 ${plan.minGapMinutes} 分钟`}
+            </small>
+            {automaticIssue && <small>{automaticIssue}</small>}
+          </>
+        ) : (
+          <small>在「喂食设置」中添加自动投喂时间。</small>
         )}
       </div>
       <small>
         {seconds === 0.5 && !editing && halfNote}
-        实际克数未测。请核对出粮和现场喂食，涂鸦或手工喂食不会自动计入。
+        实际克数未测。涂鸦和现场喂食不计入记录，请核对总出粮量。
       </small>
       {c.linked && (
         <small>
           智能饲养计划已关联 · {c.active ? "联动已启用" : "联动已暂停"}。
-          暂停喂食或紧急关停会解除联动。
+          关闭自动喂食会保留关联。「暂停手动和自动」或「紧急关停并暂停」会解除关联。
         </small>
       )}
       {c.latest && <p>最近操作 · {c.latest}</p>}
@@ -646,10 +653,16 @@ export function UnitFeeder({
           紧急关停并暂停
         </button>
         <button
-          disabled={!!busy || (!plan?.automatic && !plan?.remote)}
+          disabled={
+            !!busy ||
+            (!plan?.automatic &&
+              !plan?.remote &&
+              !c.canSetAutomatic &&
+              !c.linked)
+          }
           onClick={() => act(simple("pause"))}
         >
-          暂停喂食
+          暂停手动和自动
         </button>
         <button
           disabled={!!busy || editing || !!prompt}
@@ -687,12 +700,11 @@ export function UnitFeeder({
           {prompt.kind === "feed" ? (
             <span>
               确认按 {prompt.seconds} 秒的目标喂食？
-              {plan?.automatic && plan.reserveAutomatic
-                ? "这会占用今天 1 次手动额度，定时餐另有预留。"
-                : "这会占用今天 1 次额度，可能跳过后续定时餐。"}
+              {plan?.automatic && "本次手喂不占定时餐次数。"}
+              请核对本缸今日总出粮量。
             </span>
           ) : (
-            "确认已在现场核实关停和实际出粮？今天已占用的次数会保留。"
+            "确认已在现场核实关停和实际出粮？投喂记录将保留。"
           )}
           <button
             disabled={!canConfirm || !!busy}

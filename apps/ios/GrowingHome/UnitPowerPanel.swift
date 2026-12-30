@@ -159,7 +159,7 @@ struct UnitPowerPanel: View {
     }
     .sheet(isPresented: $showFeeder, onDismiss: { feedConfirmation = nil }) {
       feederDetails
-        .presentationDetents([.height(390), .large])
+        .presentationDetents([.height(420), .large])
         .presentationDragIndicator(.visible)
     }
     .sheet(item: $showingPlan, onDismiss: { refreshPanel() }) { target in
@@ -371,7 +371,7 @@ private extension UnitPowerPanel {
       if lastStopTarget != nil {
         let control = unit?.feeder?.control
         let paused = control?.plan?.remote == false
-        let scheduled = paused && control?.plan?.automatic == true
+        let scheduled = control?.plan?.automatic == true
         HStack(spacing: 12) {
           Button {
             confirmation = nil
@@ -382,9 +382,9 @@ private extension UnitPowerPanel {
                 .font(.title3).foregroundStyle(PetPalette.sun)
               VStack(alignment: .leading, spacing: 2) {
                 Text(power == true ? "喂食器已通电" : power == nil ? "喂食器暂无读数" :
-                     scheduled ? "定时喂食已开启" : paused ? "远程喂食已暂停" : "喂食器已关")
+                     scheduled ? "自动喂食已开启" : paused ? "喂食已暂停" : "自动喂食已关闭")
                   .font(.caption.bold())
-                Text(power == true ? "请及时关停" : paused && !scheduled ? "查看原因" : "投喂详情").font(.caption2)
+                Text(power == true ? "请及时关停" : "投喂详情").font(.caption2)
               }.foregroundStyle(power == true ? PetPalette.sun : .white)
               Image(systemName: "chevron.right").font(.caption2)
             }.frame(minHeight: 44).contentShape(Rectangle())
@@ -417,13 +417,13 @@ private extension UnitPowerPanel {
     } label: {
       VStack(spacing: 1) {
         Text(feederRequest?.kind == .stop ? "提交中" : "急停").font(.subheadline.bold())
-        Text("并暂停计划").font(.caption2)
+        Text("暂停全部喂食").font(.caption2)
       }.frame(minWidth: 78, minHeight: 44).foregroundStyle(.white)
         .background(Color(red: 0.70, green: 0.14, blue: 0.17), in: .rect(cornerRadius: 13))
         .contentShape(Rectangle())
     }.buttonStyle(.plain)
       .disabled(lastStopTarget == nil || feederRequest?.kind == .stop)
-      .accessibilityLabel("立即关停喂食器并暂停计划")
+      .accessibilityLabel("立即关停喂食器并暂停所有喂食")
       .accessibilityIdentifier(inDetails ? "live.feeder.stop" : "live.power.stop")
   }
 
@@ -470,7 +470,7 @@ private extension UnitPowerPanel {
         stopButton(inDetails: true)
         VStack(alignment: .leading, spacing: 2) {
           Text("喂食器").font(.headline)
-          Text(power == true ? "已通电，请及时关停" : power == false ? "已关停" : "开关状态待核实")
+          Text(power == true ? "已通电，请及时关停" : power == false ? "电机已关停" : "开关状态待核实")
             .font(.caption.bold()).foregroundStyle(power == false ? PetPalette.positive : PetPalette.danger)
         }
         Spacer(minLength: 0)
@@ -478,7 +478,7 @@ private extension UnitPowerPanel {
       }
       ScrollView {
         if let control = unit?.feeder?.control, let plan = control.plan {
-          feederPlan(control, plan)
+          feederPlan(control, plan, at: date)
         }
       }
       .scrollBounceBehavior(.basedOnSize)
@@ -502,27 +502,44 @@ private extension UnitPowerPanel {
     }
   }
 
-  func feederPlan(_ control: Feeder.Control, _ plan: Feeder.Plan) -> some View {
-    VStack(alignment: .leading, spacing: 10) {
-      HStack {
-        if plan.remote, let used = control.manualUsed, let limit = control.manualLimit {
-          Text("手动剩余 \(max(0, min(limit - used, plan.dailyLimit - control.usedCount))) 次").font(.headline)
-        } else {
-          Text(plan.remote ? "手动喂食" : "远程喂食已暂停").font(.headline)
-        }
-        Spacer(minLength: 4)
-        Text("今日已用 \(control.usedCount)/\(plan.dailyLimit) 次").monospacedDigit()
+  func feederPlan(_ control: Feeder.Control, _ plan: Feeder.Plan, at date: Date) -> some View {
+    let issue = unit?.automaticIssue(at: date)
+    let target = unit?.feederTarget
+    let updating = feederRequest?.kind.isSchedule == true
+    let waiting = feederRequest != nil || awaitingFeederRead || refreshing
+    return VStack(alignment: .leading, spacing: 8) {
+      Toggle(isOn: Binding(get: { plan.automatic }, set: { enabled in
+        guard enabled != plan.automatic, let target, unit?.feederTarget == target,
+              unit?.automaticIssue(at: .now) == nil, scenePhase == .active, showFeeder,
+              feederRequest == nil, !awaitingFeederRead, !refreshing, feedConfirmation == nil else { return }
+        submitFeeder(enabled ? .autoOn : .autoOff, target: target)
+      })) {
+        Label("自动喂食", systemImage: "clock").font(.headline)
+      }
+      .tint(PetPalette.positive)
+      .disabled(issue != nil || waiting || feedConfirmation != nil || scenePhase != .active)
+      .accessibilityIdentifier("live.feeder.automatic")
+      if !plan.times.isEmpty {
+        Text("\(days(plan.weekdays)) \(plan.times.joined(separator: "、"))（北京时间）")
+          .monospacedDigit().fixedSize(horizontal: false, vertical: true)
+      }
+      if updating {
+        Text("正在更新定时…")
+      } else if let issue, !control.pending, !control.review, issue != control.reason {
+        Text(issue).foregroundStyle(PetPalette.warning)
+      } else if issue == nil {
+        Text(plan.automatic ? "按时自动投喂，错过不补喂" : "时间已保留，打开后从下一餐开始")
+          .foregroundStyle(PetPalette.secondary)
       }
       Divider()
-      Label(plan.automatic ? "定时 " + plan.times.joined(separator: "、") : "定时喂食已关闭",
-            systemImage: "clock").font(.subheadline.bold())
-      if plan.automatic {
-        Text("北京时间 · \(days(plan.weekdays))" + (plan.reservedCount > 0 ? " · 预留 \(plan.reservedCount) 次" : " · 手动和定时共用次数"))
+      if let used = control.manualUsed, control.manualIndependent == true {
+        HStack {
+          Text("今日手动 \(used) 次").font(.subheadline.bold())
+          Spacer(minLength: 4)
+          Text("自动 \(max(0, control.usedCount - used)) 次")
+        }.monospacedDigit()
       }
-      Text("每次目标 \(plan.durationLabel) · 克数未测" + (plan.minGapMinutes > 0 ? " · 间隔至少 \(plan.minGapMinutes) 分钟" : ""))
-      if plan.seconds == 0.5 {
-        Text("本地控制目标为 0.5 秒，设备的 1 秒自动关停作为兜底。")
-      }
+      Text("每次目标 \(plan.durationLabel)" + (plan.seconds == 0.5 ? " · 设备 1 秒自动关停保护" : ""))
     }
     .font(.footnote).frame(maxWidth: .infinity, alignment: .leading).petPanel()
   }
@@ -531,11 +548,7 @@ private extension UnitPowerPanel {
     VStack(alignment: .leading, spacing: 6) {
       if let choice = feedConfirmation, state.portion == choice {
         Text("确认给本缸喂食 \(choice.plan.durationLabel)？").font(.headline)
-        if choice.plan.seconds == 0.5 {
-          Text("本地目标 0.5 秒，设备 1 秒兜底。克数未测，将占用 1 次手动额度。")
-        } else {
-          Text("将占用 1 次手动额度，实际出粮请现场核对。")
-        }
+        Text(choice.plan.automatic ? "手动喂食不会取消定时餐，请核对实际出粮量。" : "本次只喂一次，自动喂食仍然关闭。")
       } else {
         if let message = feederMessage ?? (awaitingFeederRead ? "请求已接收，正在核对设备回执。" : nil) {
           Text(message).accessibilityIdentifier("live.feeder.feedback")
@@ -551,7 +564,7 @@ private extension UnitPowerPanel {
             Text(reason).accessibilityIdentifier("live.feeder.reason")
           }.foregroundStyle(PetPalette.warning)
         } else if state.portion != nil && feederMessage == nil {
-          Text("点按后需再次确认，每次占用 1 次手动额度。").foregroundStyle(PetPalette.secondary)
+          Text(unit?.feeder?.control?.manualIndependent == true ? "手动喂食不限次数，每次需确认。" : "点按后需再次确认。").foregroundStyle(PetPalette.secondary)
         }
       }
     }
@@ -576,11 +589,11 @@ private extension UnitPowerPanel {
       Button { prepareFeed() } label: {
         Group {
           if feederRequest != nil || awaitingFeederRead || unit?.feeder?.control?.pending == true {
-            HStack { ProgressView().controlSize(.small); Text("等待设备回执") }
+            HStack { ProgressView().controlSize(.small); Text(feederRequest?.kind.isSchedule == true ? "正在更新定时" : "正在核对状态") }
           } else if case .paused = state {
             Label("远程喂食已暂停", systemImage: "pause.circle")
           } else if let choice = state.portion {
-            Label("喂食 \(choice.plan.durationLabel)", systemImage: "fork.knife")
+            Label("手动喂食 \(choice.plan.durationLabel)", systemImage: "fork.knife")
           } else {
             Label("暂不可喂食", systemImage: "lock.fill")
           }
@@ -603,13 +616,15 @@ private extension UnitPowerPanel {
     feederRequest = request
     feedConfirmation = nil
     confirmation = nil
-    feederMessage = kind == .stop ? "正在提交急停请求…" : "正在提交喂食请求…"
+    feederMessage = kind.isSchedule ? nil : kind == .stop ? "正在提交急停请求…" : "正在提交喂食请求…"
     Task {
       let message: String?
       do {
         try await PetService.shared.requestFeeder(kind, target: target, request: request.id,
                                                   pet: pet, channel: channel, token: token)
         message = nil
+      } catch where kind.isSchedule {
+        message = "定时更改未确认，请核对刷新后的开关状态。"
       } catch PetService.Issue.api(let code) where kind == .feed &&
           ["FEEDER_STALE", "FEEDER_BLOCKED", "FORBIDDEN", "SIGN_IN", "ROOM_CHANGED"].contains(code) {
         message = ["FORBIDDEN", "SIGN_IN", "ROOM_CHANGED"].contains(code)

@@ -37,7 +37,7 @@ extension KeeperPlan {
     if settings.devices.bask { lines.append("启用晒背灯前请确认本地过热关断保护。") }
     if settings.feed {
       if let feeder, feeder.automatic { lines.append("将替换原定时安排（" + feeder.schedule + "）。") }
-      lines.append(total + "。全缸分食，关闭远程手喂。")
+      lines.append(total + "。全缸分食，手动喂食权限不变。")
     } else if legacy {
       lines.append(feeder?.linked == true ? "关联投喂将暂停。" : "独立喂食计划不变。")
     } else {
@@ -372,7 +372,7 @@ struct KeeperSmartEditor: View {
       if let feeder = painted.feeder {
         Text("当前 · " + feeder.schedule + (feeder.duration.map { " · 目标 " + $0 } ?? "")).font(.footnote.bold())
       }
-      Text("保存并启用后，将改用上方定时并关闭远程手喂。")
+      Text("保存并启用后，将改用上方定时，手动喂食权限不变。")
         .font(.footnote).foregroundStyle(PetPalette.warning)
     }.petPanel()
   }
