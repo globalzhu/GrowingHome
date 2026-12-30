@@ -18,14 +18,17 @@ enum LiveQuality: String, CaseIterable, Identifiable {
   // Start automatic playback on the original even when the server's
   // adaptive master would start on a smaller rendition.
   var file: String { self == .auto || self == .high ? "index.m3u8" : rawValue + ".m3u8" }
-  var detail: String {
+  var limit: Int? {
     switch self {
-    case .auto: "原画优先，卡顿时自动降低清晰度"
-    case .high: "使用采集端最高画质"
-    case .balanced: "最高 720p"
-    case .standard: "最高 480p"
-    case .smooth: "最高 360p"
+    case .auto, .high: nil
+    case .balanced: 720
+    case .standard: 480
+    case .smooth: 360
     }
+  }
+  var detail: String {
+    if let limit { return "最高 \(limit)p" }
+    return self == .auto ? "原画优先，卡顿时自动降低清晰度" : "播放直播源原画"
   }
 
   static func sizeLabel(width: Int, height: Int) -> String? {
@@ -40,34 +43,38 @@ enum LiveQuality: String, CaseIterable, Identifiable {
 // printed source size and the AVPlayer's current presentation size can differ.
 struct LiveLadder: Equatable {
   let available: Bool
-  let balanced: Bool
   let source: String?
   private let smaller: [LiveQuality]
+  var choices: [LiveQuality] { [.auto, .high] + smaller }
 
-  init(_ paths: PetService.LiveRoom.Qualities? = nil, prefix: String = "") {
+  init(_ paths: PetService.LiveRoom.Qualities? = nil, prefix: String = "", original: CGSize? = nil) {
     available = paths?.auto == prefix + "auto.m3u8" &&
       paths?.standard == prefix + LiveQuality.standard.file &&
       paths?.smooth == prefix + LiveQuality.smooth.file
-    balanced = available && paths?.balanced == prefix + LiveQuality.balanced.file
+    let w = paths?.sourceWidth ?? 0, h = paths?.sourceHeight ?? 0
     let edge: Int
-    if available, let w = paths?.sourceWidth, let h = paths?.sourceHeight, min(w, h) > 0 {
+    if available, min(w, h) > 0 {
       source = LiveQuality.sizeLabel(width: w, height: h)
       edge = min(w, h)
+    } else if available, let original, min(original.width, original.height) > 0 {
+      // Older servers omit dimensions. Only an original item's size can
+      // stand in for them, never that of a downscaled player.
+      source = LiveQuality.sizeLabel(width: Int(original.width), height: Int(original.height))
+      edge = Int(min(original.width, original.height))
     } else {
       source = nil
-      edge = .max // Older servers omit the dimensions.
+      edge = .max
     }
     // A 240p input is still 240p on both the 480p and 360p endpoints.
     // Don't re-encode an already small source just to change the label.
-    var steps: [LiveQuality] = []
-    if balanced && edge > 720 { steps.append(.balanced) }
-    if available && edge > 480 { steps.append(.standard) }
-    if available && edge > 360 { steps.append(.smooth) }
-    smaller = steps
+    smaller = available ? LiveQuality.allCases.filter { mode in
+      guard let limit = mode.limit, edge > limit else { return false }
+      return mode != .balanced || paths?.balanced == prefix + mode.file
+    } : []
   }
 
   func supports(_ mode: LiveQuality) -> Bool {
-    mode == .auto || mode == .high || (mode == .balanced ? balanced : available)
+    choices.contains(mode)
   }
 
   func recovery(from current: LiveQuality) -> LiveQuality {
@@ -93,6 +100,20 @@ struct LiveStallHistory {
     recent.append(!advanced)
     if recent.count > 15 { recent.removeFirst() }
     return !advanced && recent.filter { $0 }.count >= 8
+  }
+}
+
+extension PetService.LiveRoom.Water {
+  // The room returns probes in asset order. The header reports the newest
+  // valid sample, while the video overlay reflects the frame's capture time.
+  static func latest(in readings: [Self]?, now: Date) -> Self? {
+    readings?.filter { $0.age(at: now) != nil }.max { $0.at < $1.at }
+  }
+
+  func age(at now: Date) -> Int? {
+    let elapsed = now.timeIntervalSince1970 - at / 1000
+    guard (-2..<30).contains(elapsed), (-55...125).contains(celsius), celsius != 85 else { return nil }
+    return max(0, Int(elapsed))
   }
 }
 
@@ -238,7 +259,7 @@ final class LivePlayback: ObservableObject {
       do {
         let room = try await PetService.shared.liveRoom(pet: pet, token: token)
         guard !Task.isCancelled, owner == id else { break }
-        let reading = room.water?.first
+        let reading = PetService.LiveRoom.Water.latest(in: room.water, now: .now)
         if water?.at != reading?.at || water?.celsius != reading?.celsius { water = reading }
         guard room.state == "live", let path = room.path, path.hasPrefix("live-stream/"), path.hasSuffix("/index.m3u8"),
               let url = URL(string: PetService.apiBase + "/app/v1/" + path),
@@ -254,8 +275,18 @@ final class LivePlayback: ObservableObject {
         // its authorized directory; never play an arbitrary URL from a room.
         let prefix = String(path.dropLast("index.m3u8".count))
         fastAvailable = room.fastPath == prefix + "fast.m3u8"
-        let options = LiveLadder(room.qualities, prefix: prefix)
-        if ladder != options { ladder = options }
+        let original = quality.limit == nil ? player?.currentItem?.presentationSize : nil
+        let options = LiveLadder(room.qualities, prefix: prefix, original: original)
+        if ladder != options {
+          ladder = options
+          // A new, smaller input can invalidate either player. Keep a working
+          // item across an empty transcoder window, but never finish a switch
+          // to a redundant encode once the source size is known.
+          if options.source != nil {
+            if warmup != nil && !options.supports(switching ?? quality) { cancelSwitch() }
+            if !options.supports(quality) { retryAfter = .distantPast }
+          }
+        }
         let renew = deadline.timeIntervalSinceNow < 20
         let wanted = desiredQuality(renewing: renew)
         let changeLatency = playingFast != useFastStream(for: wanted)
@@ -294,6 +325,7 @@ final class LivePlayback: ObservableObject {
     // Renewing its grant must not prematurely end a fallback either.
     if renewing && !ladder.supports(quality) { return target }
     guard ladder.available || ladder.supports(preferred), Date() >= retryAfter else { return quality }
+    if ladder.source != nil && !ladder.supports(quality) { return target }
     if preferred == .auto && quality != .auto && quality != .high {
       guard ladder.available, let stableSince, ContinuousClock.now - stableSince >= upgradeDelay else {
         return quality
@@ -495,7 +527,9 @@ final class LivePlayback: ObservableObject {
     self.channel = channel
     currentDirectory = directory
     if mode != quality { quality = mode }
-    if mode == preferred, qualityNotice != nil { qualityNotice = nil }
+    if mode == preferred || (mode == .high && !ladder.supports(preferred)) {
+      if qualityNotice != nil { qualityNotice = nil }
+    }
     if preferred == .auto && mode != .auto { qualityNotice = "连接不稳，暂用" + mode.title }
     deadline = end
     lastTime = nil

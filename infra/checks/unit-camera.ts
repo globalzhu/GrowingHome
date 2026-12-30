@@ -26,6 +26,11 @@ import { inviteDigest } from "../../services/api/mobile-trial";
 const gestures = process.argv.includes("--gestures");
 const smart = process.argv.includes("--smart");
 const powerOnly = process.argv.includes("--power");
+const lowSource = process.argv.includes("--low-source");
+if (lowSource) {
+  assert.ok(process.argv.includes("--ios") && process.env.GH_CAMERA_SIM, "--low-source requires --ios and GH_CAMERA_SIM");
+  assert.ok(!powerOnly && !gestures && !smart && !process.argv.includes("--portrait"));
+}
 if (powerOnly) assert.ok(process.argv.includes("--ios") && !gestures && !smart && process.env.GH_CAMERA_SIM);
 if (smart) assert.ok(process.argv.includes("--ios") && !gestures && process.env.GH_CAMERA_SIM);
 if (gestures) {
@@ -197,6 +202,8 @@ const bridge = createServer((req, res) => {
   }
   const playlist = req.url?.startsWith("/trial-check/" + fixture + "/app/v1/live-stream/")
     ? /^(.+)\/([^/]+\.m3u8)(?:\?.*)?$/.exec(path) : null;
+  // Even a failed request for a redundant rendition is a regression.
+  if (lowSource && playlist) simulatorPlaylists.add(playlist[2]);
   if (req.url === "/trial-check/" + fixture + "/test/playlist-count") {
     // The original, adaptive master and variants share one signed directory.
     res.writeHead(200).end(String(simulatorTickets.size));
@@ -516,11 +523,19 @@ async function checkCamera() {
   const { token, home } = await reg.json();
   const status = async (pet: string) =>
     (await call("live?pet=" + pet, token)).json();
+  async function sendWater(at: number, celsius: number) {
+    const sample = await fetch(endpoint + "/water", {
+      method: "PUT",
+      headers: { authorization: "Bearer " + creds.key, "content-type": "application/json" },
+      body: JSON.stringify({ asset: waterAsset, at, celsius }),
+    });
+    assert.equal(sample.status, 204);
+  }
   assert.equal((await status("razor")).state, "offline");
   const audibleCamera = join(tmp, "camera.mp4");
   // Landscape like a tank camera. Opposite corner marks expose unintended cropping or flipping.
   const image = process.argv.includes("--portrait") ? ["-c:v", "copy"] : [
-    "-vf", "crop=704:396,scale=1280:720:flags=lanczos,setsar=1,fps=20," +
+    "-vf", `crop=704:396,scale=${lowSource ? "426:240" : "1280:720"}:flags=lanczos,setsar=1,fps=20,` +
       "drawbox=x=0:y=0:w=48:h=48:color=red:t=fill,drawbox=x=iw-48:y=ih-48:w=48:h=48:color=blue:t=fill",
     "-c:v", "libx264", "-threads", "2", "-preset", "veryfast",
   ];
@@ -563,6 +578,22 @@ async function checkCamera() {
     assert.deepEqual(requests, [4, 3].map(outlet => ({ outlet, desired: true, status: "confirmed" })));
     assert.deepEqual(states, [false, true, true, true]);
     console.log("PASS cancelled actions sent nothing, S4 and S3 confirmed separately", { wakes, switchWaitMs });
+  }
+  if (lowSource) {
+    edge = start();
+    await onAir();
+    roomStep = async step => {
+      assert.equal(step, "low-source");
+      const { qualities } = await status("razor");
+      assert.deepEqual([qualities?.sourceWidth, qualities?.sourceHeight], [426, 240]);
+      await sendWater(Date.now() - 10_000, 26);
+    };
+    const run = await launchUI("testUnitCameraLowSource");
+    const [result] = await once(run, "exit");
+    assert.equal(result, 0);
+    assert.deepEqual([...simulatorPlaylists], ["index.m3u8"]);
+    console.log("PASS 426 × 240 playback, only automatic and original, no redundant HLS requests");
+    return;
   }
   if (powerOnly) {
     const power = await powerFixture(home.me.id);
@@ -1091,12 +1122,7 @@ async function checkCamera() {
       while (!finished) {
         const at = Date.now();
         if (at >= nextReading) {
-          const sample = await fetch(endpoint + "/water", {
-            method: "PUT",
-            headers: { authorization: "Bearer " + creds.key, "content-type": "application/json" },
-            body: JSON.stringify({ asset: waterAsset, at, celsius: 25 }),
-          });
-          assert.equal(sample.status, 204);
+          await sendWater(at, 25);
           nextReading = at + 10_000;
         }
         if (!joined || delivered) {

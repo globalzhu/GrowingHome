@@ -386,10 +386,13 @@ def encoding_args(config, overlay=""):
     # cheaper static scenes to stay well below the ceiling without padding.
     capped = config.get("adaptive_video") is True or width > 1280 or bitrate > 3200
     buffer = bitrate * 3 // 5 if capped else bitrate * 2
+    # At the emergency ceiling, spend a little more encoder time on detail
+    # without raising the bitrate, changing the frame rate or adding B-frames.
+    emergency = config.get("adaptive_video") is True and width <= 640 and bitrate == 128
     # Time-based IDRs keep boundaries independent of source fps. Retain
     # eight seconds locally so a late PUT can still be followed in order.
     return ["-map", "0:v:0", *audio, "-filter_threads", "2", "-vf", filters,
-            "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "veryfast", *quality,
+            "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "medium" if emergency else "veryfast", *quality,
             "-tune", "zerolatency", "-threads", "2", "-g", str(20 * seconds), "-sc_threshold", "0",
             "-force_key_frames", f"expr:gte(t,n_forced*{seconds})", "-forced-idr", "1",
             "-crf", "22" if bitrate <= 1600 or capped else "20",
@@ -433,7 +436,7 @@ class AdaptiveVideo:
             previous["short_segments"] = backup["short_segments"] = False
             self.profiles.append(previous)
         self.first_backup = len(self.profiles)
-        for limit, rate in ((1280, 1300), (854, 560), (640, 280), (426, 128)):
+        for limit, rate in ((1280, 1300), (854, 560), (640, 280), (640, 128)):
             candidate = dict(backup, max_video_width=min(width, limit), max_video_kbps=min(kbps, rate))
             if candidate != previous:
                 self.profiles.append(candidate)
@@ -477,6 +480,21 @@ class AdaptiveVideo:
         # leave time to reopen RTSP before the channel expires at 18 seconds.
         return elapsed >= 4 and self.lower("prolonged upload failure", target=len(self.profiles) - 1)
 
+    def recovery_level(self, audio):
+        # The two lowest profiles have the same picture size. Avoid an extra
+        # camera reconnect when even scaling the entire smoothed upload cost
+        # (including fixed overhead) leaves 40% headroom at the larger size.
+        step = self.level - 1
+        higher = step - 1
+        if (higher >= self.first_backup
+                and self.current["max_video_width"] == self.profiles[step]["max_video_width"]
+                and self.profiles[higher]["max_video_width"] > self.current["max_video_width"]
+                and self.cooldowns[higher:self.level] == self.base_cooldowns[higher:self.level]):
+            growth = (self.profiles[higher]["max_video_kbps"] + audio) / (self.profiles[step]["max_video_kbps"] + audio)
+            if self.load * growth < .6:
+                return higher
+        return step
+
     def ack(self, now, seconds, upload, gap, skipped):
         # A slow encoder can fall behind even when every PUT is fast. Compare
         # elapsed wall time to published media time, allowing small clock skew.
@@ -519,7 +537,7 @@ class AdaptiveVideo:
             self.cooldowns[self.level] = self.base_cooldowns[self.level]
             self.probing = False
         if promote:
-            self.level -= 1
+            self.level = self.recovery_level(audio)
             self.probing = True
             self.reset()
             print(f"video stable; limit={self.current.get('max_video_kbps', 1600)}k", file=sys.stderr, flush=True)

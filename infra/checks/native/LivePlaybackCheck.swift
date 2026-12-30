@@ -26,6 +26,7 @@ enum TrialMediaAudio { static func configurePlayback() {} }
   var online = true
   var fastPath: String?
   var variants = true
+  var reduced = false
   var directory = "camera"
   var delayNextPoll = false
   var requests = 0
@@ -42,7 +43,8 @@ enum TrialMediaAudio { static func configurePlayback() {} }
       channel: "channel", path: base + "index.m3u8", fastPath: fastPath,
       expires: Date().addingTimeInterval(300).timeIntervalSince1970 * 1000,
       qualities: variants ? .init(auto: base + "auto.m3u8", standard: base + "standard.m3u8", smooth: base + "smooth.m3u8",
-                                balanced: base + "balanced.m3u8", sourceWidth: 2304, sourceHeight: 1296) : nil)
+                                balanced: base + "balanced.m3u8", sourceWidth: reduced ? 426 : 2304,
+                                sourceHeight: reduced ? 240 : 1296) : nil)
   }
 }
 
@@ -55,7 +57,23 @@ enum TrialMediaAudio { static func configurePlayback() {} }
     }
   }
 
+  static func checkWater() {
+    typealias Water = PetService.LiveRoom.Water
+    let now = Date(timeIntervalSince1970: 100)
+    let older = Water(at: 75_000, celsius: 24)
+    let recent = Water(at: 89_000, celsius: 26)
+    let invalid = Water(at: 99_000, celsius: 85)
+    let future = Water(at: 102_001, celsius: 22)
+    let latest = Water.latest(in: [older, recent, invalid, future], now: now)
+    precondition(latest?.celsius == 26 && latest?.age(at: now) == 11)
+    precondition(latest?.age(at: now.addingTimeInterval(19)) == nil)
+    let same = Water(at: 100_000, celsius: recent.celsius)
+    precondition(Water.latest(in: [recent, same], now: now)?.age(at: now) == 0)
+    precondition(Water.latest(in: [invalid, future], now: now) == nil)
+  }
+
   static func main() async throws {
+    checkWater()
     let wide = CGSize(width: 1280, height: 720)
     let portrait = CGRect(x: 0, y: 0, width: 393, height: 852)
     let fit = LiveViewport(source: wide, bounds: portrait, fill: false)
@@ -154,7 +172,7 @@ enum TrialMediaAudio { static func configurePlayback() {} }
     let before = changes, count = service.requests
     try await wait { service.requests > count }
     precondition(changes == before, "Unchanged room data invalidated the UI")
-    precondition(stream.ladder.source == "2K" && stream.ladder.balanced)
+    precondition(stream.ladder.source == "2K" && stream.ladder.supports(.balanced))
     for mode in [LiveQuality.high, .auto] {
       stream.select(mode)
       precondition(stream.quality == mode && stream.switching == nil && stream.player === original)
@@ -182,11 +200,34 @@ enum TrialMediaAudio { static func configurePlayback() {} }
     precondition(changes == pending && stream.switching == .smooth)
     stream.select(.standard)
     try await wait { stream.quality == .standard && layer.isReadyForDisplay }
+    // The new source can be smaller than a saved choice while an old
+    // fragment is still visible. Retain the choice for the next full feed.
+    service.reduced = true
+    try await wait { stream.quality == .high && layer.isReadyForDisplay }
+    precondition(stream.ladder.choices == [.auto, .high] && stream.qualityNotice == nil)
+    stream.select(.smooth)
+    precondition(stream.switching == nil && defaults.string(forKey: "live.quality") == "standard")
+    service.reduced = false
+    try await wait { stream.quality == .standard && layer.isReadyForDisplay }
+    // A source change also invalidates an in-flight switch to a smaller lane.
+    stream.select(.smooth)
+    precondition(stream.switching == .smooth)
+    service.reduced = true
+    try await wait { stream.quality == .high && layer.isReadyForDisplay }
+    precondition(stream.switching == nil && stream.qualityNotice == nil)
+    precondition(defaults.string(forKey: "live.quality") == "smooth")
+    stream.select(.auto)
+    service.reduced = false
+    try await wait { stream.ladder.supports(.standard) }
+    stream.select(.standard)
+    try await wait { stream.quality == .standard && layer.isReadyForDisplay }
     let active = stream.player
     precondition(active !== original && active?.timeControlStatus == .playing)
     stream.select(.smooth)
     try await wait { stream.switching == nil && stream.qualityNotice != nil }
-    precondition(stream.player === active && active?.timeControlStatus == .playing && layer.isReadyForDisplay)
+    precondition(stream.player === active, "An unsuccessful switch replaced the visible player")
+    precondition(active?.timeControlStatus == .playing, "Current playback stopped during a failed switch")
+    precondition(layer.isReadyForDisplay, "The original layer lost its picture during a failed switch")
     stream.select(.auto)
     try await wait { stream.quality == .auto && layer.isReadyForDisplay }
     precondition(stream.player?.currentItem?.presentationSize == source)
@@ -286,7 +327,9 @@ enum TrialMediaAudio { static func configurePlayback() {} }
     var paths = PetService.LiveRoom.Qualities(auto: base + "auto.m3u8",
       standard: base + "standard.m3u8", smooth: base + "smooth.m3u8")
     let legacy = LiveLadder(paths, prefix: base)
-    precondition(legacy.available && !legacy.balanced && legacy.source == nil)
+    precondition(legacy.available && !legacy.supports(.balanced) && legacy.source == nil)
+    let measured = LiveLadder(paths, prefix: base, original: CGSize(width: 426, height: 240))
+    precondition(measured.choices == [.auto, .high] && measured.source == "240p")
     precondition(legacy.recovery(from: .high) == .standard)
     precondition(legacy.recovery(from: .auto) == .standard)
     precondition(legacy.upgrade(from: .standard) == .auto)
@@ -305,13 +348,17 @@ enum TrialMediaAudio { static func configurePlayback() {} }
     precondition(LiveLadder().recovery(from: .auto) == .auto)
     precondition(!LiveLadder(paths, prefix: "other/").available)
     // A camera can step down while the server still lists the old lanes.
-    let reducedSources: [(Int, Int, LiveQuality)] = [
-      (720, 1440, .standard), (854, 480, .smooth), (640, 360, .auto), (426, 240, .auto),
+    let reducedSources: [(Int, Int, [LiveQuality])] = [
+      (2304, 1296, [.balanced, .standard, .smooth]), (720, 1440, [.standard, .smooth]),
+      (854, 480, [.smooth]), (640, 360, []), (426, 240, []),
     ]
-    for (width, height, next) in reducedSources {
+    for (width, height, smaller) in reducedSources {
       paths.sourceWidth = width
       paths.sourceHeight = height
-      let reduced = LiveLadder(paths, prefix: base)
+      let reduced = LiveLadder(paths, prefix: base, original: CGSize(width: 640, height: 360))
+      precondition(reduced.choices == [.auto, .high] + smaller)
+      precondition(LiveQuality.allCases.filter(reduced.supports) == reduced.choices)
+      let next = smaller.first ?? .auto
       precondition(reduced.recovery(from: .auto) == next)
       if next != .auto {
         precondition(reduced.recovery(from: .high) == next)

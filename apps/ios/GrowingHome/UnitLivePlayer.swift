@@ -419,8 +419,8 @@ struct UnitLivePlayer: View {
         toolLabel("camera.filters", "画面", selected: panel == .effects)
       }.accessibilityLabel("画面效果").accessibilityValue(look.rawValue).accessibilityIdentifier("live.effects")
       Button { toggle(.quality) } label: {
-        toolLabel("play.rectangle", stream.switching == nil ? stream.quality.title : "切换中", selected: panel == .quality)
-      }.accessibilityLabel("直播清晰度").accessibilityValue(stream.quality.title)
+        toolLabel("play.rectangle", qualityTitle, selected: panel == .quality)
+      }.accessibilityLabel("直播清晰度").accessibilityValue(qualityTitle)
         .accessibilityIdentifier("live.quality")
       Button { toggle(.devices) } label: {
         toolLabel("switch.2", "设备", selected: panel == .devices)
@@ -564,19 +564,35 @@ struct UnitLivePlayer: View {
       .foregroundStyle(PetPalette.mediaShade).background(PetPalette.sun, in: Capsule())
   }
 
+  private var qualityTitle: String {
+    if stream.switching != nil { return "切换中" }
+    if let limit = stream.quality.limit, let shortResolution, min(imageSize.width, imageSize.height) < CGFloat(limit) {
+      return shortResolution
+    }
+    return stream.quality.title
+  }
+
+  private var qualityHint: String? {
+    if let next = stream.switching { return "正在切换到" + next.title }
+    if let notice = stream.qualityNotice { return notice }
+    if let source = stream.ladder.source, stream.ladder.choices.count == 2 {
+      return "直播源当前最高为 \(source)"
+    }
+    return nil
+  }
+
   private var qualityPicker: some View {
-    VStack(alignment: .leading, spacing: 12) {
+    VStack(alignment: .leading, spacing: 9) {
       HStack(spacing: 8) {
         Text("清晰度").font(.subheadline.bold()).fixedSize()
         Spacer(minLength: 0)
-        Text(stream.qualityNotice ?? resolution.map { "当前 \($0)" } ?? "正在读取分辨率")
+        Text(resolution.map { "当前 \($0)" } ?? "正在读取分辨率")
           .font(.caption).foregroundStyle(.white.opacity(0.84)).multilineTextAlignment(.trailing)
           .accessibilityIdentifier("live.quality.info")
       }.padding(.horizontal, 3)
       HStack(spacing: 5) {
-        ForEach(LiveQuality.allCases.filter { $0 != .balanced || stream.ladder.balanced }) { option in
-          let chosen = (stream.switching ?? stream.quality) == option
-          let available = stream.ladder.supports(option)
+        ForEach(stream.ladder.choices) { option in
+          let chosen = stream.quality == option
           Button {
             stream.select(option)
             withAnimation(animation) { panel = nil }
@@ -589,21 +605,24 @@ struct UnitLivePlayer: View {
             .foregroundStyle(chosen ? PetPalette.mediaShade : .white)
             .background(chosen ? PetPalette.sun : Color.white.opacity(0.12), in: .rect(cornerRadius: 13))
           }.accessibilityLabel(option.title).accessibilityIdentifier("live.quality." + option.rawValue)
-            .accessibilityHint(option.detail).accessibilityAddTraits(chosen ? .isSelected : [])
-            .disabled(!available).opacity(available ? 1 : 0.45)
+            .accessibilityValue(shortDetail(option)).accessibilityHint(option.detail)
+            .accessibilityAddTraits(chosen ? .isSelected : [])
         }
+      }
+      if let qualityHint {
+        Text(qualityHint).font(.caption).foregroundStyle(.white.opacity(0.84))
+          .padding(.horizontal, 3).accessibilityIdentifier("live.quality.hint")
       }
     }.dynamicTypeSize(...DynamicTypeSize.xxLarge).livePanel()
   }
 
   private func shortDetail(_ quality: LiveQuality) -> String {
-    switch quality {
-    case .auto: "原画优先"
-    case .high: stream.ladder.source ?? (stream.quality == .high || stream.quality == .auto ? shortResolution : nil) ?? "最高"
-    case .balanced: "720p"
-    case .standard: "480p"
-    case .smooth: "360p"
+    if quality == .auto { return "原画优先" }
+    if let limit = quality.limit {
+      if stream.quality == quality, let shortResolution { return shortResolution }
+      return "≤\(limit)p"
     }
+    return stream.ladder.source ?? (stream.quality.limit == nil ? shortResolution : nil) ?? "直播源"
   }
 
 }

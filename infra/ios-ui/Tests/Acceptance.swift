@@ -709,8 +709,10 @@ import Vision
     private func checkLiveHeader(expanded: Bool) {
         let water = app.descendants(matching: .any)["live.water"].firstMatch
         XCTAssertTrue(water.waitForExistence(timeout: 10))
-        XCTAssertTrue(water.label.contains("25.0") || (water.value as? String)?.contains("25.0") == true)
-        XCTAssertTrue((water.value as? String)?.hasSuffix("采样") == true, "Water sample age is missing")
+        XCTAssertEqual(water.label, "最新水温 25.0 °C")
+        let sample = water.value as? String ?? ""
+        XCTAssertTrue(sample == "刚刚采样" || (1...29).contains { sample == "\($0)秒前采样" },
+                      "Water sample age is missing or stale: \(sample)")
         let live = app.staticTexts["live.status"].firstMatch
         XCTAssertTrue(live.waitForExistence(timeout: 6))
         XCTAssertEqual(live.label, "直播中")
@@ -1125,6 +1127,45 @@ import Vision
 
     func testUnitPower() throws {
         try checkCameraPlayback(powerOnly: true)
+    }
+
+    func testUnitCameraLowSource() throws {
+        guard ProcessInfo.processInfo.environment["GH_TRIAL_LOCAL_PORT"] != nil else {
+            throw XCTSkip("Requires the isolated low-resolution camera relay")
+        }
+        try fixtureHome()
+        try fixtureLogin("NEUTRAL")
+        press("直播")
+        let preview = app.buttons["live.hub.open"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 15))
+        tapInViewport(preview)
+        XCTAssertTrue(app.buttons["live.close"].waitForExistence(timeout: 8))
+        let resolution = app.staticTexts["live.resolution"]
+        XCTAssertTrue(resolution.waitForExistence(timeout: 30))
+        XCTAssertEqual(resolution.label, "426 × 240")
+        tapInViewport(app.buttons["live.more"])
+        let quality = app.buttons["live.quality"]
+        tapInViewport(quality)
+        // Wait for a fresh room poll with both the source dimensions and a two-digit sample age.
+        try signalCamera("low-source")
+        let water = app.descendants(matching: .any)["live.water"].firstMatch
+        XCTAssertTrue(water.waitForExistence(timeout: 10))
+        XCTAssertEqual(water.label, "最新水温 26.0 °C")
+        let age = water.value as? String
+        XCTAssertTrue((10...29).contains { age == "\($0)秒前采样" })
+        XCTAssertTrue(app.staticTexts["live.quality.info"].label.contains(resolution.label))
+        let auto = app.buttons["live.quality.auto"], high = app.buttons["live.quality.high"]
+        XCTAssertTrue(auto.isEnabled && high.isEnabled)
+        XCTAssertEqual(high.value as? String, "240p")
+        XCTAssertEqual(app.staticTexts["live.quality.hint"].label, "直播源当前最高为 240p")
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'live.quality.'")).count, 2)
+        checkLiveFrames([water, resolution, auto, high])
+        capture("unit-camera-quality-240p")
+        tapInViewport(high)
+        XCTAssertTrue(high.waitForNonExistence(timeout: 5))
+        expectValue(quality, "原画")
+        XCTAssertEqual(resolution.label, "426 × 240")
+        checkLivePicture("low-source-original")
     }
 
     func testUnitCameraPlayback() throws {

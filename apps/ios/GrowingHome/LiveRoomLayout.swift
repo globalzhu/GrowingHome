@@ -46,8 +46,8 @@ struct LiveFramingPicker: View {
   }
 }
 
-/// Use one line for camera telemetry. Video dimensions are the actual decoded
-/// size and remain independent of the selected quality and viewport.
+/// Video dimensions are the actual decoded size, independent of the
+/// selected quality and viewport.
 struct LiveTelemetry: View {
   let playing: Bool
   let water: PetService.LiveRoom.Water?
@@ -59,37 +59,46 @@ struct LiveTelemetry: View {
   var shortResolution: String?
 
   private var missingWater: some View {
-    Text("暂无水温").foregroundStyle(.white.opacity(0.8))
+    Text("暂无水温").foregroundStyle(.white.opacity(0.8)).fixedSize()
       .accessibilityIdentifier("live.water.unavailable")
+  }
+
+  private func reading(_ water: PetService.LiveRoom.Water, seconds: Int) -> some View {
+    let value = String(format: "%.1f °C", water.celsius)
+    let sample = seconds == 0 ? "刚刚采样" : "\(seconds)秒前采样"
+    let temperature = Text(value)
+    // Reserve the widest age so the layout stays put when the counter hits 10.
+    let age = ZStack {
+      Text("29秒前采样").hidden()
+      Text(sample)
+    }.font(.system(size: 11, weight: .medium, design: .rounded)).foregroundStyle(.white.opacity(0.85))
+    return HStack(spacing: 2) {
+      Image(systemName: "thermometer.medium").foregroundStyle(PetPalette.sun).accessibilityHidden(true)
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 4) { temperature; age }.fixedSize()
+        VStack(spacing: 0) { temperature; age }.fixedSize()
+      }
+    }
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel("最新水温 " + value)
+    .accessibilityValue(sample)
+    .accessibilityIdentifier("live.water")
   }
 
   var body: some View {
     HStack(spacing: narrow ? 5 : 8) {
       if playing {
         HStack(spacing: 4) {
-          Image(systemName: "waveform").accessibilityHidden(true)
+          if !narrow { Image(systemName: "waveform").accessibilityHidden(true) }
           Text("直播中").bold().accessibilityIdentifier("live.status")
-        }.padding(.horizontal, 8).frame(height: 26)
+        }.fixedSize().padding(.horizontal, 8).frame(height: 26)
           .background(Color(red: 0.83, green: 0.08, blue: 0.24), in: Capsule())
       }
       if let water {
         TimelineView(.periodic(from: .now, by: 1)) { time in
           // Only a new probe timestamp resets the age, even if the value stays the same.
-          let age = time.date.timeIntervalSince1970 - water.at / 1000
-          if age >= -2, age < 30, water.celsius != 85 {
-            let seconds = max(0, Int(age))
-            HStack(spacing: 2) {
-              Image(systemName: "thermometer.medium").foregroundStyle(PetPalette.sun).accessibilityHidden(true)
-              Text(String(format: "%.1f °C", water.celsius))
-              Text(seconds == 0 ? "刚刚" : "\(seconds)秒前")
-                .font(.system(size: 11, weight: .medium, design: .rounded))
-                .foregroundStyle(.white.opacity(0.85)).padding(.leading, 2)
-                .frame(width: 40, alignment: .leading)
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(String(format: "水温 %.1f °C", water.celsius))
-            .accessibilityValue(seconds == 0 ? "刚刚采样" : "\(seconds) 秒前采样")
-            .accessibilityIdentifier("live.water")
+          if let seconds = water.age(at: time.date) {
+            reading(water, seconds: seconds)
           } else {
             missingWater
           }
@@ -98,12 +107,12 @@ struct LiveTelemetry: View {
         missingWater
       }
       if let resolution {
-        Text(shortResolution ?? resolution).foregroundStyle(.white.opacity(0.92))
+        Text(shortResolution ?? resolution).foregroundStyle(.white.opacity(0.92)).fixedSize()
           .accessibilityLabel(resolution).accessibilityIdentifier("live.resolution")
       }
     }
     .font(.system(size: narrow ? 12 : 13, weight: .semibold, design: .rounded)).monospacedDigit()
-    .lineLimit(1).fixedSize().padding(.leading, playing ? 3 : 9).padding(.trailing, 10)
+    .lineLimit(1).padding(.leading, playing ? 3 : 9).padding(.trailing, 10)
     .frame(height: 32).background(.black.opacity(0.52), in: Capsule())
   }
 }
