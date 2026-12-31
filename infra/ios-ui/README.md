@@ -80,7 +80,9 @@ GH_TRIAL_LOCAL_PORT=4191 GH_UI_FIXTURE_FILE="$PWD/.tools/mobile-ui-fixture-4191/
 
 `testUnitCameraPlayback` 核对首页水印后登录，点预览进入直播间，展开设备面板，检查加热保护、取消氧气泵和晒背灯操作，再依次开启晒背灯和照明灯并等待各自的回读。收起面板时直播继续播放，返回后仍在原预览卡。服务端核对只收到这两次开灯请求，且两次都有回执。
 
-只验收设备面板时，运行 `GH_CAMERA_SIM="$SIM_UDID" FFMPEG="$FFMPEG" node --import tsx infra/checks/unit-camera.ts --ios --power`。检查离线锁定、刷新、取消和逐路回读。输出的 `switchWaitMs` 是本机代理记录的开关 POST 往返耗时，使用模拟排插，不含手机到公网和实际硬件耗时。
+只验收设备面板时，运行 `GH_CAMERA_SIM="$SIM_UDID" FFMPEG="$FFMPEG" node --import tsx infra/checks/unit-camera.ts --ios --power`。东部锦龟夹具在首次上报前同时显示四个锁定插孔、智能饲养计划、喂食器和急停。用例在竖屏切换全缸、铺满和适中，旋转到横屏再转回，检查画面和设备控件互不遮挡。收起设备后核对画面恢复原尺寸，全程不发送喂食指令。可加 `--portrait` 换用竖向视频，跳过横向视频的三档取景检查。
+
+模拟设备恢复上报后，继续检查刷新、取消和逐路回读。输出的 `switchWaitMs` 是本机代理记录的开关 POST 往返耗时，使用模拟排插，不含手机到公网和实际硬件耗时。
 
 单独验收喂食时，运行 `GH_CAMERA_SIM="$SIM_UDID" FFMPEG="$FFMPEG" node --import tsx infra/checks/unit-camera.ts --ios --feeder`。仅供安装隔离 Debug 包的测试模拟器使用。通过直播间关闭自动喂食，取消一次手动操作，确认一次半秒喂食，再打开定时并确认第二次半秒喂食。检查开关保留两个原时刻、未触发投喂，只有两条手动投喂回执，未操作排插。
 

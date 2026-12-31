@@ -112,36 +112,29 @@ struct UnitLivePlayer: View {
                                   Color(red: 0.12, green: 0.10, blue: 0.09)],
                          startPoint: .topLeading, endPoint: .bottomTrailing)
         }
-        if let player, player.currentItem != nil {
-          LivePicture(player: player, mode: mode, motion: motion, look: look, preview: lookPreview,
-                      onDisplay: updateDisplay)
-            .frame(width: geometry.size.width, height: geometry.size.height)
-            .allowsHitTesting(false)
+        // Keep a single renderer and touch surface mounted, including through rotation.
+        // The controls take their measured size first. The player gets every remaining point.
+        let devices = panel == .devices && !preview && !clean && player != nil
+        let layout = devices && wide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+        layout {
+          VStack(spacing: 0) {
+            if devices {
+              deviceHeader(wide: wide, adjustable: adjustable, width: width)
+                .padding(.horizontal, 14).padding(.top, insets.top + 4).padding(.bottom, 6)
+            }
+            picture(mode: mode, adjustable: adjustable, buffering: buffering)
+          }
+          .padding(.leading, devices && wide ? insets.leading : 0)
+          .padding(.bottom, devices && wide ? insets.bottom : 0)
+          if devices {
+            deviceControls(fill: fill || motion.custom, adjustable: adjustable,
+                           width: wide ? min(344, max(292, width * 0.43)) : width)
+              .padding(.leading, wide ? 8 : insets.leading + 14)
+              .padding(.trailing, insets.trailing + 14)
+              .padding(.top, wide ? insets.top + 6 : 8).padding(.bottom, bottom + 10)
+          }
         }
-        if !hubPreview && !clean {
-          LinearGradient(colors: [.black.opacity(0.62), .clear, .clear, .black.opacity(0.65)],
-                         startPoint: .top, endPoint: .bottom).allowsHitTesting(false)
-        }
-        LiveCanvas(title: hubPreview ? "进入" + title + "的直播间" : preview ? "打开直播" : clean ? "恢复直播控件" : "清屏",
-                   mode: mode, source: preview ? .zero : imageSize,
-                   motion: motion, hubPreview: hubPreview, dragRoom: dragRoom,
-                   clean: clean, navigate: swipeVideo, tap: tapVideo, reset: {
-          motion.reset()
-          if adjustable { preferred = .fit; framing = nil }
-          else { framing = false }
-        })
-          .frame(width: geometry.size.width, height: geometry.size.height)
-        if !playing && (buffering == nil || bufferingNotice == buffering) {
-          VStack(spacing: 12) {
-            if player == nil && stream.message == "尚未开播" {
-              Image(systemName: "moon.stars").font(.largeTitle)
-            } else { ProgressView().tint(.white) }
-            Text(player != nil ? "正在缓冲…" : stream.message).font(.subheadline.bold())
-            if player == nil, stream.message == "尚未开播", let note { Text(note).font(.footnote) }
-          }.padding(18).background(.black.opacity(0.48), in: .rect(cornerRadius: 18))
-            .allowsHitTesting(false)
-        }
-        if !hubPreview && !clean {
+        if !hubPreview && !clean && !devices {
           VStack(spacing: 8) {
             let available = geometry.size.height - insets.top - bottom
             if !preview && available > 205 {
@@ -226,6 +219,39 @@ struct UnitLivePlayer: View {
     .onChange(of: muted) { stream.setMuted(muted) }
   }
 
+  private func picture(mode: LiveFraming, adjustable: Bool, buffering: LiveVisit?) -> some View {
+    ZStack {
+      if let player, player.currentItem != nil {
+        LivePicture(player: player, mode: mode, motion: motion, look: look, preview: lookPreview,
+                    onDisplay: updateDisplay)
+      }
+      if !hubPreview && !clean && panel != .devices {
+        LinearGradient(colors: [.black.opacity(0.62), .clear, .clear, .black.opacity(0.65)],
+                       startPoint: .top, endPoint: .bottom).allowsHitTesting(false)
+      }
+      LiveCanvas(title: hubPreview ? "进入" + title + "的直播间" : preview ? "打开直播" : clean ? "恢复直播控件" : "清屏",
+                 mode: mode, source: preview ? .zero : imageSize,
+                 motion: motion, hubPreview: hubPreview, dragRoom: dragRoom,
+                 clean: clean, navigate: swipeVideo, tap: tapVideo, reset: {
+        motion.reset()
+        if adjustable { preferred = .fit; framing = nil }
+        else { framing = false }
+      })
+      if !playing && (buffering == nil || bufferingNotice == buffering) {
+        VStack(spacing: 12) {
+          if player == nil && stream.message == "尚未开播" {
+            Image(systemName: "moon.stars").font(.largeTitle)
+          } else { ProgressView().tint(.white) }
+          Text(player != nil ? "正在缓冲…" : stream.message).font(.subheadline.bold())
+          if player == nil, stream.message == "尚未开播", let note { Text(note).font(.footnote) }
+        }.padding(18).background(.black.opacity(0.48), in: .rect(cornerRadius: 18))
+          .allowsHitTesting(false)
+      }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .clipped()
+  }
+
   private func swipeVideo(_ direction: PageSwipe) {
     if let hubSwipe { hubSwipe(direction); return }
     guard direction == .left || direction == .right else { return }
@@ -295,6 +321,57 @@ struct UnitLivePlayer: View {
     }
   }
 
+  @ViewBuilder private var closeButton: some View {
+    if let close {
+      Button(action: close) {
+        Image(systemName: "xmark").font(.system(size: 17, weight: .bold))
+          .frame(width: 38, height: 38).background(.black.opacity(0.48), in: Circle())
+          .frame(width: 44, height: 44).contentShape(Rectangle())
+      }.accessibilityLabel("返回").accessibilityIdentifier("live.close")
+    }
+  }
+
+  @ViewBuilder private func telemetry(narrow: Bool) -> some View {
+    if playing || water != nil {
+      LiveTelemetry(playing: playing, water: water, resolution: resolution, narrow: narrow,
+                    shortResolution: shortResolution)
+    }
+  }
+
+  private func deviceHeader(wide: Bool, adjustable: Bool, width: CGFloat) -> some View {
+    VStack(spacing: 0) {
+      if !wide {
+        HStack(spacing: 6) {
+          Text(room.snapshot?.title ?? title).font(.headline).lineLimit(1)
+          Spacer(minLength: 0)
+          if adjustable {
+            LiveFramingPicker(mode: preferred, motion: motion) { selectFraming($0) }.fixedSize()
+          }
+          closeButton
+        }
+      }
+      HStack(spacing: 6) {
+        telemetry(narrow: wide || width < 355)
+        Spacer(minLength: 0)
+        if wide { closeButton }
+        else if width >= 315 { plazaButton }
+      }
+    }.dynamicTypeSize(...DynamicTypeSize.xLarge).fixedSize(horizontal: false, vertical: true)
+  }
+
+  private func deviceControls(fill: Bool, adjustable: Bool, width: CGFloat) -> some View {
+    VStack(spacing: 8) {
+      if let demo { demoControl(demo) }
+      if let channel = stream.channel {
+        UnitPowerPanel(token: token, pet: pet, channel: channel, playing: playing)
+          .id(channel)
+      }
+      tools(fill, adjustable: adjustable, wide: false)
+    }
+    .frame(width: width)
+    .fixedSize(horizontal: false, vertical: true)
+  }
+
   private func roomHeader(width: CGFloat, wide: Bool, adjustable: Bool) -> some View {
     let ranking = !leaders.isEmpty && !composing
     let singleRow = wide && width >= 550
@@ -307,19 +384,10 @@ struct UnitLivePlayer: View {
           LiveAudienceButton(snapshot: room.connected ? room.snapshot : nil,
                              compact: width < 375 || typeSize >= .xxLarge) { toggle(.audience) }
         }
-        if let close {
-          Button(action: close) {
-            Image(systemName: "xmark").font(.system(size: 17, weight: .bold))
-              .frame(width: 38, height: 38).background(.black.opacity(0.48), in: Circle())
-              .frame(width: 44, height: 44).contentShape(Rectangle())
-          }.accessibilityLabel("返回").accessibilityIdentifier("live.close")
-        }
+        closeButton
       }
       HStack(spacing: 6) {
-        if playing || water != nil {
-          LiveTelemetry(playing: playing, water: water,
-                        resolution: resolution, narrow: width < 355, shortResolution: shortResolution)
-        }
+        telemetry(narrow: width < 355)
         Spacer(minLength: 0)
         if singleRow && ranking { rankToggle }
         if !plazaBelow { plazaButton }
@@ -356,7 +424,7 @@ struct UnitLivePlayer: View {
     preferred = choice
     framing = nil
     rankExpanded = false
-    panel = nil
+    if panel != .devices { panel = nil }
   }
 
   private func frameButton(_ fill: Bool) -> some View {
@@ -470,11 +538,7 @@ struct UnitLivePlayer: View {
         Text(notice).font(.caption).padding(8).background(.black.opacity(0.65), in: Capsule())
           .accessibilityIdentifier("live.notice")
       }
-      // Give the device controls the bottom safe area. Removing the composer
-      // also keeps the send and gift targets away from the outlet buttons.
-      if panel != .devices {
-        composer(wide: wide, height: height)
-      }
+      composer(wide: wide, height: height)
     }
     .overlay(alignment: .bottomTrailing) {
       if showHearts, let hearts = room.hearts, panel == nil && !composing {
@@ -516,13 +580,7 @@ struct UnitLivePlayer: View {
     switch panel {
     case .effects: LiveLookPicker(look: $look, preview: lookPreview, height: height)
     case .quality: qualityPicker
-    case .devices:
-      VStack(spacing: 4) {
-        if let demo { demoControl(demo) }
-        if let channel = stream.channel {
-          UnitPowerPanel(token: token, pet: pet, channel: channel, playing: playing).id(channel)
-        }
-      }
+    case .devices: EmptyView() // Placed alongside the picture by the room layout.
     case .audience:
       if let snapshot = room.snapshot { LiveAudienceList(snapshot: snapshot) { panel = nil } }
     case .gifts: LiveGiftPicker(room: room, wide: wide) { panel = nil }

@@ -26,6 +26,7 @@ import { inviteDigest } from "../../services/api/mobile-trial";
 const gestures = process.argv.includes("--gestures");
 const smart = process.argv.includes("--smart");
 const powerOnly = process.argv.includes("--power");
+const painted = smart || powerOnly;
 const lowSource = process.argv.includes("--low-source");
 if (lowSource) {
   assert.ok(process.argv.includes("--ios") && process.env.GH_CAMERA_SIM, "--low-source requires --ios and GH_CAMERA_SIM");
@@ -136,9 +137,9 @@ await db.tx(async (sql) => {
       revision: 0,
       unit: {
         name: "摄像头验收缸",
-        species: smart ? "东部锦龟" : "剃刀龟",
+        species: painted ? "东部锦龟" : "剃刀龟",
         age: "成年",
-        count: smart ? 3 : 2,
+        count: painted ? 3 : 2,
         container: "GH-002-0001",
         length: 160,
         width: 90,
@@ -164,7 +165,7 @@ await db.tx(async (sql) => {
       needs: [],
     },
   });
-  if (smart) await sql("update gh_trial_pets set species='东部锦龟' where id='razor'");
+  if (painted) await sql("update gh_trial_pets set species='东部锦龟' where id='razor'");
   await sql(
     "insert into gh_trial_pets(id,species,sort_order,content) select 'sibling',species,8,jsonb_set(content,'{name}',to_jsonb('同缸伙伴'::text)) from gh_trial_pets where id='razor'",
   );
@@ -401,7 +402,7 @@ async function powerFixture(adopter: string) {
   });
   let feederKey: string | undefined;
   const feederAsset = "fixture-feeder";
-  if (smart || feederOnly) await db.tx(async sql => {
+  if (painted || feederOnly) await db.tx(async sql => {
     const c = { ...fixtureAdmin(sql), params: { id: unit } };
     await sql("insert into equipment_assets values($1,'GH-040',$2)", [feederAsset, JSON.stringify({
       state: "installed", location: "摄像头验收缸 · 涂鸦喂食器 · fixture-usb",
@@ -412,6 +413,9 @@ async function powerFixture(adopter: string) {
     });
     assert.ok(pair && "key" in pair);
     feederKey = pair.key;
+    // Keep the emergency stop visible alongside all four unavailable switches
+    // until the layout check signals the first simulated heartbeat.
+    if (powerOnly) return;
     await feederReport(sql, "Bearer " + feederKey, sample(c.now), c.now);
     await powerAdmin("unitPowerFeederAction", { ...c, body: {
       kind: "save", revision: 0, request: uuid(), confirmed: true, plan: feederOnly ? feederPlan : independentFeeding,
@@ -621,6 +625,9 @@ async function checkCamera() {
     console.log("PASS 426 × 240 playback, only automatic and original, no redundant HLS requests");
     return;
   }
+  if (painted) {
+    await db.tx(sql => sql("update gh_trial_pets set adopter=$1 where id in ('razor','sibling')", [home.me.id]));
+  }
   if (powerOnly) {
     const power = await powerFixture(home.me.id);
     roomStep = async step => {
@@ -634,6 +641,7 @@ async function checkCamera() {
     const [result] = await once(run, "exit");
     const { states, requests } = await power.close();
     assert.equal(result, 0);
+    assert.equal(feederAttempts, 0, "Opening, resizing and closing the device panel must not issue feeder commands");
     assert.ok(simulatorPlaylists.has("fast.m3u8"), "The device panel should play the one-second original");
     console.log("PASS iOS requested the low-latency source in the device room");
     verifySwitches(states, requests, power.wakes);
@@ -681,7 +689,6 @@ async function checkCamera() {
   // Reuse the published camera, sibling pages and real relay without the
   // analysis, simulated strip or synchronized second viewer in the full run.
   if (smart) {
-    await db.tx(sql => sql("update gh_trial_pets set adopter=$1 where id in ('razor','sibling')", [home.me.id]));
     const power = await powerFixture(home.me.id);
     const checkPlan = (enabled: boolean) => db.tx(async sql => {
       const [saved] = await sql("select data,enabled_by from gh_keeper_plans where kit_id=$1", [unit]);

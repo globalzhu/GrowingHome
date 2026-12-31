@@ -678,12 +678,17 @@ import Vision
         }
     }
 
-    private func checkLivePicture(_ stage: String, file: StaticString = #filePath, line: UInt = #line) {
+    private func checkLivePicture(_ stage: String, in viewport: CGRect? = nil,
+                                  file: StaticString = #filePath, line: UInt = #line) {
         // Sample the tank on both sides of the spinner, inside even the full-tank
         // letterbox and clear of the header and chat. The fixture may barely move.
+        let screenFrame = app.frame
         func visible(_ image: CGImage, at x: CGFloat) -> Bool {
-            let w = CGFloat(image.width), h = CGFloat(image.height)
-            let rect = CGRect(x: x * w, y: 0.44 * h, width: 0.24 * w, height: 0.12 * h)
+            let region = (viewport ?? screenFrame).applying(
+                CGAffineTransform(scaleX: CGFloat(image.width) / screenFrame.width,
+                                  y: CGFloat(image.height) / screenFrame.height))
+            let rect = CGRect(x: region.minX + x * region.width, y: region.minY + 0.44 * region.height,
+                              width: 0.24 * region.width, height: 0.12 * region.height)
             guard let crop = image.cropping(to: rect.integral) else { return false }
             var gray = [UInt8](repeating: 0, count: 48 * 24)
             gray.withUnsafeMutableBytes { bytes in
@@ -875,6 +880,61 @@ import Vision
         XCTAssertFalse(scale.exists)
         tapInViewport(balanced)
         expectValue(canvas, "适中，水平位置 50%")
+    }
+
+    private func checkPowerLayout(_ outlets: [XCUIElement], portraitSource: Bool) {
+        let canvas = app.buttons["live.canvas"]
+        let plan = app.buttons["live.power.plan"], stop = app.buttons["live.power.stop"]
+        let controls = outlets + [plan, stop, app.buttons["live.power.feeder"], app.buttons["live.power.refresh"]]
+        let modes = [("fit", "全缸"), ("fill", "铺满"), ("balanced", "适中")]
+        func checkDock(wide: Bool) {
+            XCTAssertTrue(plan.waitForExistence(timeout: 6))
+            XCTAssertTrue(stop.waitForExistence(timeout: 6))
+            XCTAssertTrue(stop.wait(for: \.isHittable, toEqual: true, timeout: 4))
+            checkLiveFrames([canvas] + controls)
+            let video = canvas.frame
+            if wide {
+                XCTAssertLessThanOrEqual(video.maxX, plan.frame.minX + 1)
+            } else {
+                XCTAssertLessThanOrEqual(video.maxY, plan.frame.minY + 1)
+                XCTAssertGreaterThanOrEqual(video.width, app.frame.width * 0.95)
+                if !portraitSource {
+                    let pickers = modes.map { app.buttons["live.framing." + $0.0] }
+                    for picker in pickers {
+                        XCTAssertTrue(picker.waitForExistence(timeout: 4))
+                        XCTAssertLessThanOrEqual(picker.frame.maxY, video.minY + 1)
+                    }
+                    // The 16:9 fixture should fit at full width wherever there is
+                    // enough room between the picker and the device card.
+                    let gap = plan.frame.minY - pickers[0].frame.maxY
+                    XCTAssertGreaterThanOrEqual(video.height, min(video.width * 9 / 16, gap - 32) - 2)
+                }
+            }
+        }
+        if !portraitSource {
+            for (mode, title) in modes {
+                tapInViewport(app.buttons["live.framing." + mode])
+                expectValue(canvas, title + "，水平位置 50%")
+                checkDock(wide: false)
+                if mode == "fit" { checkLivePicture("power-fit", in: canvas.frame) }
+                capture("unit-camera-power-" + mode)
+            }
+        } else {
+            checkDock(wide: false)
+        }
+        do {
+            XCUIDevice.shared.orientation = .landscapeLeft
+            defer { XCUIDevice.shared.orientation = .portrait }
+            XCTAssertGreaterThan(app.frame.width, app.frame.height)
+            checkDock(wide: true)
+            // App-only captures can keep the portrait crop after rotation.
+            let landscape = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            landscape.name = "unit-camera-power-wide"
+            landscape.lifetime = .keepAlways
+            add(landscape)
+        }
+        XCTAssertLessThan(app.frame.width, app.frame.height)
+        checkDock(wide: false)
     }
 
     private func checkPowerRecovery(_ outlets: [XCUIElement], _ signal: (String) throws -> Void) throws {
@@ -1272,13 +1332,16 @@ import Vision
         }.resume()
         wait(for: [reused], timeout: 6)
         showTools()
+        let roomFrame = powerOnly ? app.buttons["live.canvas"].frame : nil
         tapInViewport(app.buttons["live.power"])
         let heater = app.buttons["live.power.1"], pump = app.buttons["live.power.2"]
         let lamp = app.buttons["live.power.3"], basking = app.buttons["live.power.4"]
         XCTAssertTrue(lamp.waitForExistence(timeout: 8))
         XCTAssertTrue(basking.waitForExistence(timeout: 8))
         XCTAssertEqual(basking.label, "晒背灯")
-        try checkPowerRecovery([heater, pump, lamp, basking], signalCamera)
+        let outlets = [heater, pump, lamp, basking]
+        if powerOnly { checkPowerLayout(outlets, portraitSource: portrait) }
+        try checkPowerRecovery(outlets, signalCamera)
         XCTAssertFalse(heater.isEnabled)
         XCTAssertEqual(heater.value as? String, "启动保护中")
         XCTAssertTrue(pump.isEnabled)
@@ -1288,6 +1351,7 @@ import Vision
         tapInViewport(pump)
         let confirm = app.buttons["live.power.confirm"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 4))
+        if powerOnly { checkLiveFrames([app.buttons["live.canvas"], confirm, app.buttons["live.power.refresh"]]) }
         press("取消")
         tapInViewport(basking)
         XCTAssertTrue(app.staticTexts["要开启晒背灯吗？"].waitForExistence(timeout: 4))
@@ -1308,6 +1372,13 @@ import Vision
         tapInViewport(app.buttons["live.power"])
         XCTAssertFalse(lamp.waitForExistence(timeout: 1))
         XCTAssertTrue(app.buttons["live.gifts"].waitForExistence(timeout: 5))
+        if let roomFrame {
+            let video = app.buttons["live.canvas"].frame
+            XCTAssertEqual(video.width, roomFrame.width, accuracy: 2)
+            XCTAssertEqual(video.height, roomFrame.height, accuracy: 2)
+            XCTAssertTrue(playing.waitForExistence(timeout: 6))
+            capture("unit-camera-power-closed")
+        }
         tapInViewport(app.buttons["live.close"])
         XCTAssertTrue(app.buttons["live.enter"].waitForExistence(timeout: 15))
         if powerOnly { return }

@@ -47,8 +47,7 @@ struct UnitPowerPanel: View {
 
   private var compact: Bool { sizeClass == .compact }
   private var canPlan: Bool { planKit != nil && (unit == nil || unit?.kit == planKit) }
-  private var twoRows: Bool { !compact && (unit?.outlets.count ?? 0) > 3 }
-  private var rowHeight: CGFloat { compact ? 48 : twoRows ? 54 : 62 }
+  private var rowHeight: CGFloat { compact ? 66 : 72 }
   private var busy: Bool { pending != nil || unit?.latest?.waiting == true }
   private var missing: [String] { unit?.outlets.filter { $0.on == nil }.map(\.label) ?? [] }
 
@@ -56,7 +55,7 @@ struct UnitPowerPanel: View {
   // supply a known state and release the unavailable switches.
   private func lastReport(_ milliseconds: Double?) -> String {
     guard let milliseconds, milliseconds.isFinite, milliseconds > 0 else {
-      return "暂无近期上报，恢复后自动解锁"
+      return "暂无近期上报，正在自动刷新"
     }
     let date = Date(timeIntervalSince1970: milliseconds / 1000)
     let calendar = Calendar(identifier: .gregorian)
@@ -65,7 +64,7 @@ struct UnitPowerPanel: View {
     formatter.calendar = calendar
     formatter.timeZone = calendar.timeZone
     formatter.dateFormat = calendar.isDateInToday(date) ? "'今天' HH:mm" : "MM/dd HH:mm"
-    return "上次上报 \(formatter.string(from: date)) · 暂不可控"
+    return "上次上报 \(formatter.string(from: date))\n等待读数，正在自动刷新"
   }
 
   private var notice: String {
@@ -99,7 +98,6 @@ struct UnitPowerPanel: View {
           status
         }
         Spacer(minLength: 0)
-        if compact && (unit != nil || lastStopTarget != nil) { feederStatus.layoutPriority(1) }
         if canPlan {
           Button {
             confirmation = nil
@@ -120,7 +118,7 @@ struct UnitPowerPanel: View {
         if let confirmation {
           confirm(confirmation)
         } else {
-          let columns = twoRows ? 2 : max(1, unit.outlets.count)
+          let columns = max(1, unit.outlets.count)
           LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: columns), spacing: 6) {
             ForEach(unit.outlets, id: \.outlet) { outlet in
               control(outlet)
@@ -128,7 +126,7 @@ struct UnitPowerPanel: View {
           }
         }
       }
-      if !compact && (unit != nil || lastStopTarget != nil) { feederStatus }
+      if unit != nil || lastStopTarget != nil { feederStatus }
     }
     .dynamicTypeSize(...DynamicTypeSize.xLarge)
     .buttonStyle(.plain).foregroundStyle(.white)
@@ -177,7 +175,7 @@ struct UnitPowerPanel: View {
       } else if readIssue != nil || (!missing.isEmpty && confirmation == nil && feedback == nil) {
         Image(systemName: "lock.fill").foregroundStyle(PetPalette.sun).accessibilityHidden(true)
       }
-      Text(notice).lineLimit(unit == nil ? 2 : 1).minimumScaleFactor(0.82)
+      Text(notice).lineLimit(2).minimumScaleFactor(0.82)
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityIdentifier("live.power.status")
     }.font(.caption.weight(.medium)).foregroundStyle(.white.opacity(0.88))
@@ -225,7 +223,7 @@ struct UnitPowerPanel: View {
           .foregroundStyle(PetPalette.mediaShade).background(PetPalette.sun, in: Capsule())
       }.accessibilityIdentifier("live.power.confirm")
         .disabled(!playing || busy || refreshing || !outlet.available)
-    }.font(.subheadline.bold()).frame(minHeight: twoRows ? rowHeight * 2 + 6 : rowHeight)
+    }.font(.subheadline.bold()).frame(minHeight: rowHeight)
   }
 
   private func action(_ outlet: PowerUnit.Outlet) -> String { outlet.on == true ? "关闭" : "开启" }
@@ -239,11 +237,10 @@ struct UnitPowerPanel: View {
       if outlet.requiresConfirmation { confirmation = outlet }
       else { submit(outlet) }
     } label: {
-      VStack(spacing: 4) {
-        HStack(spacing: 4) {
-          Image(systemName: PowerUnit.symbol(for: outlet.outlet)).font(.footnote.weight(.semibold))
-          Text(outlet.label).font(.subheadline.bold())
-        }
+      VStack(spacing: 3) {
+        Image(systemName: PowerUnit.symbol(for: outlet.outlet)).font(.subheadline.weight(.semibold))
+          .frame(height: 19)
+        Text(outlet.label).font(.footnote.bold())
         HStack(spacing: 3) {
           if activity != nil {
             ProgressView().controlSize(.mini).tint(on ? PetPalette.mediaShade : PetPalette.sun)
@@ -389,7 +386,7 @@ private extension UnitPowerPanel {
               Image(systemName: "chevron.right").font(.caption2)
             }.frame(minHeight: 44).contentShape(Rectangle())
           }.accessibilityIdentifier("live.power.feeder")
-          if !compact { Spacer(minLength: 0) }
+          Spacer(minLength: 0)
           // Keep a direct emergency action when delivery is possible or the state is uncertain.
           if power != false || control?.pending == true || control?.review == true ||
               feederRequest != nil || awaitingFeederRead {
