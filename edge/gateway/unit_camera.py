@@ -1,6 +1,6 @@
 """Relay a unit camera to its HTTPS ingest endpoint. Requires Python 3 and FFmpeg."""
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timedelta, timezone
 import http.client
@@ -8,6 +8,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+from typing import NamedTuple
 import re
 import select
 import sys
@@ -257,9 +258,11 @@ class SegmentUpload:
             cls = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
             self.connection = cls(url.hostname, url.port, timeout=5)
 
-    def put(self, suffix, body, media_type, *, timeout=5):
+    def put(self, suffix, body, media_type, *, timeout=5, release=None):
         headers = {"Authorization": "Bearer " + self.key, "Content-Type": media_type}
         if self.connection is None:
+            if release is not None:
+                raise ValueError("Staging requires a direct connection")
             req = request.Request(self.endpoint + suffix, body, headers, method="PUT")
             try:
                 with self.opener.open(req, timeout=timeout) as response:
@@ -277,7 +280,16 @@ class SegmentUpload:
                     self.connection.timeout = timeout
                     if self.connection.sock is not None:
                         self.connection.sock.settimeout(timeout)
-                self.connection.request("PUT", self.path + suffix, body, headers)
+                if release is None:
+                    self.connection.request("PUT", self.path + suffix, body, headers)
+                else:
+                    # The ingest route checks Content-Length and only publishes
+                    # complete bodies. Do not finish before the previous ACK.
+                    headers["Content-Length"] = str(len(body))
+                    self.connection.request("PUT", self.path + suffix, memoryview(body)[:-1], headers)
+                    if not release.result(timeout=6):
+                        raise ConnectionAbortedError()
+                    self.connection.send(body[-1:])
                 response = self.connection.getresponse()
                 response.read()
                 status = response.status
@@ -300,6 +312,88 @@ class SegmentUpload:
 def make_uploader(config, fixture):
     endpoint = ingest_endpoint(config["endpoint"], fixture)
     return SegmentUpload(endpoint, config["key"], bool(fixture or config.get("direct_ingest")))
+
+
+class StagedSegment(NamedTuple):
+    suffix: str
+    body: bytes
+    started: float
+    release: Future
+    job: Future
+
+
+class OrderedVideo:
+    """Overlap two slow direct uploads without publishing out of order."""
+    recovery_segments = 4
+
+    def __init__(self, first, second, playlist):
+        self.active, self.spare = first, second
+        self.playlist = playlist
+        self.worker = ThreadPoolExecutor(max_workers=2)
+        self.pending = self.cancelled = None
+        self.serial = 1  # Require one successful PUT before overlapping.
+        self.started = 0.0
+
+    def discard(self):
+        if self.pending:
+            self.cancelled = self.pending.job
+            self.pending.release.set_result(False)
+            self.pending = None
+
+    def close(self):
+        self.discard()
+        self.worker.shutdown()
+        self.active.close()
+        self.spare.close()
+
+    def put(self, suffix, body, kind, *, timeout=5):
+        self.started = time.monotonic()
+        try:
+            if self.pending and (self.pending.suffix != suffix or self.pending.body != body):
+                # The live window moved on. Never commit a stale prefix.
+                self.discard()
+            if self.pending:
+                self.active, self.spare = self.spare, self.active
+                self.started, job = self.pending.started, self.pending.job
+                self.pending.release.set_result(True)
+                self.pending = None
+            elif self.serial or timeout != 5 or (self.cancelled and not self.cancelled.done()):
+                # After a failed PUT at the floor, allow one slower ACK to
+                # restore keep-alive. Leave the short same-segment retry alone.
+                if self.serial == self.recovery_segments and timeout == 5:
+                    timeout = 8
+                self.active.put(suffix, body, kind, timeout=timeout)
+                self.serial = max(0, self.serial - 1)
+                return
+            else:
+                job = self.worker.submit(self.active.put, suffix, body, kind)
+            self.stage_next(job, int(suffix[1:].split("?")[0]))
+            job.result()
+        except OSError:
+            self.discard()
+            self.serial = self.recovery_segments
+            raise
+
+    def stage_next(self, job, seq):
+        # FFmpeg renames each closed segment into place, then updates the
+        # manifest. Read only its immediate successor, never a backlog.
+        while not wait([job], timeout=.1).done:
+            try:
+                segment = next_segment(self.playlist.read_text(), seq)
+                if not segment or segment[1] != seq + 1:
+                    continue
+                duration, number = segment
+                body = self.playlist.with_name(f"part-{number}.ts").read_bytes()
+            except (OSError, UnicodeError):
+                return  # Optional staging must not invalidate the active PUT.
+            if not body or job.done():
+                return
+            suffix = f"/{number}?duration={duration}"
+            gate = Future()
+            start = time.monotonic()
+            task = self.worker.submit(self.spare.put, suffix, body, "video/mp2t", release=gate)
+            self.pending = StagedSegment(suffix, body, start, gate, task)
+            return
 
 
 def send_snapshot(ffmpeg, uploader, suffix, body):
@@ -643,6 +737,9 @@ def relay(config, fixture=None, adaptive=None, snapshots=None):
         try:
             last = -1
             playlist = Path(root, "live.m3u8")
+            if (adaptive and config.get("direct_ingest") is True and seconds == 2
+                    and int(config.get("max_video_kbps", 1600)) <= 144):
+                video = OrderedVideo(video, make_uploader(config, fixture), playlist)
             manifest = ""
             last_change = last_report
             retry_delay = .25
@@ -708,6 +805,10 @@ def relay(config, fixture=None, adaptive=None, snapshots=None):
                 retry_delay = .25
                 failure_start = None
                 now = time.monotonic()
+                # Count the overlapping part too. A short final ACK alone
+                # is not evidence that the uplink can handle a higher rate.
+                if isinstance(video, OrderedVideo):
+                    started = min(started, video.started)
                 upload = now - started
                 gap = now - last_ack if last_ack is not None else 0
                 missing = seq - last - 1 if last_ack is not None else 0

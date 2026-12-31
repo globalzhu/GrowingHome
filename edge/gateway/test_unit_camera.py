@@ -307,7 +307,134 @@ class VideoProcessing(unittest.TestCase):
         self.assertLess(abs(rim_y(320) - (rim_y(135) + rim_y(505)) / 2), 13 / 2)
 
 
+class OrderedVideoTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.manifest = Path(tmp.name, "live.m3u8")
+        self.manifest.write_text(playlist(1, 2, 3))
+        self.manifest.with_name("part-3.ts").write_bytes(b"third")
+        self.staged = threading.Event()
+        self.cancelled = threading.Event()
+        self.failure = None
+        self.committed = []
+        self.first, self.second = Mock(), Mock()
+        self.first.put.side_effect = self.second.put.side_effect = self.upload
+        self.video = camera.OrderedVideo(self.first, self.second, self.manifest)
+        self.addCleanup(self.close)
+        self.send(1, b"first")
+        self.first.put.assert_called_once()
+        self.second.put.assert_not_called()
+        self.committed.clear()
+
+    def close(self):
+        if self.video is not None:
+            self.video.close()
+            self.video = None
+
+    def send(self, seq, data):
+        self.video.put(f"/{seq}?duration=2.000", data, "video/mp2t")
+
+    def upload(self, suffix, body, kind, *, timeout=5, release=None):
+        self.assertEqual(kind, "video/mp2t")
+        if release is not None:
+            self.gate = release
+            self.staged.set()
+            if not release.result(timeout=3):
+                self.cancelled.set()
+                raise ConnectionAbortedError()
+        if suffix == "/2?duration=2.000":
+            # Keep the second PUT open until the other connection has sent
+            # all but the final byte. No timing assumptions about the worker.
+            self.assertTrue(self.staged.wait(2), "successor was not staged")
+            self.assertFalse(self.gate.done())
+            if self.failure:
+                raise self.failure
+        self.committed.append((suffix, body))
+
+    def test_only_matching_successor_can_finish_after_its_predecessor(self):
+        self.send(2, b"second")
+        self.assertEqual(self.committed, [("/2?duration=2.000", b"second")])
+        self.assertFalse(self.gate.done())
+        self.send(3, b"third")
+        self.assertIs(self.gate.result(timeout=1), True)
+        self.second.put.assert_called_once()
+        self.assertEqual(self.committed, [("/2?duration=2.000", b"second"), ("/3?duration=2.000", b"third")])
+
+    def assert_discarded(self):
+        self.assertTrue(self.cancelled.wait(2), "staged connection was not aborted")
+        self.assertIs(self.gate.result(timeout=1), False)
+        self.assertNotIn(("/3?duration=2.000", b"third"), self.committed)
+
+    def test_failed_predecessor_cancels_successor(self):
+        self.failure = TimeoutError("upload timed out")
+        with self.assertRaises(TimeoutError):
+            self.send(2, b"second")
+        self.assert_discarded()
+        self.assertFalse(self.committed)
+        self.failure = None
+        self.first.put.side_effect = None
+        for seq in range(2, 6):
+            self.manifest.write_text(playlist(seq, seq + 1))
+            self.manifest.with_name(f"part-{seq + 1}.ts").write_bytes(b"queued")
+            self.send(seq, b"retry")
+        self.assertEqual([c.kwargs["timeout"] for c in self.first.put.call_args_list[-4:]], [8, 5, 5, 5])
+        self.second.put.assert_called_once()
+        self.assertEqual(self.video.serial, 0)
+
+    def test_revocation_cancels_successor_and_propagates(self):
+        self.failure = PermissionError("403")
+        with self.assertRaises(PermissionError):
+            self.send(2, b"second")
+        self.assert_discarded()
+        self.assertFalse(self.committed)
+
+    def test_shutdown_aborts_pending_upload_and_closes_both_connections(self):
+        self.send(2, b"second")
+        self.close()
+        self.assert_discarded()
+        self.first.close.assert_called_once()
+        self.second.close.assert_called_once()
+
+    def test_gap_replaces_pending_upload(self):
+        self.send(2, b"second")
+        self.manifest.write_text(playlist(5))
+        self.send(5, b"fifth")
+        self.assert_discarded()
+        self.assertEqual(self.committed[-1], ("/5?duration=2.000", b"fifth"))
+
+    def test_changed_body_replaces_pending_upload_even_with_same_sequence(self):
+        self.send(2, b"second")
+        self.manifest.with_name("part-3.ts").write_bytes(b"fresh")
+        self.send(3, b"fresh")
+        self.assert_discarded()
+        self.assertEqual(self.committed[-1], ("/3?duration=2.000", b"fresh"))
+
+
 class Capture(unittest.TestCase):
+    def test_direct_upload_holds_last_byte_and_closes_incomplete_request(self):
+        for allowed in (False, True):
+            with self.subTest(allowed=allowed):
+                video = camera.SegmentUpload(CONFIG["endpoint"], "fixture", True)
+                connection = video.connection = Mock(timeout=5)
+                connection.getresponse.return_value.status = 204
+                release = camera.Future()
+                release.set_result(allowed)
+                args = ("/42?duration=2.000", b"abcdef", "video/mp2t")
+                if allowed:
+                    video.put(*args, release=release)
+                    connection.send.assert_called_once_with(b"f")
+                    connection.getresponse.assert_called_once()
+                else:
+                    with self.assertRaises(OSError):
+                        video.put(*args, release=release)
+                    connection.close.assert_called_once()
+                    connection.send.assert_not_called()
+                    connection.getresponse.assert_not_called()
+                _, _, prefix, headers = connection.request.call_args.args
+                self.assertEqual(bytes(prefix), b"abcde")
+                self.assertEqual(headers["Content-Length"], "6")
+
     def test_direct_and_wrapped_socket_timeouts_support_a_short_retry(self):
         video = camera.SegmentUpload(CONFIG["endpoint"], "fixture", True)
         connection = video.connection = Mock(timeout=5)
