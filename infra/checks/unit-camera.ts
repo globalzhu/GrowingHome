@@ -642,8 +642,9 @@ async function checkCamera() {
     const { states, requests } = await power.close();
     assert.equal(result, 0);
     assert.equal(feederAttempts, 0, "Opening, resizing and closing the device panel must not issue feeder commands");
-    assert.ok(simulatorPlaylists.has("fast.m3u8"), "The device panel should play the one-second original");
-    console.log("PASS iOS requested the low-latency source in the device room");
+    assert.deepEqual([...simulatorPlaylists], ["index.m3u8"],
+      "The device panel should stay on the buffered original even with one-second segments");
+    console.log("PASS iOS kept the buffered original in the device room");
     verifySwitches(states, requests, power.wakes);
     return;
   }

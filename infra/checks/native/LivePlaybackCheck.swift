@@ -29,10 +29,13 @@ enum TrialMediaAudio { static func configurePlayback() {} }
   var reduced = false
   var directory = "camera"
   var delayNextPoll = false
+  var grantSeconds = 300.0
+  var revoked = false
   var requests = 0
   func liveRoom(pet: String, token: String) async throws -> LiveRoom {
     precondition(pet == "camera" && token == "fixture")
     requests += 1
+    if revoked { throw Issue.api("SIGN_IN") }
     if delayNextPoll {
       delayNextPoll = false
       try await Task.sleep(for: .seconds(9))
@@ -41,7 +44,7 @@ enum TrialMediaAudio { static func configurePlayback() {} }
     let base = "live-stream/" + directory + "/"
     return LiveRoom(state: online ? "live" : "offline", water: [.init(at: 1, celsius: 25)],
       channel: "channel", path: base + "index.m3u8", fastPath: fastPath,
-      expires: Date().addingTimeInterval(300).timeIntervalSince1970 * 1000,
+      expires: Date().addingTimeInterval(grantSeconds).timeIntervalSince1970 * 1000,
       qualities: variants ? .init(auto: base + "auto.m3u8", standard: base + "standard.m3u8", smooth: base + "smooth.m3u8",
                                 balanced: base + "balanced.m3u8", sourceWidth: reduced ? 426 : 2304,
                                 sourceHeight: reduced ? 240 : 1296) : nil)
@@ -86,14 +89,13 @@ enum TrialMediaAudio { static func configurePlayback() {} }
     precondition(tall.crop == CGRect(x: 0, y: 553, width: 720, height: 334))
     checkTankFraming()
     checkLadder()
-    checkStalls()
     checkInitialBuffer()
 
     let suite = "LivePlaybackCheck." + UUID().uuidString
     let defaults = UserDefaults(suiteName: suite)!
     defer { defaults.removePersistentDomain(forName: suite) }
     let source = CGSize(width: 2304, height: 1296)
-    let stream = LivePlayback(defaults: defaults, upgradeDelay: .seconds(10)), service = PetService.shared
+    let stream = LivePlayback(defaults: defaults), service = PetService.shared
     // A video-only camera requires an active display sink. The pending
     // player has no access to this layer until the switch succeeds.
     let layer = AVPlayerLayer()
@@ -128,29 +130,34 @@ enum TrialMediaAudio { static func configurePlayback() {} }
       let viewing = watch()
       defer { viewing.cancel() }
       try await wait { stream.player?.timeControlStatus == .playing && layer.isReadyForDisplay }
-      let fast = stream.player!
-      let item = fast.currentItem!
-      precondition((item.asset as? AVURLAsset)?.url.lastPathComponent == "fast.m3u8")
-      precondition(item.configuredTimeOffsetFromLive.seconds == 3 && item.preferredForwardBufferDuration == 8)
-      precondition(fast.automaticallyWaitsToMinimizeStalling && item.presentationSize == source)
+      let original = stream.player!
+      let item = original.currentItem!
+      precondition(stream.quality == .auto)
+      precondition((item.asset as? AVURLAsset)?.url.lastPathComponent == "index.m3u8")
+      precondition(item.configuredTimeOffsetFromLive.seconds == 8 && item.preferredForwardBufferDuration == 8)
+      precondition(original.automaticallyWaitsToMinimizeStalling && item.presentationSize == source)
       stream.select(.high)
-      precondition(stream.player === fast && stream.quality == .high)
-      let start = fast.currentTime().seconds
-      try await wait { fast.currentTime().seconds - start >= 3 }
+      precondition(stream.player === original && stream.quality == .high)
+      let start = original.currentTime().seconds
+      try await wait { original.currentTime().seconds - start >= 3 }
       precondition((item.accessLog()?.events.last?.numberOfStalls ?? 0) == 0)
-      // Only the short playlist freezes. Restore a larger reserve at 2K
-      // and keep the user's choice through the next room poll.
-      try await wait(timeout: .seconds(18)) {
-        stream.player !== fast && stream.player?.timeControlStatus == .playing && layer.isReadyForDisplay
+      // A capture cadence change can repeatedly remove and restore fastPath.
+      // Neither preference should discard its healthy, buffered original.
+      for path in [nil, "live-stream/camera/fast.m3u8", nil] {
+        service.fastPath = path
+        let count = service.requests
+        try await wait { service.requests > count }
+        precondition(stream.player === original && stream.switching == nil && original.currentItem === item)
+        stream.select(.auto)
       }
-      let fallback = stream.player!
-      precondition(fallback.currentItem?.presentationSize == source && stream.quality == .high)
-      precondition(fallback.currentItem?.configuredTimeOffsetFromLive.seconds == 8)
-      precondition((fallback.currentItem?.asset as? AVURLAsset)?.url.lastPathComponent == "index.m3u8")
-      let count = service.requests
-      try await wait { service.requests > count }
-      precondition(stream.player === fallback && stream.switching == nil)
-      print("Short HLS played 2K and recovered to buffered 2K without changing the selected quality")
+      precondition(original.currentTime().seconds - start >= 8 && item.presentationSize == source)
+      var expired: String?
+      let subscription = stream.expiredSession.sink { expired = $0 }
+      defer { subscription.cancel() }
+      service.revoked = true
+      try await wait { expired == "fixture" }
+      precondition(stream.player == nil && original.currentItem == nil && stream.channel == nil)
+      print("Buffered 2K stayed on one player across fastPath changes and stopped on revocation")
       return
     }
     service.fastPath = "live-stream/different-grant/fast.m3u8"
@@ -250,9 +257,10 @@ enum TrialMediaAudio { static func configurePlayback() {} }
     try await wait { service.requests > polls }
     precondition(changes == offline, "Unchanged offline state invalidated the UI")
 
-    // The clock runs on audio alone. The following metadata poll also
-    // hangs, and neither intermediate recovery playlist responds.
+    // Only audio advances. The next metadata poll hangs, so the monitor
+    // must repair the original independently using the still-valid grant.
     service.directory = "outage"
+    service.grantSeconds = 30
     service.online = true
     try await wait { stream.player != nil }
     let audio = stream.player!
@@ -261,30 +269,40 @@ enum TrialMediaAudio { static func configurePlayback() {} }
     precondition(!layer.isReadyForDisplay && stream.quality == .auto)
     let clock = audio.currentTime().seconds
     try await wait { audio.currentTime().seconds > clock + 0.5 }
-    try await wait { stream.quality == .balanced }
+    try await wait { stream.player !== audio }
     precondition(audio.currentItem == nil, "Timed-out player is still fetching media")
     stream.reportDisplay(audio, ready: true)
-    try await wait { stream.quality == .standard }
-    try await wait { stream.quality == .smooth }
-    let recovered = stream.player
+    let retry = stream.player!
+    precondition(stream.quality == .auto && stream.switching == nil)
+    precondition((retry.currentItem?.asset as? AVURLAsset)?.url.path.hasSuffix("/outage/index.m3u8") == true)
+    // A fresh grant provides healthy media. Repeated audio-only polls
+    // should not trigger a carousel of lower streams before the renewal.
+    service.directory = "camera"
+    service.grantSeconds = 300
+    try await wait(timeout: .seconds(18)) { stream.player !== retry }
+    precondition(retry.currentItem == nil)
+    precondition((stream.player?.currentItem?.asset as? AVURLAsset)?.url.path.hasSuffix("/camera/index.m3u8") == true)
+    // A layer leaving audio-only playback can still need the ordinary
+    // handoff repair. Check the player actually owning the visible video.
     try await wait { layer.isReadyForDisplay && stream.player?.timeControlStatus == .playing }
-    precondition(stream.player === recovered, "Slow first frame was interrupted")
-    precondition(stream.player?.currentItem?.presentationSize.height == 360)
-    precondition(recovered?.currentItem?.configuredTimeOffsetFromLive.seconds == 8)
+    let recovered = stream.player!
+    precondition((recovered.currentItem?.asset as? AVURLAsset)?.url.path.hasSuffix("/camera/index.m3u8") == true)
+    precondition(stream.quality == .auto && stream.qualityNotice == nil)
+    precondition(recovered.currentItem?.presentationSize == source)
+    precondition(recovered.currentItem?.configuredTimeOffsetFromLive.seconds == 8)
     precondition(defaults.string(forKey: "live.quality") == "auto")
-    stream.reportDisplay(audio, ready: false)
-    try await Task.sleep(for: .seconds(8))
-    precondition(stream.player === recovered && layer.isReadyForDisplay, "Stale display callback restarted healthy playback")
-    // Each new lane must itself sustain playback before the next probe.
-    let upgrades: [(LiveQuality, CGFloat)] = [(.standard, 480), (.balanced, 720), (.auto, 1296)]
-    for (mode, height) in upgrades {
-      try await wait(timeout: .seconds(22)) {
-        stream.quality == mode && layer.isReadyForDisplay && stream.player?.timeControlStatus == .playing
-      }
-      precondition(stream.player?.currentItem?.presentationSize.height == height)
-      precondition(defaults.string(forKey: "live.quality") == "auto")
+    let recoveredTime = recovered.currentTime().seconds
+    try await wait { recovered.currentTime().seconds > recoveredTime + 2 }
+    // Intermittent display losses must not discard a recovering original.
+    for _ in 0..<2 {
+      stream.reportDisplay(recovered, ready: false)
+      try await Task.sleep(for: .seconds(4.5))
+      stream.reportDisplay(recovered, ready: true)
+      try await Task.sleep(for: .seconds(1.5))
+      precondition(stream.player === recovered && stream.quality == .auto)
     }
-    precondition(stream.qualityNotice == nil && stream.player?.currentItem?.presentationSize == source)
+    stream.reportDisplay(audio, ready: false)
+    precondition(stream.player === recovered && layer.isReadyForDisplay)
     room.cancel()
     await room.value
     stream.stop()
@@ -305,7 +323,7 @@ enum TrialMediaAudio { static func configurePlayback() {} }
     try await wait { player.currentTime().seconds > initialTime + 2.1 }
     precondition(stream.player === player && player.automaticallyWaitsToMinimizeStalling)
     print("Visible playback after \(latency), clock advanced during first fragment and into the second")
-    print("Live preview reuse, original-first playback, HLS switching, cancellation, offline recovery, audio-only playback, fallback to 360p, recovery to 2K and viewport checks passed")
+    print("Preview reuse, manual switching, cancellation, offline recovery, original-only repair, grant renewal, intermittent stalls and viewport checks passed")
   }
 
   static func checkInitialBuffer() {
@@ -324,17 +342,6 @@ enum TrialMediaAudio { static func configurePlayback() {} }
     precondition(LivePlayback.canStartEarly(at: head, ranges: [range(6, 3.86)], elapsed: .seconds(2)))
   }
 
-  static func checkStalls() {
-    var history = LiveStallHistory()
-    for _ in 0..<6 { precondition(!history.record(advanced: false)) }
-    for _ in 0..<15 { precondition(!history.record(advanced: true)) }
-    // Two stalls separated by visible playback still leave 8 of 15 samples frozen.
-    for _ in 0..<4 { precondition(!history.record(advanced: false)) }
-    for _ in 0..<7 { precondition(!history.record(advanced: true)) }
-    for _ in 0..<3 { precondition(!history.record(advanced: false)) }
-    precondition(history.record(advanced: false))
-  }
-
   static func checkLadder() {
     let base = "live-stream/clip/"
     var paths = PetService.LiveRoom.Qualities(auto: base + "auto.m3u8",
@@ -343,22 +350,14 @@ enum TrialMediaAudio { static func configurePlayback() {} }
     precondition(legacy.available && !legacy.supports(.balanced) && legacy.source == nil)
     let measured = LiveLadder(paths, prefix: base, original: CGSize(width: 426, height: 240))
     precondition(measured.choices == [.auto, .high] && measured.source == "240p")
-    precondition(legacy.recovery(from: .high) == .standard)
-    precondition(legacy.recovery(from: .auto) == .standard)
-    precondition(legacy.upgrade(from: .standard) == .auto)
+    precondition(legacy.choices == [.auto, .high, .standard, .smooth])
+    precondition(LiveQuality.auto.file == "index.m3u8" && LiveQuality.high.file == "index.m3u8")
     paths.balanced = "live-stream/other/balanced.m3u8"
     precondition(!LiveLadder(paths, prefix: base).supports(.balanced))
     paths.balanced = base + "balanced.m3u8"
     let ladder = LiveLadder(paths, prefix: base)
-    precondition(ladder.recovery(from: .auto) == .balanced)
-    precondition(ladder.recovery(from: .high) == .balanced)
-    precondition(ladder.recovery(from: .balanced) == .standard)
-    precondition(ladder.recovery(from: .standard) == .smooth)
-    precondition(ladder.recovery(from: .smooth) == .smooth)
-    precondition(ladder.upgrade(from: .smooth) == .standard)
-    precondition(ladder.upgrade(from: .standard) == .balanced)
-    precondition(ladder.upgrade(from: .balanced) == .auto)
-    precondition(LiveLadder().recovery(from: .auto) == .auto)
+    precondition(ladder.choices == [.auto, .high, .balanced, .standard, .smooth])
+    precondition(LiveLadder().choices == [.auto, .high])
     precondition(!LiveLadder(paths, prefix: "other/").available)
     // A camera can step down while the server still lists the old lanes.
     let reducedSources: [(Int, Int, [LiveQuality])] = [
@@ -371,12 +370,6 @@ enum TrialMediaAudio { static func configurePlayback() {} }
       let reduced = LiveLadder(paths, prefix: base, original: CGSize(width: 640, height: 360))
       precondition(reduced.choices == [.auto, .high] + smaller)
       precondition(LiveQuality.allCases.filter(reduced.supports) == reduced.choices)
-      let next = smaller.first ?? .auto
-      precondition(reduced.recovery(from: .auto) == next)
-      if next != .auto {
-        precondition(reduced.recovery(from: .high) == next)
-        precondition(reduced.upgrade(from: next) == .auto)
-      }
     }
     precondition(LiveQuality.sizeLabel(width: 2304, height: 1296) == "2K")
     precondition(LiveQuality.sizeLabel(width: 1080, height: 1920) == "1080p")

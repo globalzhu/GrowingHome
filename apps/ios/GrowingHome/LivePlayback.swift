@@ -15,8 +15,8 @@ enum LiveQuality: String, CaseIterable, Identifiable {
     case .smooth: "流畅"
     }
   }
-  // Start automatic playback on the original even when the server's
-  // adaptive master would start on a smaller rendition.
+  // The regular playlist includes both one- and two-second original segments.
+  // It stays valid across capture cadence changes without a player handoff.
   var file: String { self == .auto || self == .high ? "index.m3u8" : rawValue + ".m3u8" }
   var limit: Int? {
     switch self {
@@ -28,7 +28,7 @@ enum LiveQuality: String, CaseIterable, Identifiable {
   }
   var detail: String {
     if let limit { return "最高 \(limit)p" }
-    return self == .auto ? "原画优先，卡顿时自动降低清晰度" : "播放直播源原画"
+    return self == .auto ? "原画优先，卡顿时保留画质并缓冲" : "播放直播源原画"
   }
 
   static func sizeLabel(width: Int, height: Int) -> String? {
@@ -76,31 +76,6 @@ struct LiveLadder: Equatable {
   func supports(_ mode: LiveQuality) -> Bool {
     choices.contains(mode)
   }
-
-  func recovery(from current: LiveQuality) -> LiveQuality {
-    switch current {
-    case .auto, .high: return smaller.first ?? current
-    case .balanced: return smaller.first { $0 != .balanced } ?? .high
-    case .standard, .smooth: return smaller.last ?? .high
-    }
-  }
-
-  func upgrade(from current: LiveQuality) -> LiveQuality {
-    guard let index = smaller.firstIndex(of: current), index > 0 else { return .auto }
-    return smaller[index - 1]
-  }
-}
-
-// The playback monitor samples once per second. Repeated short buffers can
-// consume most of a viewing session without ever hitting the 7 s timeout.
-struct LiveStallHistory {
-  private var recent: [Bool] = []
-
-  mutating func record(advanced: Bool) -> Bool {
-    recent.append(!advanced)
-    if recent.count > 15 { recent.removeFirst() }
-    return !advanced && recent.filter { $0 }.count >= 8
-  }
 }
 
 extension PetService.LiveRoom.Water {
@@ -130,15 +105,8 @@ final class LivePlayback: ObservableObject {
   @Published private(set) var ladder = LiveLadder()
   @Published private(set) var qualityNotice: String?
   private let defaults: UserDefaults
-  private let upgradeDelay: Duration
-  private var stableSince: ContinuousClock.Instant?
-  private var stalls = LiveStallHistory()
+  private var reconnectDelay = Duration.seconds(3)
   private var preferred = LiveQuality.auto
-  private var fastAvailable = false
-  private var fastRetryAfter: ContinuousClock.Instant?
-  private var playingFast: Bool {
-    (player?.currentItem?.asset as? AVURLAsset)?.url.lastPathComponent == "fast.m3u8"
-  }
   private var currentDirectory: URL?
   private var warmup: (player: AVPlayer, observation: AnyCancellable)?
   private var initialBuffer: AnyCancellable?
@@ -158,9 +126,8 @@ final class LivePlayback: ObservableObject {
   private var lastTime: Double?
   private var muted = true
 
-  init(defaults: UserDefaults = .standard, upgradeDelay: Duration = .seconds(15)) {
+  init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
-    self.upgradeDelay = upgradeDelay
   }
 
   func matches(_ pet: String, _ token: String) -> Bool {
@@ -178,9 +145,10 @@ final class LivePlayback: ObservableObject {
   func reportDisplay(_ source: AVPlayer, ready: Bool) {
     guard source === player, displayReady != ready else { return }
     displayReady = ready
-    stableSince = nil
-    if ready { awaitingFirstFrame = false }
-    lastProgress = .now
+    if ready && awaitingFirstFrame {
+      awaitingFirstFrame = false
+      lastProgress = .now
+    }
   }
 
   func stop() {
@@ -198,8 +166,7 @@ final class LivePlayback: ObservableObject {
     cancelSwitch()
     nextPoll = nil
     currentDirectory = nil
-    fastAvailable = false
-    fastRetryAfter = nil
+    reconnectDelay = .seconds(3)
     if qualityNotice != nil { qualityNotice = nil }
     if ladder != LiveLadder() { ladder = LiveLadder() }
     retryAfter = .distantPast
@@ -274,7 +241,6 @@ final class LivePlayback: ObservableObject {
         // A legacy server exposes just the original. All variants must share
         // its authorized directory; never play an arbitrary URL from a room.
         let prefix = String(path.dropLast("index.m3u8".count))
-        fastAvailable = room.fastPath == prefix + "fast.m3u8"
         let original = quality.limit == nil ? player?.currentItem?.presentationSize : nil
         let options = LiveLadder(room.qualities, prefix: prefix, original: original)
         if ladder != options {
@@ -289,9 +255,8 @@ final class LivePlayback: ObservableObject {
         }
         let renew = deadline.timeIntervalSinceNow < 20
         let wanted = desiredQuality(renewing: renew)
-        let changeLatency = playingFast != useFastStream(for: wanted)
-        if player == nil || (warmup == nil && (renew || quality != wanted || changeLatency)) {
-          let fresh = player == nil || renew || changeLatency
+        if player == nil || (warmup == nil && (renew || quality != wanted)) {
+          let fresh = player == nil || renew
           prepare(wanted, directory: fresh ? directory : currentDirectory ?? directory, channel: target,
                   end: fresh ? Date(timeIntervalSince1970: expires / 1000) : deadline)
         }
@@ -321,17 +286,9 @@ final class LivePlayback: ObservableObject {
   private func desiredQuality(renewing: Bool) -> LiveQuality {
     let target = ladder.supports(preferred) ? preferred : .high
     guard player != nil else { return target }
-    // Keep a working lower stream during gaps in the transcoder's window.
-    // Renewing its grant must not prematurely end a fallback either.
+    // Keep a manually chosen stream while its listing is briefly unavailable.
     if renewing && !ladder.supports(quality) { return target }
     guard ladder.available || ladder.supports(preferred), Date() >= retryAfter else { return quality }
-    if ladder.source != nil && !ladder.supports(quality) { return target }
-    if preferred == .auto && quality != .auto && quality != .high {
-      guard ladder.available, let stableSince, ContinuousClock.now - stableSince >= upgradeDelay else {
-        return quality
-      }
-      return ladder.upgrade(from: quality)
-    }
     return target
   }
 
@@ -357,39 +314,29 @@ final class LivePlayback: ObservableObject {
     if switching != nil { switching = nil }
   }
 
-  private func useFastStream(for mode: LiveQuality) -> Bool {
-    guard fastAvailable, mode == .auto || mode == .high else { return false }
-    guard let fastRetryAfter else { return true }
-    // A recovered stream must also show sustained progress before retrying.
-    return .now >= fastRetryAfter && stableSince.map { .now - $0 >= upgradeDelay } == true
-  }
-
   private func prepare(_ mode: LiveQuality, directory: URL, channel: String, end: Date,
                        recovering: Bool = false) {
     // A direct repair replaces only the visible item. A muted switch may
     // still be waiting for its own first frame and has its own timeout.
     if !recovering { cancelSwitch() }
-    let fast = !recovering && useFastStream(for: mode)
     if !recovering, let player, player.currentItem?.status != .failed,
-       directory == currentDirectory, end == deadline, mode.file == quality.file, fast == playingFast {
+       directory == currentDirectory, end == deadline, mode.file == quality.file {
       // A preference change between 原画 and 自动 needs no second connection.
       quality = mode
       if mode == preferred { qualityNotice = nil }
       return
     }
-    let item = AVPlayerItem(url: directory.appendingPathComponent(fast ? "fast.m3u8" : mode.file))
-    // The short playlist publishes the same original bytes every second.
-    // Start three segments back, keeping room for every available download.
-    // Legacy streams, transcodes and recovery keep the larger safety margin.
-    item.configuredTimeOffsetFromLive = CMTime(seconds: fast ? 3 : 8, preferredTimescale: 600)
+    let item = AVPlayerItem(url: directory.appendingPathComponent(mode.file))
+    // Keep an eight-second reserve even when the camera publishes every
+    // second. The same original bytes are available on the longer playlist.
+    item.configuredTimeOffsetFromLive = CMTime(seconds: 8, preferredTimescale: 600)
     item.preferredForwardBufferDuration = 8
     item.automaticallyPreservesTimeOffsetFromLive = true
     let next = AVPlayer(playerItem: item)
     next.automaticallyWaitsToMinimizeStalling = true
     next.isMuted = true
     if player == nil || recovering {
-      // Stop fetching a broken stream instead of competing with it for
-      // bandwidth. A failed replacement can itself step down on the next check.
+      // A broken stream must stop fetching before its replacement starts.
       install(next, mode: mode, directory: directory, channel: channel, end: end)
       return
     }
@@ -424,7 +371,6 @@ final class LivePlayback: ObservableObject {
         } else {
           next.pause()
           next.replaceCurrentItem(with: nil)
-          if fast { self.fastRetryAfter = .now.advanced(by: .seconds(60)) }
           if mode != self.quality {
             self.retryAfter = Date().addingTimeInterval(30)
             self.qualityNotice = "暂时无法切换，已保留当前画质"
@@ -441,42 +387,29 @@ final class LivePlayback: ObservableObject {
     let now = ContinuousClock.now
     let moving = player.timeControlStatus == .playing && time.isFinite &&
       lastTime.map { time > $0 + 0.05 } == true
-    let advanced = displayReady && moving
-    if advanced {
+    if displayReady && moving {
       lastProgress = now
       checkingHandoff = false
-      if stableSince == nil { stableSince = now }
-    } else {
-      stableSince = nil
+      reconnectDelay = .seconds(3)
     }
-    let repeatedStalls = preferred == .auto && !awaitingFirstFrame && lastTime != nil &&
-      stalls.record(advanced: advanced)
     lastTime = time
     let failed = player.currentItem?.status == .failed
-    // A slow short playlist does not imply the link cannot sustain 2K.
-    // Restore the full reserve at the same resolution before stepping down.
-    if playingFast, warmup == nil,
-       failed || repeatedStalls || now - lastProgress >= .seconds(awaitingFirstFrame ? 5 : 2) {
-      fastRetryAfter = now.advanced(by: .seconds(60))
-      prepare(quality, directory: currentDirectory, channel: channel, end: deadline, recovering: true)
-      return
-    }
     // The standby already decoded this stream. If its clock keeps moving
     // but the room lost video during the handoff, bind a fresh item directly
-    // to the room once before treating the stream as too slow.
+    // to the room once, even during a second switch.
     if checkingHandoff, !displayReady, !failed, moving, now - lastProgress >= .seconds(2) {
       prepare(quality, directory: currentDirectory, channel: channel, end: deadline, recovering: true)
       return
     }
-    // With no lighter stream, allow a slow first buffer to finish. Once
-    // video has appeared, a later stall still uses the normal deadline.
-    let wanted = ladder.recovery(from: quality)
-    let slowStart = awaitingFirstFrame && (quality == wanted || !ladder.available)
-    let timeout: Duration = failed ? .seconds(3) : .seconds(slowStart ? 14 : 7)
-    let canStepDown = wanted != quality && wanted != .high
-    guard warmup == nil, now - lastProgress >= timeout || (canStepDown && repeatedStalls) else { return }
-    retryAfter = preferred == .auto ? .distantPast : Date().addingTimeInterval(45)
-    if preferred != .auto && quality != wanted { qualityNotice = "连接不稳，暂用" + wanted.title }
+    // Let AVPlayer buffer through transient gaps. A moving audio clock with
+    // no visible picture is different from a first segment still downloading.
+    let patience: Duration = awaitingFirstFrame && !moving ? .seconds(14) : .seconds(7)
+    let timeout = failed ? reconnectDelay : max(patience, reconnectDelay)
+    guard warmup == nil, now - lastProgress >= timeout else { return }
+    // Reopen the same rendition, backing off until actual video advances.
+    // Only an unavailable manual choice needs to return to the original.
+    reconnectDelay = min(.seconds(14), timeout * 2)
+    let wanted = ladder.supports(quality) ? quality : .high
     prepare(wanted, directory: currentDirectory, channel: channel, end: deadline, recovering: true)
   }
 
@@ -532,21 +465,18 @@ final class LivePlayback: ObservableObject {
     if mode == preferred || (mode == .high && !ladder.supports(preferred)) {
       if qualityNotice != nil { qualityNotice = nil }
     }
-    if preferred == .auto && mode != .auto { qualityNotice = "连接不稳，暂用" + mode.title }
     deadline = end
     lastTime = nil
-    stalls = LiveStallHistory()
     displayReady = false
     checkingHandoff = warmed
-    stableSince = nil
     awaitingFirstFrame = true
     lastProgress = .now
     next.isMuted = muted
     player = next
-    if playingFast { fastRetryAfter = nil }
     previous?.replaceCurrentItem(with: nil)
     next.play()
-    if !warmed { observeStartup(next) }
+    // After a stall, honour the system's buffering decision unconditionally.
+    if !warmed && previous == nil { observeStartup(next) }
     expiry = Task { [weak self] in
       do { try await Task.sleep(for: .seconds(max(0, end.timeIntervalSinceNow))) }
       catch { return }

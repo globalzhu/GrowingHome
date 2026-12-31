@@ -1,6 +1,6 @@
 """Relay a unit camera to its HTTPS ingest endpoint. Requires Python 3 and FFmpeg."""
 from collections import deque
-from concurrent.futures import Future, ThreadPoolExecutor, wait
+from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout, wait
 from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timedelta, timezone
 import http.client
@@ -293,7 +293,7 @@ class SegmentUpload:
                 response = self.connection.getresponse()
                 response.read()
                 status = response.status
-            except (socket.timeout, TimeoutError):
+            except (socket.timeout, TimeoutError, FutureTimeout):
                 self.close()
                 raise TimeoutError("Upload timed out") from None
             except (OSError, http.client.HTTPException):
@@ -315,6 +315,7 @@ def make_uploader(config, fixture):
 
 
 class StagedSegment(NamedTuple):
+    uploader: SegmentUpload
     suffix: str
     body: bytes
     started: float
@@ -322,66 +323,90 @@ class StagedSegment(NamedTuple):
     job: Future
 
 
-class OrderedVideo:
-    """Overlap two slow direct uploads without publishing out of order."""
-    recovery_segments = 4
+# At most three seconds of lookahead. Only one body can finish at a time.
+UPLOAD_SLOTS = 4
 
-    def __init__(self, first, second, playlist, seconds=2):
-        self.active, self.spare = first, second
+
+class OrderedVideo:
+    """Pre-send contiguous bodies, authorizing only the head to finish."""
+
+    def __init__(self, first, second, playlist, seconds=2, *extra):
+        self.connections = (first, second, *extra)
+        self.active = first
+        self.available = deque(self.connections[1:])
         self.playlist = playlist
+        self.offset = 0
         self.seconds = seconds
-        self.worker = ThreadPoolExecutor(max_workers=2)
-        self.pending = self.cancelled = None
+        self.worker = ThreadPoolExecutor(max_workers=len(self.connections))
+        self.pending = deque()
+        self.cancelled = []
         self.serial = 1  # Require one successful PUT before overlapping.
+        self.window = 1
+        self.limit = len(self.connections)
         self.started = 0.0
 
     def discard(self):
-        if self.pending:
-            self.cancelled = self.pending.job
-            self.pending.release.set_result(False)
-            self.pending = None
+        while self.pending:
+            part = self.pending.popleft()
+            part.release.set_result(False)
+            self.cancelled.append(part)
+
+    def switch(self, playlist):
+        self.discard()
+        self.window = self.serial = 1
+        self.playlist = playlist
+        # Aligned encoders share the same local sequence and PTS. Leave
+        # one unused wire number to signal a decoder change to the server.
+        self.offset += 1
 
     def close(self):
         self.discard()
         self.worker.shutdown()
-        self.active.close()
-        self.spare.close()
+        for connection in self.connections:
+            connection.close()
 
     def put(self, suffix, body, kind, *, timeout=5):
         self.started = time.monotonic()
         try:
-            if self.pending and (self.pending.suffix != suffix or self.pending.body != body):
-                # The live window moved on. Never commit a stale prefix.
+            if self.pending and (self.pending[0].suffix != suffix or self.pending[0].body != body):
                 self.discard()
+            # A cancelled worker may still be writing. Do not reuse its
+            # connection until it has seen the gate and closed the socket.
+            for part in self.cancelled.copy():
+                if part.job.done():
+                    self.cancelled.remove(part)
+                    self.available.append(part.uploader)
             if self.pending:
-                self.active, self.spare = self.spare, self.active
-                self.started, job = self.pending.started, self.pending.job
-                self.pending.release.set_result(True)
-                self.pending = None
-            elif self.serial or timeout != 5 or (self.cancelled and not self.cancelled.done()):
-                # After a failed PUT at the floor, allow one slower ACK to
-                # restore keep-alive. Leave the short same-segment retry alone.
-                if self.serial == self.recovery_segments and timeout == 5:
+                part = self.pending.popleft()
+                self.available.append(self.active)
+                self.active = part.uploader
+                self.started, job = part.started, part.job
+                part.release.set_result(True)
+            elif self.serial or timeout != 5 or not self.available:
+                if self.serial == 4 and timeout == 5:
                     timeout = 8
                 self.active.put(suffix, body, kind, timeout=timeout)
                 self.serial = max(0, self.serial - 1)
+                self.window = min(2, self.limit)
                 return
             else:
                 job = self.worker.submit(self.active.put, suffix, body, kind)
-            self.stage_next(job, int(suffix[1:].split("?")[0]))
+            self.stage_next(job, int(suffix[1:].split("?")[0]) - self.offset)
             job.result()
+            self.window = min(self.limit, self.window + 1)
         except OSError:
             self.discard()
-            self.serial = self.recovery_segments
+            self.serial = 1 if self.seconds == 1 else 4
             raise
 
     def stage_next(self, job, seq):
-        # FFmpeg renames each closed segment into place, then updates the
-        # manifest. Read only its immediate successor, never a backlog.
-        while not wait([job], timeout=.1).done:
+        # Only read files atomically published by FFmpeg. A backlog beyond
+        # the catch-up window must go through the normal live-edge selection.
+        while self.available and len(self.pending) < self.window - 1 and not wait([job], timeout=.05).done:
             try:
-                segment = next_segment(self.playlist.read_text(), seq, self.seconds)
-                if not segment or segment[1] != seq + 1:
+                last = seq + len(self.pending)
+                segment = next_segment(self.playlist.read_text(), last, self.seconds)
+                if not segment or segment[1] != last + 1:
                     continue
                 duration, number = segment
                 body = self.playlist.with_name(f"part-{number}.ts").read_bytes()
@@ -389,12 +414,12 @@ class OrderedVideo:
                 return  # Optional staging must not invalidate the active PUT.
             if not body or job.done():
                 return
-            suffix = f"/{number}?duration={duration}"
+            suffix = f"/{number + self.offset}?duration={duration}"
             gate = Future()
             start = time.monotonic()
-            task = self.worker.submit(self.spare.put, suffix, body, "video/mp2t", release=gate)
-            self.pending = StagedSegment(suffix, body, start, gate, task)
-            return
+            uploader = self.available.popleft()
+            task = self.worker.submit(uploader.put, suffix, body, "video/mp2t", release=gate)
+            self.pending.append(StagedSegment(uploader, suffix, body, start, gate, task))
 
 
 def send_snapshot(ffmpeg, uploader, suffix, body):
@@ -448,7 +473,31 @@ def profile_kbps(config):
     return int(config.get("max_video_kbps", 1600)) + audio_kbps(config)
 
 
-def encoding_args(config, overlay=""):
+def video_filters(config, overlay):
+    width = int(config.get("max_video_width", 1280))
+    # Avoid duplicating frames from e.g. 15 fps cameras. The fallback covers
+    # sources without a usable nominal rate. Keep the existing 20 fps ceiling.
+    # Resolve the actual camera dimensions on connection, including substreams.
+    # Never enlarge an HD source just because a higher ceiling was requested.
+    filters = ("fps='if(between(source_fps,5,20),source_fps,20)',"
+               f"scale='min({width},iw)':'min(1296,ih)':force_original_aspect_ratio=decrease:"
+               "force_divisible_by=2:flags=lanczos")
+    enhancement = config.get("video_enhancement", False)
+    if enhancement == "natural":
+        # Suppress small fluctuations before stretching the edges. Use
+        # auto-variance AQ to retain moving texture within the same VBV cap.
+        filters += ",hqdn3d=2:2:3:3"
+    elif enhancement is not False:
+        raise ValueError("Expected video_enhancement to be false or 'natural'")
+    lens = config.get("lens_correction", False)
+    if lens == "moderate":
+        filters += "," + TANK_LENS
+    elif lens is not False:
+        raise ValueError("Expected lens_correction to be false or 'moderate'")
+    return filters + overlay
+
+
+def encoding_args(config, overlay="", *, track=None, start=None):
     seconds = segment_seconds(config)
     bitrate = int(config.get("max_video_kbps", 1600))
     width = int(config.get("max_video_width", 1280))
@@ -470,28 +519,15 @@ def encoding_args(config, overlay=""):
         else:
             audio = ["-map", "0:a:0?"]
         audio += ["-c:a", "aac", "-ac", "1", "-ar", "48000", "-b:a", f"{audio_kbps(config)}k"]
-    # Avoid duplicating frames from e.g. 15 fps cameras. The fallback covers
-    # sources without a usable nominal rate. Keep the existing 20 fps ceiling.
-    # Resolve the actual camera dimensions on connection, including substreams.
-    # Never enlarge an HD source just because a higher ceiling was requested.
-    filters = ("fps='if(between(source_fps,5,20),source_fps,20)',"
-               f"scale='min({width},iw)':'min(1296,ih)':force_original_aspect_ratio=decrease:"
-               "force_divisible_by=2:flags=lanczos")
-    enhancement = config.get("video_enhancement", False)
-    quality = []
-    if enhancement == "natural":
-        # Suppress small fluctuations before stretching the edges. Use
-        # auto-variance AQ to retain moving texture within the same VBV cap.
-        filters += ",hqdn3d=2:2:3:3"
-        quality = ["-aq-mode", "2"]
-    elif enhancement is not False:
-        raise ValueError("Expected video_enhancement to be false or 'natural'")
-    lens = config.get("lens_correction", False)
-    if lens == "moderate":
-        filters += "," + TANK_LENS
-    elif lens is not False:
-        raise ValueError("Expected lens_correction to be false or 'moderate'")
-    filters += overlay
+    quality = ["-aq-mode", "2"] if config.get("video_enhancement") == "natural" else []
+    numbering = ["-hls_start_number_source", "epoch_us"]
+    directory = ""
+    if track is not None:
+        video = ["-map", f"[v{track}]"]
+        numbering = ["-start_number", str(start)]
+        directory = f"{track}/"
+    else:
+        video = ["-map", "0:v:0", "-filter_threads", "2", "-vf", video_filters(config, overlay)]
     # Bound keyframe bursts for uploads. CRF allows the much
     # cheaper static scenes to stay well below the ceiling without padding.
     capped = config.get("adaptive_video") is True or width > 1280 or bitrate > 3200
@@ -499,21 +535,41 @@ def encoding_args(config, overlay=""):
     # Give the periodic IDR more space at low rates without filling the
     # larger VBV on startup or introducing B-frames / lookahead latency.
     low_rate = config.get("adaptive_video") is True and width <= 854 and bitrate <= 280
-    if low_rate:
+    compact = track is not None and width <= 1280 and bitrate <= 650
+    if low_rate or compact:
         buffer = bitrate
-        quality += ["-x264-params", "vbv-init=0.5"]
+        quality += ["-x264-params", "vbv-init=0.3" if compact and bitrate > 144 else "vbv-init=0.5"]
     # Time-based IDRs keep boundaries independent of source fps. Retain
     # eight seconds locally so a late PUT can still be followed in order.
-    return ["-map", "0:v:0", *audio, "-filter_threads", "2", "-vf", filters,
-            "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "medium" if low_rate else "veryfast", *quality,
+    return [*video, *audio,
+            "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "medium" if low_rate or compact else "veryfast", *quality,
             "-tune", "zerolatency", "-threads", "2", "-g", str(20 * seconds), "-sc_threshold", "0",
             "-force_key_frames", f"expr:gte(t,n_forced*{seconds})", "-forced-idr", "1",
             "-crf", "22" if bitrate <= 1600 or capped else "20",
             "-maxrate", f"{bitrate}k", "-bufsize", f"{buffer}k",
             "-f", "hls", "-hls_time", str(seconds), "-hls_list_size", str(8 // seconds),
             "-hls_flags", "delete_segments+temp_file+omit_endlist",
-            "-hls_start_number_source", "epoch_us", "-hls_segment_filename",
-            "part-%d.ts", "live.m3u8"]
+            *numbering, "-hls_segment_filename", directory + "part-%d.ts", directory + "live.m3u8"]
+
+
+def aligned_encoding_args(profiles, overlay, root):
+    # One camera, one clock and one expensive full-resolution filter chain.
+    # Every muxer starts at the same sequence and cuts at the same IDRs.
+    widths = {}
+    for i, profile in enumerate(profiles):
+        widths.setdefault(int(profile.get("max_video_width", 1280)), []).append(f"[v{i}]")
+        (root / str(i)).mkdir()
+    branches = "".join(f"[w{w}]" for w in widths)
+    graph = [f"[0:v:0]{video_filters(profiles[0], overlay)},split={len(widths)}{branches}"]
+    for width, outputs in widths.items():
+        # Keep the water label and tank geometry identical on every branch.
+        shrink = "" if width == max(widths) else f"scale='min(iw,{width})':-2:flags=bicubic,"
+        graph.append(f"[w{width}]{shrink}split={len(outputs)}" + "".join(outputs))
+    args = ["-filter_complex_threads", "4", "-filter_complex", ";".join(graph)]
+    start = time.time_ns() // 1000
+    for i, profile in enumerate(profiles):
+        args.extend(encoding_args(profile, track=i, start=start))
+    return args
 
 
 def next_segment(playlist, last, seconds=2):
@@ -530,13 +586,13 @@ def next_segment(playlist, last, seconds=2):
 
 
 class AdaptiveVideo:
-    """Step down on congestion. Reopen the encoder only at a closed segment boundary."""
+    """Prefer the best sustainable picture, switching only at closed boundaries."""
     def __init__(self, config):
         width = int(config.get("max_video_width", 1280))
         kbps = int(config.get("max_video_kbps", 1600))
         self.backup_rtsp = None
         self.on_backup = False
-        self.short_emergency = False
+        self.aligned = config.get("direct_ingest") is True and segment_seconds(config) == 1
         self.primary_wait = 20
         if config.get("fallback_stream"):
             camera = parse.urlsplit(config.get("rtsp", ""))
@@ -548,14 +604,16 @@ class AdaptiveVideo:
         # A link with high per-request overhead can still sustain the full
         # picture. Halve the request rate before reducing resolution, and
         # recover the picture before trying short fragments again.
-        if segment_seconds(config) == 1:
+        if not self.aligned and segment_seconds(config) == 1:
             previous["short_segments"] = False
             self.profiles.append(previous)
         # A slow uplink does not mean the local camera is slow. Downsample
         # stream1 locally; a small stream2 would cap every reduced profile.
         self.first_reduced = len(self.profiles)
         floor = 144 if microphone_path(config) else 128
-        for limit, rate in ((1280, 1300), (1280, 560), (854, 280), (854, floor)):
+        ladder = ((1280, 650), (1280, 280), (854, floor)) if self.aligned else (
+            (1280, 1300), (1280, 560), (854, 280), (854, floor))
+        for limit, rate in ladder:
             candidate = dict(previous, max_video_width=min(width, limit), max_video_kbps=min(kbps, rate))
             if candidate != previous:
                 self.profiles.append(candidate)
@@ -565,13 +623,12 @@ class AdaptiveVideo:
         self.base_cooldowns = [20 if i < self.first_reduced else 10 for i in range(len(self.profiles) - 1)]
         self.cooldowns = self.base_cooldowns.copy()
         self.probing = False
+        self.shared_limit = False
         self.reset()
 
     @property
     def current(self):
         profile = self.profiles[self.level]
-        if self.short_emergency:
-            profile = dict(profile, short_segments=True)
         return dict(profile, rtsp=self.backup_rtsp) if self.on_backup else profile
 
     def source_interrupted(self):
@@ -591,6 +648,8 @@ class AdaptiveVideo:
         self.first_ack = None
         self.stable = 0.0
         self.load = None
+        self.previous_upload = None
+        self.clear_seconds = 0.0
 
     def lower(self, reason, *, target=None):
         level = self.level + 1 if target is None else target
@@ -607,27 +666,30 @@ class AdaptiveVideo:
 
     def error(self, elapsed=0):
         self.retried = True
+        if self.aligned:
+            # The next smaller fragment is already available on this clock.
+            # Don't drop all the way to emergency for one lost ACK.
+            if elapsed < 4:
+                return False
+            target = len(self.profiles) - 1 if elapsed >= 9 else None
+            return self.lower("prolonged upload failure", target=target)
         # Count time since the first failed PUT, including retry delays. A
         # short reconnect can stay at full quality. After four seconds
         # leave time to reopen RTSP before the channel expires at 18 seconds.
-        if elapsed >= 4 and self.lower("prolonged upload failure", target=len(self.profiles) - 1):
-            return True
-        # Even the smallest two-second body can time out on a cold link.
-        # Try smaller requests once, only on channels supporting short HLS.
-        if (elapsed >= 12 and not self.short_emergency and self.level >= self.first_reduced
-                and self.current.get("direct_ingest") is True
-                and segment_seconds(self.profiles[0]) == 1):
-            self.short_emergency = True
-            self.reset()
-            print("video upload still failing; using one-second emergency segments", file=sys.stderr, flush=True)
-            return True
-        return False
+        return elapsed >= 4 and self.lower("prolonged upload failure", target=len(self.profiles) - 1)
 
     def recovery_level(self):
-        # The two lowest profiles have the same picture size. Avoid an extra
-        # camera reconnect when even scaling the entire smoothed upload cost
-        # (including fixed overhead) leaves 40% headroom at the larger size.
         step = self.level - 1
+        if self.aligned:
+            # Only skip an intermediate rate on clear evidence of headroom.
+            while step and self.cooldowns[step - 1] == self.base_cooldowns[step - 1]:
+                growth = profile_kbps(self.profiles[step - 1]) / profile_kbps(self.profiles[self.level - 1])
+                if self.load * growth >= .55:
+                    break
+                step -= 1
+            return step
+        # Legacy profiles have two rates at the lowest picture size. Avoid
+        # a camera reconnect when the larger size has 40% headroom.
         higher = step - 1
         if (higher >= self.first_reduced
                 and self.current["max_video_width"] == self.profiles[step]["max_video_width"]
@@ -642,13 +704,25 @@ class AdaptiveVideo:
         # A slow encoder can fall behind even when every PUT is fast. Compare
         # elapsed wall time to published media time, allowing small clock skew.
         self.lag = max(0.0, self.lag + gap - seconds * (1 + skipped) * 1.03)
-        slow = upload > seconds * .85 or gap > seconds * 1.6 or self.lag > 3
+        # Direct one-second senders can have several bodies in flight. A
+        # two-second PUT with one ACK per second is still real-time video.
+        slots = UPLOAD_SLOTS if self.aligned else 1
+        slow = upload > seconds * slots * .85 or gap > seconds * 1.6 or self.lag > 3
+        # When adding one concurrent body nearly doubles the PUT time and
+        # ACKs fall behind, the connections are competing for the same link.
+        # Stop adding traffic before the six-second catch-up window closes.
+        competing = (self.aligned and self.previous_upload is not None and self.previous_upload > 1.1 and gap > 2.4
+                     and upload > 2.4 and upload > self.previous_upload * 1.5)
+        self.previous_upload = upload
         # Use media seconds for both pressure and recovery. Halving the
         # segment duration must not also halve the tolerance for jitter.
         cost = 2 if skipped else 1 if slow or self.retried else -1
         self.pressure = min(8.0, max(0.0, self.pressure + cost * seconds))
+        if competing or (self.aligned and self.pressure >= 2 and self.lag > 2.25 and upload > 3.4):
+            self.pressure = max(4, self.pressure)
+            self.shared_limit = True
         self.retried = False
-        if self.pressure >= 8:
+        if self.pressure >= (4 if self.aligned else 8):
             if self.lower("sustained capture or upload delay"):
                 return True
             # Already at the floor. Keep the pressure signal but assess
@@ -669,6 +743,11 @@ class AdaptiveVideo:
         if now - self.first_ack >= 30:
             self.primary_wait = 20
         healthy = not self.pressure and self.lag <= 1
+        if self.shared_limit:
+            # A past outage must not disable parallel uploads indefinitely.
+            self.clear_seconds = self.clear_seconds + min(seconds, gap) if healthy else 0.0
+            if self.clear_seconds >= 90:
+                self.shared_limit = False
         promote = False
         if self.level:
             # Reserve up to 200 ms of fixed request time. Include changes
@@ -677,7 +756,10 @@ class AdaptiveVideo:
             factor = profile_kbps(target) / profile_kbps(self.current)
             fixed = min(upload, .2)
             next_seconds = segment_seconds(target)
-            projected = fixed / next_seconds + (upload - fixed) * factor / seconds
+            # Reserve capacity for the next ACK and bursts. After contention,
+            # require headroom even at the measured single-connection rate.
+            capacity = 1 if self.shared_limit else min(2, slots)
+            projected = (fixed / next_seconds + (upload - fixed) * factor / seconds) / capacity
             weight = .8 ** (seconds / 2)
             self.load = projected if self.load is None else weight * self.load + (1 - weight) * projected
             # Accumulate confirmed media time. An isolated spike costs a
@@ -697,7 +779,7 @@ class AdaptiveVideo:
             self.probing = False
         if promote:
             self.level = self.recovery_level()
-            self.short_emergency = False
+            self.shared_limit = False
             self.probing = True
             self.reset()
             print(f"video stable; limit={self.current.get('max_video_kbps', 1600)}k", file=sys.stderr, flush=True)
@@ -716,6 +798,7 @@ def stop_encoder(proc):
 
 def relay(config, fixture=None, adaptive=None, snapshots=None):
     seconds = segment_seconds(config)
+    aligned = adaptive is not None and adaptive.aligned
     video = make_uploader(config, fixture)
     if fixture:
         source = ["-re", "-stream_loop", "-1", "-i", str(Path(fixture).resolve())]
@@ -739,8 +822,10 @@ def relay(config, fixture=None, adaptive=None, snapshots=None):
                 font = Path(config["water_font"]).resolve(strict=True)
                 Path(root, "overlay-font").symlink_to(font)
                 overlay += ":fontfile=overlay-font"
+        outputs = (aligned_encoding_args(adaptive.profiles, overlay, Path(root)) if aligned
+                   else encoding_args(config, overlay))
         args = [config.get("ffmpeg", "ffmpeg"), "-nostdin", "-loglevel", "error",
-                "-threads", "2", *source, *(PCM_INPUT if mic else []), *encoding_args(config, overlay)]
+                "-threads", "2", *source, *(PCM_INPUT if mic else []), *outputs]
         # FFmpeg error output can contain camera credentials.
         proc = subprocess.Popen(args, cwd=root, stdin=mic.stdin if mic else None,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -753,15 +838,25 @@ def relay(config, fixture=None, adaptive=None, snapshots=None):
         try:
             last = -1
             playlist = Path(root, "live.m3u8")
-            if (adaptive and config.get("direct_ingest") is True
-                    and (seconds == 2 or adaptive.short_emergency)
+            if aligned:
+                playlist = Path(root, str(adaptive.level), "live.m3u8")
+                extra = [make_uploader(config, fixture) for _ in range(UPLOAD_SLOTS - 2)]
+                video = OrderedVideo(video, make_uploader(config, fixture), playlist, seconds, *extra)
+            elif (adaptive and config.get("direct_ingest") is True and seconds == 2
                     and int(config.get("max_video_kbps", 1600)) <= 144):
                 video = OrderedVideo(video, make_uploader(config, fixture), playlist, seconds)
             manifest = ""
             last_change = last_report
             retry_delay = .25
             next_label = last_report + .5
+            level = adaptive.level if aligned else None
             while proc.poll() is None:
+                if aligned and level != adaptive.level:
+                    level = adaptive.level
+                    config = adaptive.current
+                    playlist = Path(root, str(level), "live.m3u8")
+                    video.switch(playlist)
+                    manifest = ""
                 if mic and not mic.worker.is_alive():
                     print("ESP32 audio pipe stopped; restarting capture", file=sys.stderr, flush=True)
                     return
@@ -792,8 +887,15 @@ def relay(config, fixture=None, adaptive=None, snapshots=None):
                 duration, seq = segment
                 started = now
                 try:
-                    body = Path(root, f"part-{seq}.ts").read_bytes()
-                    suffix = f"/{seq}?duration={duration}"
+                    body = playlist.with_name(f"part-{seq}.ts").read_bytes()
+                    wire_seq = seq + video.offset if aligned else seq
+                    suffix = f"/{wire_seq}?duration={duration}"
+                    if aligned:
+                        # Keep one body on a saturated shared link until
+                        # caught up. Allow a second for normal RTT overlap.
+                        video.limit = UPLOAD_SLOTS
+                        if adaptive.shared_limit:
+                            video.limit = 1 if next_segment(manifest, seq, seconds) else 2
                     try:
                         video.put(suffix, body, "video/mp2t")
                     except (socket.timeout, TimeoutError):
@@ -813,7 +915,15 @@ def relay(config, fixture=None, adaptive=None, snapshots=None):
                     if failure_start is None:
                         failure_start = started
                     if adaptive and adaptive.error(time.monotonic() - failure_start):
-                        return True
+                        if not aligned:
+                            return True
+                        # A timed-out PUT may have been published. Do not
+                        # replay its timestamp under the new wire number.
+                        if last_ack is not None:
+                            skipped += seq - last
+                        last = seq
+                        retry_delay = .25
+                        continue
                     time.sleep(retry_delay)
                     # A PUT may already have spent five seconds timing out.
                     # Bound additional backoff to two seconds in either mode.
@@ -829,8 +939,14 @@ def relay(config, fixture=None, adaptive=None, snapshots=None):
                 upload = now - started
                 gap = now - last_ack if last_ack is not None else 0
                 missing = seq - last - 1 if last_ack is not None else 0
-                if adaptive and adaptive.ack(now, float(duration), upload, gap, missing):
-                    return True
+                if adaptive:
+                    backup = adaptive.on_backup
+                    # Preserve the full outage in diagnostics. Its duration
+                    # has already informed the previous profile's downgrade.
+                    sample_gap = 0 if aligned and adaptive.first_ack is None else gap
+                    if adaptive.ack(now, float(duration), upload, sample_gap, missing):
+                        if not aligned or backup != adaptive.on_backup:
+                            return True
                 max_gap = max(max_gap, gap)
                 max_upload = max(max_upload, upload)
                 skipped += missing
@@ -839,7 +955,7 @@ def relay(config, fixture=None, adaptive=None, snapshots=None):
                 last_ack = now
                 last = seq
                 sent += 1
-                if last % (6 // seconds) == 0:
+                if wire_seq % (6 // seconds) == 0:
                     snapshots(suffix, body)
                 if now - last_report >= 30:
                     kbps = 8 * sent_bytes / max(1, media_seconds) / 1000

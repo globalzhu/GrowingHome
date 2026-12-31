@@ -38,16 +38,15 @@ with tempfile.TemporaryDirectory() as work:
                     "-f", "hls", "-hls_time", "2", "running.m3u8"], cwd=stream, check=True)
 
     subprocess.run([os.getenv("FFMPEG", "ffmpeg"), "-v", "error", "-f", "lavfi",
-                    "-i", "smptebars=size=2304x1296:rate=15", "-t", "20", "-c:v", "libx264",
+                    "-i", "smptebars=size=2304x1296:rate=15", "-t", "40", "-c:v", "libx264",
                     "-preset", "ultrafast", "-threads", "3", "-g", "15", "-f", "hls",
                     "-hls_time", "1", "fast.m3u8"], cwd=stream, check=True)
 
     class Handler(SimpleHTTPRequestHandler):
-        fast_start = None
+        short_source = True
         extensions_map = {".ts": "video/mp2t"}
         started = None
         first_media = None
-        smooth_start = None
 
         def __init__(self, *args):
             super().__init__(*args, directory=work)
@@ -63,22 +62,13 @@ with tempfile.TemporaryDirectory() as work:
                     Handler.first_media = self.path
                 elif self.path != Handler.first_media and shutdown.wait(1.2):
                     return
-            if "/camera/smooth" in self.path and self.path.endswith(".ts"):
-                # Keep playlists current, but delay the first playable media
-                # beyond the usual seven-second stall deadline.
-                if Handler.smooth_start is None:
-                    Handler.smooth_start = time.monotonic() + 8
-                shutdown.wait(max(0, Handler.smooth_start - time.monotonic()))
             if self.path.endswith(".m3u8"):
                 name = Path(self.path).stem
                 # A manual switch times out while the visible picture stays healthy.
-                # During the outage, restore the higher lanes only once the player
-                # has requested media at the lowest step.
-                degraded = outage and Handler.smooth_start is None
-                if (not outage and name == "smooth") or (degraded and name in ("balanced", "standard")):
+                if not outage and name == "smooth":
                     shutdown.wait(12)
                     return
-                if degraded and name == "index":
+                if outage and name == "index":
                     name = "audio"
                 elif name == "auto":
                     name = "balanced"  # Distinguish the old default from the 2K source.
@@ -90,15 +80,14 @@ with tempfile.TemporaryDirectory() as work:
                 if "/running/" in self.path:
                     name, end = "running", 7
                 seconds = 2
-                if name == "fast":
-                    # A rolling one-second source freezes after six updates.
-                    if Handler.fast_start is None:
-                        Handler.fast_start = time.monotonic()
-                    seconds = 1
-                    end = 14 + min(6, int(time.monotonic() - Handler.fast_start))
+                if Handler.short_source and name == "index":
+                    # The ordinary list carries the same one-second originals
+                    # while keeping its two-second target across cadence changes.
+                    name, seconds = "fast", 1
+                    end = 14 + int(time.monotonic() - Handler.started)
                 first = max(0, end - 14 // seconds)
                 prefix = "../camera/" if outage or name == "running" else ""
-                data = (f"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:{seconds}\n#EXT-X-MEDIA-SEQUENCE:{first}\n" +
+                data = (f"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:{first}\n" +
                         "".join(f"#EXTINF:{seconds}.000,\n{prefix}{name}{n}.ts\n" for n in range(first, end))).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/vnd.apple.mpegurl")
@@ -113,9 +102,10 @@ with tempfile.TemporaryDirectory() as work:
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            Handler.started = time.monotonic() - 12
+            Handler.started = time.monotonic()
             subprocess.run([check, str(server.server_port), "--fast"], check=True, timeout=35)
             Handler.started = None
+            Handler.short_source = False
             subprocess.run([check, str(server.server_port)], check=True, timeout=timeout)
         finally:
             shutdown.set()

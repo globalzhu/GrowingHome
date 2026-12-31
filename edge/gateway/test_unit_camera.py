@@ -389,6 +389,50 @@ class OrderedVideoTests(unittest.TestCase):
         self.assert_discarded()
         self.assertFalse(self.committed)
 
+    def test_one_second_window_is_bounded_and_cancels_on_profile_switch(self):
+        self.close()
+        self.manifest.write_text("")
+        for seq in range(5, 10):
+            self.manifest.with_name(f"part-{seq}.ts").write_bytes(bytes([seq]))
+        staged = {}
+        barrier = threading.Barrier(4, timeout=3)
+        committed = []
+
+        def send(suffix, body, kind, *, timeout=5, release=None):
+            if release is not None:
+                staged[body[0]] = release
+                barrier.wait()
+                if not release.result(timeout=3):
+                    raise ConnectionAbortedError()
+            elif body[0] == 4:
+                barrier.wait()
+            committed.append((suffix, body[0]))
+
+        connections = [Mock() for _ in range(4)]
+        for conn in connections:
+            conn.put.side_effect = send
+        self.video = camera.OrderedVideo(*connections[:2], self.manifest, 1, *connections[2:])
+        for seq in range(1, 4):
+            self.video.put(f"/{seq}?duration=1.000", bytes([seq]), "video/mp2t")
+            self.assertEqual(self.video.window, seq + 1)
+        self.manifest.write_text(playlist(*range(4, 10), seconds=1))
+        for seq in range(4, 6):
+            self.video.put(f"/{seq}?duration=1.000", bytes([seq]), "video/mp2t")
+        self.assertEqual(sorted(staged), [5, 6, 7])
+        self.assertTrue(staged[5].result(timeout=1))
+        self.assertFalse(staged[6].done() or staged[7].done())
+        # One discontinuity on the wire. No repeated or skipped local time.
+        alternate = self.manifest.with_name("next.m3u8")
+        self.video.switch(alternate)
+        self.assertEqual(self.video.window, 1)
+        self.video.put("/7?duration=1.000", bytes([6]), "video/mp2t")
+        self.close()
+        self.assertFalse(staged[6].result() or staged[7].result())
+        self.assertEqual(committed, [(f"/{seq}?duration=1.000", seq) for seq in range(1, 6)]
+                         + [("/7?duration=1.000", 6)])
+        for conn in connections:
+            conn.close.assert_called_once()
+
     def test_shutdown_aborts_pending_upload_and_closes_both_connections(self):
         self.send(2, b"second")
         self.close()
@@ -584,23 +628,103 @@ class Capture(unittest.TestCase):
         self.assertFalse(policy.error(5.1))
         self.assertFalse(policy.error(5.1))
 
-    def test_persistent_failure_halves_emergency_payload_once_without_lowering_resolution(self):
-        for short, direct in ((True, True), (True, False), (False, True)):
+    def test_short_direct_profiles_keep_cadence_and_prefer_the_main_stream(self):
+        for short, direct in ((True, False), (False, True)):
             policy = camera.AdaptiveVideo(dict(MAIN, short_segments=short, direct_ingest=direct))
+            self.assertFalse(policy.aligned)
             self.assertTrue(policy.error(15))
-            floor = policy.current
-            self.assertEqual(camera.segment_seconds(floor), 2)
-            self.assertFalse(policy.error(11.9))
-            self.assertEqual(policy.error(12), short and direct)
+            self.assertEqual(camera.segment_seconds(policy.current), 2)
             self.assertFalse(policy.error(60))
-            self.assertEqual(policy.current, dict(floor, short_segments=short and direct))
-            if short and direct:
-                for t in range(1, 12):
-                    self.assertEqual(policy.ack(t, 1, .1, 1, 0), t == 11)
-                self.assertEqual(camera.segment_seconds(policy.current), 2)
-                self.assertGreater(policy.current["max_video_kbps"], floor["max_video_kbps"])
-                self.assertTrue(policy.error(5))
-                self.assertEqual(policy.current, floor)
+        config = dict(MAIN, short_segments=True, direct_ingest=True, audio=True,
+                      esp32_audio_socket="/fixture/mic.sock")
+        policy = camera.AdaptiveVideo(config)
+        self.assertTrue(policy.aligned)
+        self.assertEqual([(p["max_video_width"], p["max_video_kbps"], camera.audio_kbps(p))
+                          for p in policy.profiles], [(2304, 2200, 80), (1280, 650, 80),
+                                                     (1280, 280, 48), (854, 144, 48)])
+        self.assertTrue(all(camera.segment_seconds(p) == 1 for p in policy.profiles))
+        self.assertTrue(all(p["rtsp"] == MAIN["rtsp"] for p in policy.profiles))
+        # Sustained two-second PUTs still deliver one media second per second.
+        for t in range(30):
+            self.assertFalse(policy.ack(t, 1, 2.35, 1, 0))
+        self.assertFalse(policy.error(3))
+        self.assertTrue(policy.error(5))
+        self.assertEqual(policy.level, 1)
+        self.assertTrue(policy.error(10))
+        self.assertEqual(policy.level, 3)
+        self.assertFalse(policy.error(60))
+        # Good connectivity can restore the top rung in one switch.
+        self.assertTrue(any(policy.ack(t, 1, .14, 1, 0) for t in range(11)))
+        self.assertIs(policy.current, config)
+
+    def test_short_direct_recovers_when_uploads_overlap_and_backs_off_a_failed_probe(self):
+        policy = camera.AdaptiveVideo(dict(MAIN, short_segments=True, direct_ingest=True))
+        self.assertTrue(policy.error(12))
+        for t in range(1, 11):
+            self.assertEqual(policy.ack(t, 1, .78, 1, 0), t == 10)
+        self.assertEqual(policy.current["max_video_width"], 1280)
+        # Sequential ACKs falling behind real time must still apply pressure.
+        self.assertTrue(any(policy.ack(t, 1, 2.35, 1.5, 0) for t in range(20)))
+        self.assertEqual(policy.current["max_video_width"], 854)
+        for t in range(1, 21):
+            self.assertEqual(policy.ack(t, 1, .78, 1, 0), t == 20)
+        self.assertEqual(policy.current["max_video_width"], 1280)
+
+    def test_shared_bandwidth_contention_does_not_trigger_another_immediate_probe(self):
+        config = dict(MAIN, short_segments=True, direct_ingest=True, max_video_width=1280,
+                      max_video_kbps=500, audio=True)
+        policy = camera.AdaptiveVideo(config)
+        self.assertFalse(policy.ack(2.5, 1, 1.7, 0, 0))
+        self.assertTrue(policy.ack(5.4, 1, 2.9, 2.9, 0))
+        self.assertTrue(policy.shared_limit)
+        self.assertEqual(policy.current["max_video_kbps"], 280)
+        for now in range(60):
+            self.assertFalse(policy.ack(6 + now, 1, .98, 1, 0))
+        self.assertTrue(any(policy.ack(67 + t, 1, .1, 1, 0) for t in range(40)))
+        self.assertFalse(policy.shared_limit)
+        self.assertIs(policy.current, config)
+
+    @unittest.skipUnless(FFMPEG, "FFmpeg required for synchronized HLS")
+    def test_aligned_outputs_share_boundaries_overlay_and_external_audio(self):
+        config = dict(MAIN, short_segments=True, direct_ingest=True, video_enhancement="natural",
+                      lens_correction="moderate", audio=True, esp32_audio_socket="/fixture/mic.sock",
+                      esp32_denoise="natural")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            profiles = camera.AdaptiveVideo(config).profiles
+            # A font-independent stand-in for the water label.
+            overlay = ",drawbox=x=5:y=5:w=120:h=32:color=white"
+            args = camera.aligned_encoding_args(profiles, overlay, root)
+            graph = args[args.index("-filter_complex") + 1]
+            for operation in ("drawbox", "lenscorrection", "hqdn3d"):
+                self.assertEqual(graph.count(operation), 1)
+            self.assertEqual(args.count("1:a:0"), len(profiles))
+            # A 16 kHz substitute for the microphone. No RTSP or real sockets.
+            subprocess.run([FFMPEG, "-nostdin", "-v", "error", "-xerror", "-f", "lavfi", "-i",
+                            "testsrc2=s=2304x1296:r=15:d=2", "-f", "lavfi", "-i",
+                            "sine=frequency=660:sample_rate=16000:duration=2", *args],
+                           cwd=root, timeout=30, check=True)
+            original = {}
+            for index, size in enumerate(("2304x1296", "1280x720", "1280x720", "854x480")):
+                folder = root / str(index)
+                manifest = (folder / "live.m3u8").read_text()
+                self.assertEqual(manifest, (root / "0" / "live.m3u8").read_text())
+                parts = sorted(folder.glob("part-*.ts"))
+                self.assertEqual(len(parts), 2)
+                for part in parts:
+                    decoded = subprocess.run(
+                        [FFMPEG, "-v", "error", "-xerror", "-copyts", "-i", str(part),
+                         "-map", "0:v", "-map", "0:a", "-f", "framemd5", "-"],
+                        timeout=10, check=True, capture_output=True, text=True).stdout
+                    self.assertIn("#dimensions 0: " + size, decoded)
+                    self.assertIn("#sample_rate 1: 48000", decoded)
+                    times = re.findall(r"^([01],\s*\d+,\s*\d+,\s*\d+),", decoded, re.M)
+                    self.assertEqual(sum(t.startswith("0,") for t in times), 15)
+                    self.assertTrue(any(t.startswith("1,") for t in times))
+                    if index == 0:
+                        original[part.name] = times
+                    else:
+                        self.assertEqual(times, original[part.name])
 
     def test_emergency_recovers_full_resolution_with_request_overhead_and_jitter(self):
         policy = camera.AdaptiveVideo(MAIN)
