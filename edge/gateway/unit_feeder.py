@@ -17,10 +17,10 @@ from urllib import error, parse, request
 
 from growinghome.devices import tuya
 from growinghome.devices.tuya import _connection, _read_dps, probe
-from unit_reconnect import TuyaReconnect
+from unit_reconnect import POLL_SECONDS, TuyaReconnect, report_failure
+from unit_report import ReportHTTPSHandler
 
 
-POLL_SECONDS = 5
 RETRY_SECONDS = (5, 10, 20, 30)
 NETWORKS = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
 COMMAND_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
@@ -105,13 +105,11 @@ def reporter(cfg):
             or not re.fullmatch(r"[A-Za-z0-9_-]{43}", cfg["key"])
             or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", cfg["asset"])):
         raise ValueError("Invalid feeder reporting configuration")
-    client = request.build_opener(NoRedirect)
+    client = request.build_opener(NoRedirect, ReportHTTPSHandler)
     headers = {"Content-Type": "application/json", "Origin": "https://" + url.netloc}
     control = cfg.get("control") is True
-    if control:
-        headers["X-GH-Edge-Wait"] = "1"
 
-    def send(on, pulse=None, receipt=None):
+    def send(on, pulse=None, receipt=None, *, wait=True):
         body = {"asset": cfg["asset"], "at": int(time.time() * 1000), "on": on}
         if control:
             # Software capability is independent of the DP19 hardware cutoff.
@@ -120,12 +118,14 @@ def reporter(cfg):
                 body["receipt"] = receipt
         req = request.Request(endpoint, json.dumps(body).encode(), headers, method="POST")
         req.add_unredirected_header("Authorization", "Bearer " + cfg["key"])
+        if control and wait:
+            req.add_header("X-GH-Edge-Wait", "1")
         try:
-            with client.open(req, timeout=5 + (POLL_SECONDS if control else 0)) as response:
+            with client.open(req, timeout=5 + (POLL_SECONDS if control and wait else 0)) as response:
                 raw = response.read(1025)
                 if response.status != 200 or len(raw) > 1024:
                     raise ValueError("Invalid feeder response")
-                wake = control and response.headers.get("X-GH-Edge-Wake") == "1"
+                wake = control and wait and response.headers.get("X-GH-Edge-Wake") == "1"
         except error.HTTPError as exc:
             exc.close()
             raise
@@ -378,27 +378,26 @@ def run(cfg, journal=None):
     send = reporter(cfg)
     reconnect = TuyaReconnect(cfg)
     failures = 0
+    report_failures = 0
     last_issue = None
     next_log = 0.0
     reported = False
     pending = os.fspath(journal) + ".receipt" if cfg.get("control") and journal else None
     receipt = _pending_receipt(pending, cfg["asset"]) if pending else None
     while True:
-        issue = "设备读取失败"
-        reading = True
+        stage = "read"
         try:
             # A switch reading gives no evidence of the quantity dispensed.
             raw = probe(device)
             on = raw.get(str(device["dp"]))
             if type(on) is not bool:
                 raise ValueError("Missing boolean feeder switch")
-            reading = False
             reconnect.read_ok()
-            issue = "云端上报失败"
+            start = time.monotonic()
+            stage = "report"
             if cfg.get("control"):
                 pulse = pulse_seconds(raw)
-                start = time.monotonic()
-                cmd, wake = send(on, pulse, receipt)
+                cmd, wake = send(on, pulse, receipt, wait=report_failures == 0)
                 if pending and receipt and "timing" in receipt:
                     try:
                         os.unlink(pending)
@@ -407,37 +406,44 @@ def run(cfg, journal=None):
                     except OSError:
                         _log("喂食器已上报，未能清理本地计时回执")
                 receipt = None
-                if cmd:
-                    delay = 0.25
-                    issue = "指令执行结果待核对"
-                    receipt = {"id": cmd["id"], "status": "unknown"}
-                    readbacks: dict[str, tuple[int, int]] | None = {} if cmd["kind"] == "feed" else None
-                    receipt["status"] = execute(device, cmd, pulse, journal, readbacks)
-                    if readbacks is not None:
-                        receipt["timing"] = _timing(readbacks)
-                        if pending:
-                            _save_receipt(pending, cfg["asset"], receipt)
-                else:
-                    # A wake requests a fresh report only. The next command
-                    # must still pass all local pulse and journal checks.
-                    delay = 0 if wake else max(0, POLL_SECONDS - (time.monotonic() - start))
             else:
                 send(on)
-                delay = POLL_SECONDS
+                cmd, wake = None, False
+            report_failures = 0
+            if cmd:
+                delay = 0.25
+                stage = "command"
+                receipt = {"id": cmd["id"], "status": "unknown"}
+                readbacks: dict[str, tuple[int, int]] | None = {} if cmd["kind"] == "feed" else None
+                receipt["status"] = execute(device, cmd, pulse, journal, readbacks)
+                if readbacks is not None:
+                    receipt["timing"] = _timing(readbacks)
+                    if pending:
+                        _save_receipt(pending, cfg["asset"], receipt)
+            else:
+                # A wake requests a fresh report only. The next command
+                # must still pass all local pulse and journal checks.
+                delay = 0 if wake else max(0, POLL_SECONDS - (time.monotonic() - start))
         except Exception as exc:
             # Never include a driver or HTTP exception, pairing data or raw payload.
             delay = RETRY_SECONDS[min(failures, len(RETRY_SECONDS) - 1)]
             failures += 1
             now = time.monotonic()
-            if reading:
+            if stage == "read":
+                issue = "设备读取失败"
                 candidate = reconnect.read_failed(
                     device, exc, now, lambda d: _verify_address(d, cfg.get("control")))
                 if candidate is not None:
                     device = candidate
                     delay = POLL_SECONDS
                     issue = "已核对新局域网地址"
+            elif stage == "report":
+                report_failures += 1
+                issue, delay = report_failure(exc, report_failures, now - start)
+            else:
+                issue = "指令执行结果待核对"
             if last_issue != issue or now >= next_log:
-                _log(f"喂食器{issue}，连续失败 {failures} 次，{delay} 秒后重新采集")
+                _log(f"喂食器{issue}，连续失败 {failures} 次，{delay:g} 秒后重新采集")
                 next_log = now + 300
                 last_issue = issue
         else:

@@ -52,7 +52,7 @@ class FeederReports(unittest.TestCase):
         sdk.Device.assert_not_called()
         device.set_value.assert_not_called()
         device.set_status.assert_not_called()
-        opener.assert_called_once_with(feeder.NoRedirect)
+        opener.assert_called_once_with(feeder.NoRedirect, feeder.ReportHTTPSHandler)
         self.assertEqual(client.open.call_count, 2)
         for index, on in enumerate((True, False)):
             req = client.open.call_args_list[index].args[0]
@@ -98,7 +98,8 @@ class FeederReports(unittest.TestCase):
         self.assertEqual(read.call_count, len(readings))
         self.assertEqual(set(read.call_args.args[0]), {"device_id", "local_key", "ip", "version", "dp"})
         self.assertEqual(reporter.return_value.call_args_list, [call(True), call(False), call(False)])
-        self.assertEqual([c.args[0] for c in clock.sleep.call_args_list], [5, 10, 20, 30, 30, 30, 5, 5, 5])
+        # Local read failures must not delay the first cloud retry.
+        self.assertEqual([c.args[0] for c in clock.sleep.call_args_list], [5, 10, 20, 30, 30, 5, 5, 5, 5])
         self.assertEqual(log.getvalue().count("设备读取失败"), 2)
         for name in ("device_id", "local_key", "ip", "endpoint", "key", "asset"):
             self.assertNotIn(CFG[name], log.getvalue())
@@ -198,7 +199,7 @@ class FeederControl(unittest.TestCase):
         self.assertEqual([c.args for c in self.sdk.OutletDevice.call_args_list],
                          [(CONTROL["device_id"], ip, CONTROL["local_key"]) for ip in [CONTROL["ip"]] * 3 + [new] * 3])
         self.assertEqual([c.args[0] for c in self.clock.sleep.call_args_list], [5, 10, 5, 5, 5])
-        self.assertEqual(send.call_args_list, [call(True, None, receipt), call(False, 1, None)])
+        self.assertEqual(send.call_args_list, [call(True, None, receipt, wait=True), call(False, 1, None, wait=True)])
         self.assertFalse(pending.exists())
         self.assertFalse(self.journal.exists())
         self.sdk.Device.assert_not_called()
@@ -220,7 +221,8 @@ class FeederControl(unittest.TestCase):
         lan.rediscover_tuya.assert_called_once()
         self.assertEqual([c.args[1] for c in self.sdk.OutletDevice.call_args_list],
                          [CONTROL["ip"]] * 3 + [new] + [CONTROL["ip"]] * 4)
-        self.assertEqual(reporter.return_value.call_args_list, [call(False, 1, None)] * 4)
+        self.assertEqual(reporter.return_value.call_args_list,
+                         [call(False, 1, None, wait=wait) for wait in (True, False, False, False)])
         self.sdk.Device.assert_not_called()
         self.reader.set_status.assert_not_called()
 
@@ -495,6 +497,37 @@ class FeederControl(unittest.TestCase):
             (False, 1), (True, None), (False, 1), (False, 1)])
 
     @patch("unit_feeder.request.build_opener")
+    def test_slow_uploads_skip_idle_wait_until_a_fresh_sample_is_acknowledged(self, opener):
+        client = opener.return_value
+        response = client.open.return_value.__enter__.return_value
+        response.status = 200
+        response.read.side_effect = [
+            TimeoutError(str(CONTROL)), HTTPError(CFG["endpoint"], 409, str(CONTROL), HTTPMessage(), None),
+            b'{"ok":true}', b'{"ok":true}']
+        response.headers.get.return_value = None
+        self.reader.status.side_effect = [{"dps": READY}, {"dps": {"1": True}}] * 2
+        self.clock.time.side_effect = [100, 109, 114, 119]
+        self.clock.monotonic.side_effect = [0, 9, 9, 14, 14, 14.5, 19, 24]
+        self.clock.sleep.side_effect = [None, None, None, KeyboardInterrupt]
+        log = io.StringIO()
+        with redirect_stderr(log), self.assertRaises(KeyboardInterrupt):
+            feeder.run(CONTROL, self.journal)
+        self.assertEqual([c.args[0] for c in self.clock.sleep.call_args_list], [0, 0, 4.5, 0])
+        self.assertEqual([c.kwargs["timeout"] for c in client.open.call_args_list], [10, 5, 5, 10])
+        requests = [c.args[0] for c in client.open.call_args_list]
+        self.assertEqual([r.get_header("X-gh-edge-wait") for r in requests], ["1", None, None, "1"])
+        self.assertTrue(all(r.get_header("Authorization") == "Bearer " + CFG["key"] for r in requests))
+        reports = [json.loads(r.data) for r in requests]
+        self.assertEqual([(r["at"], r["on"], r["pulse"]) for r in reports],
+                         [(100000, False, 1), (109000, True, None), (114000, False, 1), (119000, True, None)])
+        self.assertIn("HTTP 409", log.getvalue())
+        self.assertIn("已恢复", log.getvalue())
+        for name in ("device_id", "local_key", "ip", "endpoint", "key", "asset"):
+            self.assertNotIn(CFG[name], log.getvalue())
+        self.sdk.Device.assert_not_called()
+        self.assertFalse(self.journal.exists())
+
+    @patch("unit_feeder.request.build_opener")
     def test_v2_receipt_retries_without_repeating_pulse(self, opener):
         client = opener.return_value
         response = client.open.return_value.__enter__.return_value
@@ -511,6 +544,8 @@ class FeederControl(unittest.TestCase):
             feeder.run(CONTROL, self.journal)
         self.assertEqual(self.writer.set_status.call_count, 2)
         self.assertEqual([c.args[0] for c in self.clock.sleep.call_args_list], [0.25, 5, 5])
+        self.assertEqual([c.args[0].get_header("X-gh-edge-wait") for c in client.open.call_args_list],
+                         ["1", "1", None])
         reports = [json.loads(c.args[0].data) for c in client.open.call_args_list]
         base = {"asset": CFG["asset"], "on": False, "v": 2, "pulse": 1, "halfSecond": True}
         receipt = {"id": FEED["id"], "status": "off",

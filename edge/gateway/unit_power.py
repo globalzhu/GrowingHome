@@ -9,7 +9,8 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 from urllib.parse import urlsplit
 
 from growinghome.devices.tuya import TuyaReadError, TuyaSwitch, probe
-from unit_reconnect import TuyaReconnect
+from unit_reconnect import POLL_SECONDS, TuyaReconnect, report_failure
+from unit_report import ReportHTTPSHandler
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -17,17 +18,16 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-remote = build_opener(NoRedirect())
+remote = build_opener(NoRedirect(), ReportHTTPSHandler)
 local = build_opener(ProxyHandler({}), NoRedirect())
 
-# Keep normal polls apart on metering strips. Let ECS hold an idle report
-# for this interval so it can wake us without polling the strip more often.
-POLL_SECONDS = 5
 RECEIPT_SECONDS = 2
 READ_RETRY_SECONDS = (2, 5, 10, 20, 30)
 
 
-def api(opener, url, token, payload=None, *, wait=False):
+def api(opener, url, token, payload=None, *, wait=None):
+    # Hub calls use the raw response. Both short and long cloud polls can
+    # receive a command; only a held response can request an early read.
     parts = urlsplit(url)
     headers = {"Authorization": "Bearer " + token, "Origin": parts.scheme + "://" + parts.netloc}
     data = None
@@ -44,8 +44,8 @@ def api(opener, url, token, payload=None, *, wait=False):
         raise
     with response:
         reply = json.load(response)
-        if wait:
-            return reply["command"], response.headers.get("X-GH-Edge-Wake") == "1"
+        if wait is not None:
+            return reply["command"], wait and response.headers.get("X-GH-Edge-Wake") == "1"
         return reply
 
 
@@ -160,6 +160,7 @@ def run(cfg):
     receipt = None
     verified = None
     failures = 0
+    report_failures = 0
     last_issue = None
     next_log = 0.0
     failed_cycles = 0
@@ -173,13 +174,15 @@ def run(cfg):
             verified = None  # Even after a failed upload, retry with a fresh reading.
             failures = 0
             reconnect.read_ok()
+            # The local heater checks also consume the age of the sample.
+            start = time.monotonic()
             stage = "report"
-            payload = {"device": cfg["device_id"], "states": reading, "at": int(time.time() * 1000),
-                       "heatReady": heat_ready(cfg)}
+            sampled = int(time.time() * 1000)
+            payload = {"device": cfg["device_id"], "states": reading, "at": sampled, "heatReady": heat_ready(cfg)}
             if receipt:
                 payload["receipt"] = receipt
-            start = time.monotonic()
-            cmd, wake = api(remote, cfg["endpoint"], cfg["key"], payload, wait=True)
+            cmd, wake = api(remote, cfg["endpoint"], cfg["key"], payload, wait=report_failures == 0)
+            report_failures = 0
             receipt = None
             now = time.monotonic()
             if last_issue:
@@ -220,7 +223,8 @@ def run(cfg):
                     delay = POLL_SECONDS
                     issue = "已核对新局域网地址，等待重新采集"
             elif stage == "report":
-                issue = "云端拒绝上报" if isinstance(exc, HTTPError) and 400 <= exc.code < 500 else "云端上报失败"
+                report_failures += 1
+                issue, delay = report_failure(exc, report_failures, now - start)
             else:
                 issue = "开关操作结果不确定，等待回读"
             if not failed_cycles:
@@ -228,7 +232,7 @@ def run(cfg):
             failed_cycles += 1
             if issue != last_issue or now >= next_log:
                 last = "本次启动后尚未上报" if last_success is None else f"距上次上报 {now - last_success:.1f} 秒"
-                _log(f"插排采集暂缓 {issue}，连续失败 {failed_cycles} 次，{last}，{delay} 秒后重试")
+                _log(f"插排采集暂缓 {issue}，连续失败 {failed_cycles} 次，{last}，{delay:g} 秒后重试")
                 last_issue = issue
                 next_log = now + 300
         time.sleep(delay)

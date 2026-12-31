@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.response import addinfourl
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "hub"))
@@ -226,19 +226,81 @@ class OutletControl(unittest.TestCase):
             api(opener, "https://fixture.invalid", "fixture", {})
         self.assertTrue(stream.closed)
 
-    def test_log_throttling_and_report_failures_do_not_slow_device_reads(self):
+    def test_log_throttling_and_backoff_after_access_denied(self):
         good = {"1": True, "2": True, "3": False}
         refused = HTTPError("private-url", 403, "private-reason", HTTPMessage(), None)
         self.addCleanup(refused.close)
         delays, reports, log = self.collect(
             [{"1": False}] * 3 + [good] * 6,
             [refused] * 5 + [(None, False)], [1, 20, 301] + [t for t in range(302, 308) for _ in range(2)])
-        self.assertEqual(delays, [2, 5, 10] + [5] * 6)
+        self.assertEqual(delays, [2, 5, 10, 5, 10, 20, 30, 30, 5])
         self.assertEqual(len(reports), 6)
         self.assertEqual(log.count("三路开关状态不完整"), 2)
         self.assertEqual(log.count("云端拒绝上报"), 1)
+        self.assertIn("HTTP 403", log)
         self.assertEqual(log.count("上报已恢复"), 1)
         self.assertIn("距首次失败 306.0 秒", log)
+
+    def test_persistent_cloud_outage_backs_off_then_resets(self):
+        good = {"1": True, "2": True, "3": False}
+        down = ConnectionError("private-host")
+        delays, _, log = self.collect([good] * 9, [down] * 7 + [(None, False), down])
+        self.assertEqual(delays, [5, 5, 5, 10, 20, 30, 30, 5, 5])
+        self.assertEqual(log.count("云端上报失败"), 2)
+
+    def test_slow_reports_count_heater_checks_and_keep_interlock_during_recovery(self):
+        endpoint = "https://fixture.invalid/power"
+        cfg = dict(self.cfg, endpoint=endpoint, key="private-key", device_id="test-id")
+        cmd = dict(self.cmd, id="heater", outlet=1)
+        now = 100
+        durations = iter([6, 6, 1, 5])
+        replies = iter([URLError(TimeoutError("private-host")),
+                        HTTPError(endpoint, 409, "private-body", HTTPMessage(), None),
+                        {"command": cmd}, {"command": None}])
+
+        def heater_check(_):
+            nonlocal now
+            now += 3
+            return False
+
+        def post(req, timeout):
+            nonlocal now
+            now += next(durations)
+            reply = next(replies)
+            if isinstance(reply, Exception):
+                raise reply
+            return addinfourl(io.BytesIO(json.dumps(reply).encode()), HTTPMessage(), endpoint, 200)
+
+        delays = []
+
+        def sleep(delay):
+            nonlocal now
+            delays.append(delay)
+            now += delay
+            if len(delays) == 4:
+                raise KeyboardInterrupt
+
+        log = io.StringIO()
+        with (redirect_stderr(log), patch("unit_power.time") as clock,
+              patch("unit_power.heat_ready", side_effect=heater_check) as checks,
+              patch("unit_power.remote.open", side_effect=post) as uploads,
+              patch("unit_power.states", return_value=[False] * 3) as reads,
+              patch("unit_power.TuyaSwitch") as driver, self.assertRaises(KeyboardInterrupt)):
+            clock.monotonic = clock.time = lambda: now
+            clock.sleep = sleep
+            run(cfg)
+        self.assertEqual(delays, [0, 0, 2, 0])
+        self.assertEqual([c.args[0].get_header("X-gh-edge-wait") for c in uploads.call_args_list],
+                         ["1", None, None, "1"])
+        reports = [json.loads(c.args[0].data) for c in uploads.call_args_list]
+        self.assertEqual([r["at"] for r in reports], [100000, 109000, 118000, 127000])
+        self.assertEqual(reports[-1]["receipt"], {"id": "heater", "status": "blocked"})
+        self.assertEqual(reads.call_count, 5)
+        self.assertEqual(checks.call_count, 5)
+        driver.assert_not_called()
+        self.assertIn("超时", log.getvalue())
+        self.assertIn("HTTP 409", log.getvalue())
+        self.assertNotIn("private", log.getvalue())
 
     def test_wake_refreshes_before_claim_and_readback_is_reported_immediately(self):
         endpoint = "https://fixture.invalid/power"
@@ -261,16 +323,16 @@ class OutletControl(unittest.TestCase):
               patch("unit_power.TuyaSwitch") as driver, patch("unit_power.time") as clock,
               self.assertRaises(KeyboardInterrupt)):
             post.side_effect = [reply(wake=True), reply(cmd), TimeoutError(), reply(), reply()]
-            clock.monotonic.side_effect = [0, 1, 1, 1, 1, 11, 16, 21.5, 21.5, 22]
+            clock.monotonic.side_effect = [0, 1, 1, 1, 1, 11, 11, 11.5, 16, 16.5]
             clock.time.return_value = 100
             clock.sleep.side_effect = [None, None, None, KeyboardInterrupt]
             run(cfg)
-        self.assertEqual([c.args[0] for c in clock.sleep.call_args_list], [0, 5, 0, 4.5])
+        self.assertEqual([c.args[0] for c in clock.sleep.call_args_list], [0, 0, 4.5, 4.5])
         self.assertEqual(probe.call_count, 6)
         driver.return_value.set.assert_called_once_with(True)
-        for c in post.call_args_list:
-            self.assertEqual(c.args[0].get_header("X-gh-edge-wait"), "1")
-            self.assertGreater(c.kwargs["timeout"], 5)
+        self.assertEqual([c.args[0].get_header("X-gh-edge-wait") for c in post.call_args_list],
+                         ["1", "1", "1", None, "1"])
+        self.assertEqual([c.kwargs["timeout"] for c in post.call_args_list], [10, 10, 10, 5, 10])
         reports = [json.loads(c.args[0].data) for c in post.call_args_list]
         self.assertEqual([r["states"][1:] for r in reports], [
             [False, False], [True, False], [True, True], [False, False], [False, False]])
