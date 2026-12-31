@@ -258,6 +258,19 @@ class SegmentUpload:
             cls = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
             self.connection = cls(url.hostname, url.port, timeout=5)
 
+    @property
+    def connected(self):
+        return self.connection is not None and self.connection.sock is not None
+
+    def prepare(self):
+        # TLS only. No credentials or video until this slot owns a PUT.
+        try:
+            self.connection.timeout = 5
+            self.connection.connect()
+        except (OSError, http.client.HTTPException):
+            self.close()
+        return self
+
     def put(self, suffix, body, media_type, *, timeout=5, release=None):
         headers = {"Authorization": "Bearer " + self.key, "Content-Type": media_type}
         if self.connection is None:
@@ -344,6 +357,29 @@ class OrderedVideo:
         self.window = 1
         self.limit = len(self.connections)
         self.started = 0.0
+        self.preparing = None
+        self.prepare_spare()  # Overlap the first handshake with encoder startup.
+
+    def prepare_spare(self):
+        # One idle slot from the existing pool. Leave room to stage a
+        # successor even if the handshake takes longer than the first PUT.
+        if (self.seconds == 1 and self.preparing is None and len(self.available) >= 2
+                and isinstance(self.available[0].connection, http.client.HTTPSConnection)
+                and not any(u.connected for u in self.available)):
+            self.preparing = self.worker.submit(self.available.popleft().prepare)
+
+    def reuse_spare(self):
+        if self.preparing is not None and self.preparing.done():
+            spare = self.preparing.result()
+            self.preparing = None
+            if spare.connected:
+                self.available.appendleft(spare)
+            else:
+                self.available.append(spare)
+        # A cold TLS handshake alone can exceed the 1.5 s retry budget.
+        if not self.pending and not self.active.connected and self.available and self.available[0].connected:
+            self.available.append(self.active)
+            self.active = self.available.popleft()
 
     def discard(self):
         while self.pending:
@@ -376,13 +412,16 @@ class OrderedVideo:
                 if part.job.done():
                     self.cancelled.remove(part)
                     self.available.append(part.uploader)
+            self.reuse_spare()
             if self.pending:
                 part = self.pending.popleft()
-                self.available.append(self.active)
+                self.available.appendleft(self.active)
                 self.active = part.uploader
                 self.started, job = part.started, part.job
                 part.release.set_result(True)
             elif self.serial or timeout != 5 or not self.available:
+                if timeout == 5:
+                    self.prepare_spare()
                 if self.serial == 4 and timeout == 5:
                     timeout = 8
                 self.active.put(suffix, body, kind, timeout=timeout)
@@ -532,13 +571,20 @@ def encoding_args(config, overlay="", *, track=None, start=None):
     # cheaper static scenes to stay well below the ceiling without padding.
     capped = config.get("adaptive_video") is True or width > 1280 or bitrate > 3200
     buffer = bitrate * 3 // 5 if capped else bitrate * 2
-    # Give the periodic IDR more space at low rates without filling the
-    # larger VBV on startup or introducing B-frames / lookahead latency.
+    # Give each periodic IDR room without filling the VBV on startup.
     low_rate = config.get("adaptive_video") is True and width <= 854 and bitrate <= 280
     compact = track is not None and width <= 1280 and bitrate <= 650
+    params = []
     if low_rate or compact:
         buffer = bitrate
-        quality += ["-x264-params", "vbv-init=0.3" if compact and bitrate > 144 else "vbv-init=0.5"]
+        params.append("vbv-init=0.3" if compact and bitrate > 144 else "vbv-init=0.5")
+    if track is not None:
+        # With no lookahead, the first picture of every one-second GOP can
+        # lose most of its detail. Budget for the following frames on every
+        # aligned output. Keep B-frames off and all IDRs on the same clock.
+        params.extend(["rc-lookahead=6", "mbtree=1"])
+    if params:
+        quality += ["-x264-params", ":".join(params)]
     # Time-based IDRs keep boundaries independent of source fps. Retain
     # eight seconds locally so a late PUT can still be followed in order.
     return [*video, *audio,

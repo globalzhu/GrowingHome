@@ -456,6 +456,66 @@ class OrderedVideoTests(unittest.TestCase):
 
 
 class Capture(unittest.TestCase):
+    def test_short_retry_reuses_spare_tls_without_publishing_a_duplicate(self):
+        uploads = [camera.SegmentUpload("https://test.invalid/live", "fixture", True) for _ in range(4)]
+        first, spare, *extra = uploads
+        started = threading.Event()
+        for upload in uploads:
+            upload.connection.request = Mock()
+            upload.connection.getresponse = Mock(return_value=Mock(status=204))
+            upload.connection.connect = Mock()
+
+        def connect():
+            self.assertTrue(started.wait(2))
+            spare.connection.sock = Mock()
+
+        def timeout():
+            started.set()
+            video.preparing.result(timeout=2)
+            spare.connection.request.assert_not_called()
+            raise socket.timeout()
+
+        first.connection.getresponse.side_effect = timeout
+        spare.connection.connect.side_effect = connect
+        video = camera.OrderedVideo(first, spare, None, 1, *extra)
+        self.addCleanup(video.close)
+        args = ("/1?duration=1.000", b"part", "video/mp2t")
+        with self.assertRaises(TimeoutError):
+            video.put(*args)
+        video.put(*args, timeout=1.5)
+        self.assertIs(video.active, spare)
+        self.assertEqual(first.connection.request.call_args, spare.connection.request.call_args)
+        spare.connection.request.assert_called_once()
+        spare.connection.connect.assert_called_once()
+        spare.connection.sock.settimeout.assert_called_once_with(1.5)
+        self.assertEqual(len(video.available), 3)
+        for upload in extra:
+            upload.connection.request.assert_not_called()
+            upload.connection.connect.assert_not_called()
+
+    def test_spare_handshake_failure_does_not_block_primary_or_lose_slot(self):
+        uploads = [camera.SegmentUpload("https://test.invalid/live", "fixture", True) for _ in range(4)]
+        first, spare, *extra = uploads
+        end = threading.Event()
+
+        def fail():
+            self.assertTrue(end.wait(2))
+            raise OSError("handshake failed")
+
+        spare.connection.connect = Mock(side_effect=fail)
+        first.put = Mock()
+        video = camera.OrderedVideo(first, spare, None, 1, *extra)
+        self.addCleanup(video.close)
+        self.addCleanup(end.set)
+        video.put("/1", b"part", "video/mp2t")
+        first.put.assert_called_once()
+        end.set()
+        video.preparing.result(timeout=2)
+        video.reuse_spare()
+        self.assertIs(video.active, first)
+        self.assertCountEqual(video.available, uploads[1:])
+        self.assertFalse(spare.connected)
+
     def test_direct_upload_holds_last_byte_and_closes_incomplete_request(self):
         for allowed in (False, True):
             with self.subTest(allowed=allowed):
@@ -742,6 +802,57 @@ class Capture(unittest.TestCase):
         self.assertTrue(policy.error(5))
         self.assertEqual(policy.cooldowns, [60])
         self.assertFalse(any(policy.ack(105 + t, 1, 2.35, 1, 0) for t in range(100)))
+
+    def test_aligned_tracks_share_six_frames_of_lookahead(self):
+        config = dict(MAIN, short_segments=True, direct_ingest=True, max_video_kbps=2400,
+                      audio=True, esp32_audio_socket="/fixture/mic.sock")
+        profiles = camera.AdaptiveVideo(config).profiles
+        self.assertEqual([p["max_video_kbps"] for p in profiles], [2400, 650, 280, 144])
+        for index, profile in enumerate(profiles):
+            with self.subTest(kbps=profile["max_video_kbps"]):
+                args = camera.encoding_args(profile, track=index, start=0)
+                self.assertEqual(args.count("-x264-params"), 1)
+                params = args[args.index("-x264-params") + 1].split(":")
+                self.assertIn("rc-lookahead=6", params)
+                self.assertIn("mbtree=1", params)
+                self.assertEqual(args[args.index("-tune") + 1], "zerolatency")
+
+    @unittest.skipUnless(FFMPEG, "FFmpeg required for frame quality checks")
+    def test_480p_lookahead_reduces_quality_jumps_at_one_second_boundaries(self):
+        profile = dict(MAIN, short_segments=True, direct_ingest=True, video_enhancement="natural",
+                       max_video_width=854, max_video_kbps=144)
+        source = "testsrc2=s=854x480:r=15:d=4"
+
+        def measure(root, lookahead):
+            def run(*args):
+                return subprocess.run(
+                    [FFMPEG, "-nostdin", "-v", "error", "-xerror", *args],
+                    cwd=root, check=True, timeout=15, text=True, stdout=subprocess.PIPE).stdout
+
+            args = camera.aligned_encoding_args([profile], "", root)
+            if not lookahead:
+                # Revert only the lookahead changes, keeping the same VBV and bitrate.
+                i = args.index("-x264-params") + 1
+                args[i] = ":".join(p for p in args[i].split(":")
+                                   if not p.startswith(("rc-lookahead=", "mbtree=")))
+            run("-f", "lavfi", "-i", source, *args)
+            parts = sorted((root / "0").glob("part-*.ts"))
+            self.assertEqual(len(parts), 4)
+            # Compare frame by frame to the uncompressed, identically filtered source.
+            stats = run("-threads", "1", "-i", "concat:" + "|".join(map(str, parts)),
+                        "-f", "lavfi", "-i", source + "," + camera.video_filters(profile, ""),
+                        "-filter_complex_threads", "1", "-filter_complex",
+                        "[0:v]settb=1/15,setpts=N[v];[v][1:v]ssim=stats_file=-", "-f", "null", "-")
+            scores = [float(x) for x in re.findall(r"All:([\d.]+)", stats)]
+            self.assertEqual(len(scores), 60)
+            jumps = [abs(scores[i] - scores[i-1]) for i in (15, 30, 45)]
+            return sum(scores) / len(scores), sum(jumps) / len(jumps)
+
+        with tempfile.TemporaryDirectory() as baseline, tempfile.TemporaryDirectory() as current:
+            old_quality, old_jump = measure(Path(baseline), False)
+            quality, jump = measure(Path(current), True)
+            self.assertGreater(quality, old_quality)
+            self.assertLess(jump, old_jump / 2)
 
     @unittest.skipUnless(FFMPEG, "FFmpeg required for synchronized HLS")
     def test_aligned_outputs_share_boundaries_overlay_and_external_audio(self):
