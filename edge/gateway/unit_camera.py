@@ -659,6 +659,10 @@ class AdaptiveVideo:
             self.cooldowns[self.level] = min(120, self.cooldowns[self.level] * 2)
             self.probing = False
         self.level = level
+        # At the smallest rate there is no cheaper body to switch to.
+        # A serial backlog on a high-RTT path would never clear on its own.
+        if self.level == len(self.profiles) - 1:
+            self.shared_limit = False
         self.reset()
         print(f"video fallback: {reason}; limit={self.current['max_video_kbps']}k",
               file=sys.stderr, flush=True)
@@ -720,7 +724,7 @@ class AdaptiveVideo:
         self.pressure = min(8.0, max(0.0, self.pressure + cost * seconds))
         if competing or (self.aligned and self.pressure >= 2 and self.lag > 2.25 and upload > 3.4):
             self.pressure = max(4, self.pressure)
-            self.shared_limit = True
+            self.shared_limit = self.level < len(self.profiles) - 1
         self.retried = False
         if self.pressure >= (4 if self.aligned else 8):
             if self.lower("sustained capture or upload delay"):
@@ -766,6 +770,11 @@ class AdaptiveVideo:
             # little progress without restarting a long recovery window.
             if healthy and self.load < .75:
                 self.stable += min(gap, seconds)
+            elif self.aligned and healthy and not self.shared_limit and upload <= 2.75 * seconds:
+                # On a long path the per-body time may be mostly latency.
+                # Sustained in-order delivery with a spare slot earns a
+                # slower probe. A failed probe still doubles the cooldown.
+                self.stable += min(gap, seconds) / 3
             elif (healthy and self.load < .95 and upload <= .55 * seconds
                   and next_seconds == segment_seconds(self.current)):
                 # Fixed overhead can dominate a small fragment. Allow a

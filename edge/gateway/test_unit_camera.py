@@ -684,6 +684,29 @@ class Capture(unittest.TestCase):
         self.assertFalse(policy.shared_limit)
         self.assertIs(policy.current, config)
 
+    def test_emergency_does_not_need_a_clear_serial_backlog_to_resume_parallel_delivery(self):
+        config = dict(MAIN, short_segments=True, direct_ingest=True, max_video_width=1280,
+                      max_video_kbps=280, audio=True)
+        policy = camera.AdaptiveVideo(config)
+        self.assertFalse(policy.ack(1.6, 1, 1.6, 0, 0))
+        self.assertTrue(policy.ack(4.6, 1, 3, 3, 0))
+        self.assertEqual(policy.current["max_video_width"], 854)
+        self.assertFalse(policy.shared_limit)
+        # Even the smallest serial body takes longer than a media second.
+        # More contention at the floor must not reinstate a serial limit.
+        for t in range(4):
+            self.assertFalse(policy.ack(8 + 4 * t, 1, 3.8, 4, 1))
+            self.assertFalse(policy.shared_limit)
+        self.assertEqual(policy.stable, 0)
+        # With overlap the same long request time now sustains the stream.
+        for t in range(50):
+            self.assertFalse(policy.ack(21 + t, 1, 2.35, 1, 0))
+        self.assertTrue(any(policy.ack(71 + t, 1, 2.35, 1, 0) for t in range(30)))
+        self.assertIs(policy.current, config)
+        self.assertTrue(policy.error(5))
+        self.assertEqual(policy.cooldowns, [40])
+        self.assertFalse(any(policy.ack(105 + t, 1, 2.35, 1, 0) for t in range(100)))
+
     @unittest.skipUnless(FFMPEG, "FFmpeg required for synchronized HLS")
     def test_aligned_outputs_share_boundaries_overlay_and_external_audio(self):
         config = dict(MAIN, short_segments=True, direct_ingest=True, video_enhancement="natural",
