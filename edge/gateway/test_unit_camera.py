@@ -399,7 +399,7 @@ class Capture(unittest.TestCase):
         for t in range(2, 81, 2):
             if policy.ack(t, 2, .60, 2, 0):
                 steps.append((policy.current["max_video_width"], camera.segment_seconds(policy.current)))
-        self.assertEqual(steps, [(640, 2), (854, 2), (1280, 2), (2304, 2), (2304, 1)])
+        self.assertEqual(steps, [(854, 2), (1280, 2), (1280, 2), (2304, 2), (2304, 1)])
         self.assertIs(policy.current, config)
         # A failed probe at 1 s retains 2K. The 2 s transfer would fit,
         # but doubling the fixed cost would consume the safety margin.
@@ -423,7 +423,7 @@ class Capture(unittest.TestCase):
             self.assertEqual(policy.ack(7 + n * 2, 2, 1.8, 2, 0), n == 3)
         self.assertEqual(policy.current["max_video_width"], 1280)
         self.assertEqual(policy.current["max_video_kbps"], 1300)
-        self.assertEqual(policy.current["rtsp"], "rtsp://cam.invalid:554/stream2")
+        self.assertEqual(policy.current["rtsp"], MAIN["rtsp"])
         self.assertEqual(policy.current["endpoint"], MAIN["endpoint"])
         # One retry slows recovery without discarding all 18 good seconds.
         for now in range(20, 38, 2):
@@ -446,7 +446,7 @@ class Capture(unittest.TestCase):
         for i in range(80):
             self.assertFalse(policy.ack(i * 2.75, 2, .4, 2.75, 0))
         self.assertTrue(any(policy.ack(220 + i * 2, 2, .4, 2, 0) for i in range(10)))
-        self.assertEqual(policy.current["max_video_width"], 640)
+        self.assertEqual(policy.current["max_video_width"], 854)
         self.assertEqual(policy.current["max_video_kbps"], 280)
 
     def test_long_timeout_at_360p_switches_once_before_a_second_timeout(self):
@@ -457,10 +457,10 @@ class Capture(unittest.TestCase):
         self.assertFalse(policy.error(5.1))
         self.assertFalse(policy.error(5.1))
 
-    def test_emergency_recovers_to_primary_with_request_overhead_and_jitter(self):
+    def test_emergency_recovers_full_resolution_with_request_overhead_and_jitter(self):
         policy = camera.AdaptiveVideo(MAIN)
         self.assertTrue(policy.error(4))
-        self.assertEqual(policy.current["max_video_width"], 640)
+        self.assertEqual(policy.current["max_video_width"], 854)
         self.assertEqual(policy.current["max_video_kbps"], 128)
         restored = []
         gap = 0
@@ -473,7 +473,7 @@ class Capture(unittest.TestCase):
                 gap = 0
             else:
                 gap = 2
-        self.assertEqual(restored, [(10, 640), (22, 854), (34, 1280), (56, 2304)])
+        self.assertEqual(restored, [(10, 854), (22, 1280), (34, 1280), (56, 2304)])
         self.assertIs(policy.current, MAIN)
 
     def test_emergency_detail_and_recovery_with_headroom(self):
@@ -482,14 +482,14 @@ class Capture(unittest.TestCase):
         args = camera.encoding_args(policy.current)
         for option, expected in (("-maxrate", "128k"), ("-preset", "medium"), ("-b:a", "80k")):
             self.assertEqual(args[args.index(option) + 1], expected)
-        # Enough headroom to avoid restarting at another 640-wide profile.
+        # Enough headroom to avoid restarting at another 854-wide profile.
         for t in range(2, 11, 2):
             self.assertEqual(policy.ack(t, 2, .35, 2, 0), t == 10)
-        self.assertEqual(policy.current["max_video_width"], 854)
+        self.assertEqual(policy.current["max_video_width"], 1280)
         self.assertEqual(policy.current["max_video_kbps"], 560)
         args = camera.encoding_args(policy.current)
         self.assertEqual(args[args.index("-preset") + 1], "veryfast")
-        # A failed jump puts 480p in cooldown. Even on another fast window,
+        # A failed jump puts 720p in cooldown. Even on another fast window,
         # try the intermediate bitrate before probing that profile again.
         self.assertTrue(policy.error(5))
         for t in range(12, 21, 2):
@@ -497,14 +497,43 @@ class Capture(unittest.TestCase):
         self.assertEqual(policy.current["max_video_kbps"], 280)
         for t in range(22, 41, 2):
             self.assertEqual(policy.ack(t, 2, .35, 2, 0), t == 40)
+        self.assertEqual(policy.current["max_video_width"], 1280)
+
+    def test_mic_budget_retains_480p_and_leaves_upload_headroom(self):
+        config = dict(MAIN, audio=True, esp32_audio_socket="/fixture/mic.sock")
+        policy = camera.AdaptiveVideo(config)
+        self.assertTrue(policy.error(5))
+        self.assertEqual(policy.current["rtsp"], MAIN["rtsp"])
         self.assertEqual(policy.current["max_video_width"], 854)
+        self.assertLess(camera.profile_kbps(policy.current), 128 + 80)
+        args = camera.encoding_args(policy.current)
+        for option, expected in (("-maxrate", "144k"), ("-preset", "medium"), ("-b:a", "48k"),
+                                 ("-ar", "48000"), ("-bufsize", "144k")):
+            self.assertEqual(args[args.index(option) + 1], expected)
+        self.assertEqual([camera.audio_kbps(p) for p in policy.profiles], [80, 80, 80, 48, 48])
+        limited = camera.AdaptiveVideo(dict(config, max_video_width=640, max_video_kbps=128))
+        self.assertFalse(limited.error(5))
+        self.assertEqual(limited.current["max_video_kbps"], 128)
+        self.assertEqual(limited.current["max_video_width"], 640)
+
+    def test_steady_one_second_put_can_recover_but_back_off_on_failure(self):
+        policy = camera.AdaptiveVideo(dict(MAIN, audio=True, esp32_audio_socket="/fixture/mic.sock"))
+        self.assertTrue(policy.error(5))
+        for t in range(2, 41, 2):
+            self.assertEqual(policy.ack(t, 2, 1, 2, 0), t == 40)
+        self.assertEqual(policy.current["max_video_kbps"], 280)
+        self.assertTrue(policy.error(5))
+        for t in range(2, 81, 2):
+            self.assertEqual(policy.ack(t + 45, 2, 1, 2, 0), t == 80)
+        self.assertEqual(policy.current["max_video_kbps"], 280)
 
     def test_audio_does_not_scale_up_with_video(self):
         for audio in (False, True):
             policy = camera.AdaptiveVideo(dict(MAIN, audio=audio))
             self.assertTrue(policy.error(4))
             self.assertFalse(any(policy.ack(i, 2, 1.35, 2, 0) for i in range(0, 120, 2)))
-            promoted = any(policy.ack(i, 2, .9, 2, 0) for i in range(120, 180, 2))
+            # Only the audio profile has enough margin for a fast promotion.
+            promoted = any(policy.ack(i, 2, .9, 2, 0) for i in range(120, 150, 2))
             self.assertEqual(promoted, audio)
 
     def test_failed_probes_back_off_only_the_failed_profile_and_expire(self):
@@ -516,13 +545,13 @@ class Capture(unittest.TestCase):
                 now += 2
                 self.assertEqual(policy.ack(now, 2, .4, 2, 0), elapsed == wait)
             policy.reset()
-            self.assertEqual(policy.current["max_video_width"], 640)
+            self.assertEqual(policy.current["max_video_width"], 854)
             for n in range(4):
                 now += 2
                 self.assertEqual(policy.ack(now, 2, 1.9, 2, 0), n == 3)
             self.assertEqual(policy.current["max_video_kbps"], 128)
             self.assertEqual(policy.cooldowns[:-1], [20, 10, 10])
-        # Stay on 360p with a healthy link that cannot also sustain 480p.
+        # Stay on 480p with a healthy link that cannot also sustain 720p.
         for i in range(60):
             now += 2
             self.assertEqual(policy.ack(now, 2, .4, 2, 0), i == 59)
@@ -535,13 +564,13 @@ class Capture(unittest.TestCase):
 
     def test_congested_720p_falls_further_and_only_recovers_with_headroom(self):
         policy = camera.AdaptiveVideo(MAIN)
-        # Two-second chunks, a slow uplink even on the camera's backup stream.
+        # Even prolonged congestion should never select the camera's substream.
         for expected in (1300, 560, 280, 128):
             for i in range(4):
                 self.assertEqual(policy.ack(i * 3, 2, 2.9, 3, 0), i == 3)
             self.assertEqual(policy.current["max_video_kbps"], expected)
-            self.assertTrue(policy.current["rtsp"].endswith("/stream2"))
-        # Usable for this profile alone: do not oscillate back to 360p.
+            self.assertEqual(policy.current["rtsp"], MAIN["rtsp"])
+        # Usable for this profile alone: do not oscillate to the higher bitrate.
         for i in range(360):
             self.assertFalse(policy.ack(10 + i * 2, 2, 1.35, 2, 0))
         self.assertEqual(policy.current["max_video_kbps"], 128)
@@ -550,8 +579,33 @@ class Capture(unittest.TestCase):
             if policy.ack(730 + i * 2, 2, .24, 2, 0):
                 restored.append(policy.current["max_video_width"])
         # The smoothed cost still includes the earlier congestion.
-        self.assertEqual(restored, [640, 854, 1280, 2304])
+        self.assertEqual(restored, [854, 1280, 1280, 2304])
         self.assertIs(policy.current, MAIN)
+
+    def test_source_loss_at_any_level_uses_backup_then_retries_primary_at_same_rate(self):
+        config = dict(MAIN, short_segments=True)
+        for level in range(len(camera.AdaptiveVideo(config).profiles)):
+            with self.subTest(level=level):
+                policy = camera.AdaptiveVideo(config)
+                for _ in range(level):
+                    self.assertTrue(policy.lower("congestion"))
+                before = policy.current["max_video_kbps"]
+                self.assertTrue(policy.source_interrupted())
+                self.assertTrue(policy.current["rtsp"].endswith("/stream2"))
+                self.assertFalse(policy.source_interrupted())
+                rate = policy.current["max_video_kbps"]
+                self.assertLessEqual(rate, before)
+                # Even when there is too little bandwidth for a bitrate
+                # increase, a working primary can restore more detail.
+                for t in range(0, 21, 2):
+                    self.assertEqual(policy.ack(t, 2, 1.35, 2, 0), t == 20)
+                self.assertEqual(policy.current["rtsp"], MAIN["rtsp"])
+                self.assertEqual(policy.current["max_video_kbps"], rate)
+                self.assertTrue(policy.source_interrupted())
+                for t in range(0, 41, 2):
+                    self.assertEqual(policy.ack(30 + t, 2, .2, 2, 0), t == 40)
+                self.assertEqual(policy.current["rtsp"], MAIN["rtsp"])
+        self.assertFalse(camera.AdaptiveVideo(CONFIG).source_interrupted())
 
     def test_low_manual_ceilings_never_upscale_or_reopen_identical_profiles(self):
         limited = dict(CONFIG, max_video_width=640, max_video_kbps=480)
@@ -574,11 +628,13 @@ class Capture(unittest.TestCase):
         for short in (False, True):
             relay.reset_mock()
             clock.reset_mock()
-            relay.side_effect = [None] * 8 + [PermissionError()]
+            relay.side_effect = [None] * 14 + [PermissionError()]
             with self.assertRaises(PermissionError):
                 camera.serve(dict(MAIN, short_segments=short), "local.mp4")
-            self.assertEqual(relay.call_args_list[0].args[0]["rtsp"], MAIN["rtsp"])
-            self.assertTrue(all(c.args[0]["rtsp"].endswith("/stream2") for c in relay.call_args_list[1:]))
+            primary = MAIN["rtsp"]
+            backup = primary.replace("/stream1", "/stream2")
+            self.assertEqual([c.args[0]["rtsp"] for c in relay.call_args_list],
+                             [primary, backup] * 7 + [primary])
             self.assertEqual([c.args[0] for c in clock.sleep.call_args_list], [2, 4, 8, 16, 30, 30, 30])
 
     @patch("unit_camera.sys.stderr", new_callable=StringIO)
@@ -762,7 +818,7 @@ class Capture(unittest.TestCase):
                     expected.extend([(12, 5), (13, 5), (14, 5)])
                 self.assertEqual(sent, expected)
                 fallback = isinstance(failure, TimeoutError) or lapse > 5
-                self.assertEqual(policy.current["max_video_width"], 640 if fallback else 2304)
+                self.assertEqual(policy.current["max_video_width"], 854 if fallback else 2304)
                 self.assertEqual(policy.current["max_video_kbps"], 128 if fallback else 2200)
         clock.sleep.assert_not_called()
 
@@ -929,9 +985,9 @@ class Capture(unittest.TestCase):
             ("640x360", "30", 2, "640x360", 20, True, dict(corrected[-1], short_segments=True)),
             ("640x360", "15", 2, "640x360", 30, True, corrected[-1]),
             ("426x240", "15", 2, "426x240", 30, True, corrected[-1]),
-            ("1280x720", "15", 4, "854x480", 30, True, camera.AdaptiveVideo(MAIN).profiles[2]),
-            ("1280x720", "15", 4, "640x360", 30, True, camera.AdaptiveVideo(MAIN).profiles[3]),
-            ("1280x720", "15", 4, "640x360", 30, True, camera.AdaptiveVideo(MAIN).profiles[4]),
+            ("2304x1296", "15", 4, "1280x720", 30, True, corrected[2]),
+            ("1280x720", "15", 4, "854x480", 30, True, corrected[3]),
+            ("2304x1296", "15", 4, "854x480", 30, True, corrected[4]),
             ("2304x1296", "20", 2, "2304x1296", 40, False, dict(MAIN, max_video_kbps=5200)),
             ("1920x1440", "15", 2, "1728x1296", 30, False, MAIN),
         ):

@@ -116,7 +116,7 @@ class MicrophoneStream(unittest.TestCase):
             self.assertTrue(20 < amplitude(block, 100) < 36)
 
     def test_external_tone_silence_recovery_never_camera_audio(self):
-        for seconds, mode in ((2, "hum"), (1, "hum"), (1, "natural")):
+        for seconds, mode in ((2, "hum"), (1, "hum"), (1, "natural"), (2, "natural")):
             with self.subTest(segment_seconds=seconds, mode=mode):
                 self.check_audio_recovery(seconds, mode)
 
@@ -154,6 +154,9 @@ class MicrophoneStream(unittest.TestCase):
             config = dict(endpoint="http://127.0.0.1/app/v1/camera-ingest/" + "a" * 36,
                           key="fixture", esp32_audio_socket=path, audio=True,
                           esp32_denoise=mode, ffmpeg=FFMPEG, short_segments=seconds == 1)
+            if seconds == 2 and mode == "natural":
+                config = camera.AdaptiveVideo(dict(config, adaptive_video=True)).profiles[-1]
+                self.assertEqual(camera.audio_kbps(config), 48)
             packet = struct.pack("<320h", *(round(9000 * math.sin(i * math.pi / 8)) for i in range(320)))
             line = b"mic_pcm=" + base64.b64encode(packet) + b"\n"
             done, muted = threading.Event(), threading.Event()

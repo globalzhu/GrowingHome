@@ -338,6 +338,21 @@ def segment_seconds(config):
     return 1 if short else 2
 
 
+def audio_kbps(config):
+    if config.get("audio") is not True:
+        return 0
+    # This microphone supplies 16 kHz mono. At the two lowest rungs share
+    # its savings between the picture and a smaller overall upload.
+    if (config.get("adaptive_video") is True and int(config.get("max_video_kbps", 1600)) <= 280
+            and microphone_path(config)):
+        return 48
+    return AUDIO_KBPS
+
+
+def profile_kbps(config):
+    return int(config.get("max_video_kbps", 1600)) + audio_kbps(config)
+
+
 def encoding_args(config, overlay=""):
     seconds = segment_seconds(config)
     bitrate = int(config.get("max_video_kbps", 1600))
@@ -359,7 +374,7 @@ def encoding_args(config, overlay=""):
                 audio += ["-af", TANK_NATURAL]
         else:
             audio = ["-map", "0:a:0?"]
-        audio += ["-c:a", "aac", "-ac", "1", "-ar", "48000", "-b:a", f"{AUDIO_KBPS}k"]
+        audio += ["-c:a", "aac", "-ac", "1", "-ar", "48000", "-b:a", f"{audio_kbps(config)}k"]
     # Avoid duplicating frames from e.g. 15 fps cameras. The fallback covers
     # sources without a usable nominal rate. Keep the existing 20 fps ceiling.
     # Resolve the actual camera dimensions on connection, including substreams.
@@ -386,13 +401,16 @@ def encoding_args(config, overlay=""):
     # cheaper static scenes to stay well below the ceiling without padding.
     capped = config.get("adaptive_video") is True or width > 1280 or bitrate > 3200
     buffer = bitrate * 3 // 5 if capped else bitrate * 2
-    # At the emergency ceiling, spend a little more encoder time on detail
-    # without raising the bitrate, changing the frame rate or adding B-frames.
-    emergency = config.get("adaptive_video") is True and width <= 640 and bitrate == 128
+    # Give the periodic IDR more space at low rates without filling the
+    # larger VBV on startup or introducing B-frames / lookahead latency.
+    low_rate = config.get("adaptive_video") is True and width <= 854 and bitrate <= 280
+    if low_rate:
+        buffer = bitrate
+        quality += ["-x264-params", "vbv-init=0.5"]
     # Time-based IDRs keep boundaries independent of source fps. Retain
     # eight seconds locally so a late PUT can still be followed in order.
     return ["-map", "0:v:0", *audio, "-filter_threads", "2", "-vf", filters,
-            "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "medium" if emergency else "veryfast", *quality,
+            "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "medium" if low_rate else "veryfast", *quality,
             "-tune", "zerolatency", "-threads", "2", "-g", str(20 * seconds), "-sc_threshold", "0",
             "-force_key_frames", f"expr:gte(t,n_forced*{seconds})", "-forced-idr", "1",
             "-crf", "22" if bitrate <= 1600 or capped else "20",
@@ -421,36 +439,52 @@ class AdaptiveVideo:
     def __init__(self, config):
         width = int(config.get("max_video_width", 1280))
         kbps = int(config.get("max_video_kbps", 1600))
-        backup = dict(config)
+        self.backup_rtsp = None
+        self.on_backup = False
+        self.primary_wait = 20
         if config.get("fallback_stream"):
             camera = parse.urlsplit(config.get("rtsp", ""))
             if config["fallback_stream"] != "stream2" or camera.path != "/stream1":
                 raise ValueError("Expected stream2 fallback from /stream1")
-            backup["rtsp"] = camera._replace(path="/stream2").geturl()
+            self.backup_rtsp = camera._replace(path="/stream2").geturl()
         self.profiles = [config]
         previous = dict(config, max_video_width=width, max_video_kbps=kbps)
         # A link with high per-request overhead can still sustain the full
         # picture. Halve the request rate before reducing resolution, and
         # recover the picture before trying short fragments again.
         if segment_seconds(config) == 1:
-            previous["short_segments"] = backup["short_segments"] = False
+            previous["short_segments"] = False
             self.profiles.append(previous)
-        self.first_backup = len(self.profiles)
-        for limit, rate in ((1280, 1300), (854, 560), (640, 280), (640, 128)):
-            candidate = dict(backup, max_video_width=min(width, limit), max_video_kbps=min(kbps, rate))
+        # A slow uplink does not mean the local camera is slow. Downsample
+        # stream1 locally; a small stream2 would cap every reduced profile.
+        self.first_reduced = len(self.profiles)
+        floor = 144 if microphone_path(config) else 128
+        for limit, rate in ((1280, 1300), (1280, 560), (854, 280), (854, floor)):
+            candidate = dict(previous, max_video_width=min(width, limit), max_video_kbps=min(kbps, rate))
             if candidate != previous:
                 self.profiles.append(candidate)
                 previous = candidate
         self.level = 0
         # Track each destination independently across encoder restarts.
-        self.base_cooldowns = [20 if i < self.first_backup else 10 for i in range(len(self.profiles) - 1)]
+        self.base_cooldowns = [20 if i < self.first_reduced else 10 for i in range(len(self.profiles) - 1)]
         self.cooldowns = self.base_cooldowns.copy()
         self.probing = False
         self.reset()
 
     @property
     def current(self):
-        return self.profiles[self.level]
+        profile = self.profiles[self.level]
+        return dict(profile, rtsp=self.backup_rtsp) if self.on_backup else profile
+
+    def source_interrupted(self):
+        if not self.backup_rtsp or self.on_backup:
+            return False
+        self.on_backup = True
+        self.level = min(len(self.profiles) - 1, max(self.level, self.first_reduced))
+        self.probing = False
+        self.reset()
+        print("video source interrupted; using backup", file=sys.stderr, flush=True)
+        return True
 
     def reset(self):
         self.pressure = 0.0
@@ -480,17 +514,17 @@ class AdaptiveVideo:
         # leave time to reopen RTSP before the channel expires at 18 seconds.
         return elapsed >= 4 and self.lower("prolonged upload failure", target=len(self.profiles) - 1)
 
-    def recovery_level(self, audio):
+    def recovery_level(self):
         # The two lowest profiles have the same picture size. Avoid an extra
         # camera reconnect when even scaling the entire smoothed upload cost
         # (including fixed overhead) leaves 40% headroom at the larger size.
         step = self.level - 1
         higher = step - 1
-        if (higher >= self.first_backup
+        if (higher >= self.first_reduced
                 and self.current["max_video_width"] == self.profiles[step]["max_video_width"]
                 and self.profiles[higher]["max_video_width"] > self.current["max_video_width"]
                 and self.cooldowns[higher:self.level] == self.base_cooldowns[higher:self.level]):
-            growth = (self.profiles[higher]["max_video_kbps"] + audio) / (self.profiles[step]["max_video_kbps"] + audio)
+            growth = profile_kbps(self.profiles[higher]) / profile_kbps(self.profiles[step])
             if self.load * growth < .6:
                 return higher
         return step
@@ -513,16 +547,27 @@ class AdaptiveVideo:
             self.lag = 0.0
         if self.first_ack is None:
             self.first_ack = now
+        # Probe the primary even if the uplink can only sustain the lowest
+        # bitrate. Keep that rate until stream1 itself has been measured.
+        if self.on_backup:
+            if now - self.first_ack < self.primary_wait:
+                return False
+            self.on_backup = False
+            self.primary_wait = min(120, self.primary_wait * 2)
+            self.reset()
+            print("video retrying primary source", file=sys.stderr, flush=True)
+            return True
+        if now - self.first_ack >= 30:
+            self.primary_wait = 20
         healthy = not self.pressure and self.lag <= 1
         promote = False
         if self.level:
-            # Reserve up to 200 ms of fixed request time and keep AAC at
-            # its existing rate. Only the video grows at the next profile.
-            next_rate = int(self.profiles[self.level - 1].get("max_video_kbps", 1600))
-            audio = AUDIO_KBPS if self.current.get("audio") is True else 0
-            factor = (next_rate + audio) / (self.current["max_video_kbps"] + audio)
+            # Reserve up to 200 ms of fixed request time. Include changes
+            # in the audio budget when projecting the next upload.
+            target = self.profiles[self.level - 1]
+            factor = profile_kbps(target) / profile_kbps(self.current)
             fixed = min(upload, .2)
-            next_seconds = segment_seconds(self.profiles[self.level - 1])
+            next_seconds = segment_seconds(target)
             projected = fixed / next_seconds + (upload - fixed) * factor / seconds
             weight = .8 ** (seconds / 2)
             self.load = projected if self.load is None else weight * self.load + (1 - weight) * projected
@@ -530,6 +575,11 @@ class AdaptiveVideo:
             # little progress without restarting a long recovery window.
             if healthy and self.load < .75:
                 self.stable += min(gap, seconds)
+            elif (healthy and self.load < .95 and upload <= .55 * seconds
+                  and next_seconds == segment_seconds(self.current)):
+                # Fixed overhead can dominate a small fragment. Allow a
+                # slower probe after sustained spare time on this profile.
+                self.stable += min(gap, seconds) / 4
             else:
                 self.stable = max(0.0, self.stable - 2 * seconds)
             promote = self.stable >= self.cooldowns[self.level - 1]
@@ -537,7 +587,7 @@ class AdaptiveVideo:
             self.cooldowns[self.level] = self.base_cooldowns[self.level]
             self.probing = False
         if promote:
-            self.level = self.recovery_level(audio)
+            self.level = self.recovery_level()
             self.probing = True
             self.reset()
             print(f"video stable; limit={self.current.get('max_video_kbps', 1600)}k", file=sys.stderr, flush=True)
@@ -677,6 +727,7 @@ def relay(config, fixture=None, adaptive=None, snapshots=None):
                     kbps = 8 * sent_bytes / max(1, media_seconds) / 1000
                     print(f"video segments={sent} skipped={skipped} retries={retries} max_ack_gap={max_gap:.1f}s"
                           f" max_put={max_upload:.2f}s avg_ts_kbps={kbps:.0f} width_limit={config.get('max_video_width', 1280)}"
+                          f" video_limit_kbps={config.get('max_video_kbps', 1600)} backup={int(bool(adaptive and adaptive.on_backup))}"
                           f"{mic.report() if mic else ''}",
                           file=sys.stderr, flush=True)
                     sent = skipped = retries = sent_bytes = 0
@@ -736,18 +787,17 @@ def serve(config, fixture=None):
             if profile_change:
                 backoff = 2
                 continue
-            # Both original profiles use the same RTSP source.
-            if adaptive and adaptive.lower("source interrupted", target=adaptive.first_backup):
+            if adaptive and adaptive.source_interrupted():
                 continue
             if time.monotonic() - started >= 45:
                 backoff = 2
             time.sleep(backoff)
             if adaptive or bound:
                 backoff = min(30, backoff * 2)
-            if bound and adaptive:
-                # Both streams failed. Recheck the primary on the next cycle
-                # even if the camera reappears at the same address.
-                adaptive = AdaptiveVideo(config)
+            if adaptive:
+                # No ACK can trigger a primary probe if the backup is also
+                # down. Reopen stream1 after backoff at the last bitrate.
+                adaptive.on_backup = False
 
 
 if __name__ == "__main__":
