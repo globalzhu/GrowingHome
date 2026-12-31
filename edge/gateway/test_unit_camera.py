@@ -654,20 +654,56 @@ class Capture(unittest.TestCase):
         self.assertEqual(policy.level, 3)
         self.assertFalse(policy.error(60))
         # Good connectivity can restore the top rung in one switch.
-        self.assertTrue(any(policy.ack(t, 1, .14, 1, 0) for t in range(11)))
+        self.assertTrue(any(policy.ack(t, 1, .14, 1, 0) for t in range(31)))
         self.assertIs(policy.current, config)
+
+    def test_short_bandwidth_bursts_do_not_switch_the_decoder(self):
+        config = dict(MAIN, short_segments=True, direct_ingest=True)
+        policy = camera.AdaptiveVideo(config)
+        self.assertTrue(policy.error(12))
+        for start in range(0, 100, 25):
+            for t in range(start, start + 24):
+                self.assertFalse(policy.ack(t, 1, .12, 1, 0))
+            self.assertFalse(policy.ack(start + 24, 1, 1, 3, 2))
+        self.assertEqual(policy.level, 3)
+        for t in range(100, 126):
+            self.assertFalse(policy.ack(t, 1, .12, 1, 0))
+        self.assertFalse(policy.error(.5))
+        self.assertFalse(policy.ack(126, 1, .12, 1, 0))
+        self.assertEqual(policy.stable, 0)
+        for t in range(127, 157):
+            self.assertEqual(policy.ack(t, 1, .12, 1, 0), t == 156)
+        self.assertIs(policy.current, config)
+        # An unsuccessful cross-rung probe returns straight to the last
+        # sustainable rate. A brief rebound cannot immediately reverse it.
+        for t in range(157, 200):
+            self.assertFalse(policy.ack(t, 1, .12, 1, 0))
+        self.assertTrue(policy.error(5))
+        self.assertEqual(policy.level, 3)
+        for t in range(201, 261):
+            self.assertEqual(policy.ack(t, 1, .12, 1, 0), t == 260)
+        self.assertEqual(policy.level, 1)
+
+    def test_ended_speed_burst_cannot_skip_intermediate_rate(self):
+        policy = camera.AdaptiveVideo(dict(MAIN, short_segments=True, direct_ingest=True,
+                                           max_video_width=1280, max_video_kbps=650, audio=True))
+        self.assertTrue(policy.error(9))
+        for t in range(31):
+            upload = .063 if t < 25 else .625
+            self.assertEqual(policy.ack(t, 1, upload, min(t, 1), 0), t == 30)
+        self.assertEqual(policy.current["max_video_kbps"], 280)
 
     def test_short_direct_recovers_when_uploads_overlap_and_backs_off_a_failed_probe(self):
         policy = camera.AdaptiveVideo(dict(MAIN, short_segments=True, direct_ingest=True))
         self.assertTrue(policy.error(12))
-        for t in range(1, 11):
-            self.assertEqual(policy.ack(t, 1, .78, 1, 0), t == 10)
+        for t in range(1, 31):
+            self.assertEqual(policy.ack(t, 1, .78, 1, 0), t == 30)
         self.assertEqual(policy.current["max_video_width"], 1280)
         # Sequential ACKs falling behind real time must still apply pressure.
-        self.assertTrue(any(policy.ack(t, 1, 2.35, 1.5, 0) for t in range(20)))
+        self.assertTrue(any(policy.ack(t, 1, 2.35, 1.5, 0) for t in range(31, 51)))
         self.assertEqual(policy.current["max_video_width"], 854)
-        for t in range(1, 21):
-            self.assertEqual(policy.ack(t, 1, .78, 1, 0), t == 20)
+        for t in range(51, 111):
+            self.assertEqual(policy.ack(t, 1, .78, 1, 0), t == 110)
         self.assertEqual(policy.current["max_video_width"], 1280)
 
     def test_shared_bandwidth_contention_does_not_trigger_another_immediate_probe(self):
@@ -704,7 +740,7 @@ class Capture(unittest.TestCase):
         self.assertTrue(any(policy.ack(71 + t, 1, 2.35, 1, 0) for t in range(30)))
         self.assertIs(policy.current, config)
         self.assertTrue(policy.error(5))
-        self.assertEqual(policy.cooldowns, [40])
+        self.assertEqual(policy.cooldowns, [60])
         self.assertFalse(any(policy.ack(105 + t, 1, 2.35, 1, 0) for t in range(100)))
 
     @unittest.skipUnless(FFMPEG, "FFmpeg required for synchronized HLS")

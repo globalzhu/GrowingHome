@@ -620,9 +620,12 @@ class AdaptiveVideo:
                 previous = candidate
         self.level = 0
         # Track each destination independently across encoder restarts.
-        self.base_cooldowns = [20 if i < self.first_reduced else 10 for i in range(len(self.profiles) - 1)]
+        # Each aligned switch forces a decoder boundary, even at the same
+        # resolution. Wait out a short burst of bandwidth before switching.
+        self.base_cooldowns = [30 if self.aligned else 20 if i < self.first_reduced else 10
+                               for i in range(len(self.profiles) - 1)]
         self.cooldowns = self.base_cooldowns.copy()
-        self.probing = False
+        self.probe_from = None
         self.shared_limit = False
         self.reset()
 
@@ -636,7 +639,7 @@ class AdaptiveVideo:
             return False
         self.on_backup = True
         self.level = min(len(self.profiles) - 1, max(self.level, self.first_reduced))
-        self.probing = False
+        self.probe_from = None
         self.reset()
         print("video source interrupted; using backup", file=sys.stderr, flush=True)
         return True
@@ -655,9 +658,15 @@ class AdaptiveVideo:
         level = self.level + 1 if target is None else target
         if not self.level < level < len(self.profiles):
             return False
-        if self.probing:
+        if self.probe_from is not None:
             self.cooldowns[self.level] = min(120, self.cooldowns[self.level] * 2)
-            self.probing = False
+            if self.aligned:
+                # Undo a failed multi-rung jump in one decoder change. A
+                # prolonged outage can still force a lower emergency rate.
+                level = max(level, self.probe_from)
+                retry = self.probe_from - 1
+                self.cooldowns[retry] = max(60, self.cooldowns[retry])
+            self.probe_from = None
         self.level = level
         # At the smallest rate there is no cheaper body to switch to.
         # A serial backlog on a high-RTT path would never clear on its own.
@@ -682,13 +691,14 @@ class AdaptiveVideo:
         # leave time to reopen RTSP before the channel expires at 18 seconds.
         return elapsed >= 4 and self.lower("prolonged upload failure", target=len(self.profiles) - 1)
 
-    def recovery_level(self):
+    def recovery_level(self, projected):
         step = self.level - 1
         if self.aligned:
-            # Only skip an intermediate rate on clear evidence of headroom.
+            # A short speed burst still influences the smoothed load after
+            # it ends. Require headroom on the latest ACK as well.
             while step and self.cooldowns[step - 1] == self.base_cooldowns[step - 1]:
                 growth = profile_kbps(self.profiles[step - 1]) / profile_kbps(self.profiles[self.level - 1])
-                if self.load * growth >= .55:
+                if max(self.load, projected) * growth >= .55:
                     break
                 step -= 1
             return step
@@ -725,6 +735,10 @@ class AdaptiveVideo:
         if competing or (self.aligned and self.pressure >= 2 and self.lag > 2.25 and upload > 3.4):
             self.pressure = max(4, self.pressure)
             self.shared_limit = self.level < len(self.profiles) - 1
+        if self.aligned and (self.retried or skipped or gap > 3):
+            # A real interruption invalidates the pre-outage upgrade credit.
+            # Ordinary ACK jitter only debits a little progress below.
+            self.stable = 0.0
         self.retried = False
         if self.pressure >= (4 if self.aligned else 8):
             if self.lower("sustained capture or upload delay"):
@@ -774,7 +788,8 @@ class AdaptiveVideo:
                 # On a long path the per-body time may be mostly latency.
                 # Sustained in-order delivery with a spare slot earns a
                 # slower probe. A failed probe still doubles the cooldown.
-                self.stable += min(gap, seconds) / 3
+                divisor = 2 if self.level == len(self.profiles) - 1 else 3
+                self.stable += min(gap, seconds) / divisor
             elif (healthy and self.load < .95 and upload <= .55 * seconds
                   and next_seconds == segment_seconds(self.current)):
                 # Fixed overhead can dominate a small fragment. Allow a
@@ -783,13 +798,14 @@ class AdaptiveVideo:
             else:
                 self.stable = max(0.0, self.stable - 2 * seconds)
             promote = self.stable >= self.cooldowns[self.level - 1]
-        if self.probing and (promote or (healthy and now - self.first_ack >= 30)):
+        trial_seconds = 60 if self.aligned else 30
+        if self.probe_from is not None and (promote or (healthy and now - self.first_ack >= trial_seconds)):
             self.cooldowns[self.level] = self.base_cooldowns[self.level]
-            self.probing = False
+            self.probe_from = None
         if promote:
-            self.level = self.recovery_level()
+            self.probe_from = self.level
+            self.level = self.recovery_level(projected)
             self.shared_limit = False
-            self.probing = True
             self.reset()
             print(f"video stable; limit={self.current.get('max_video_kbps', 1600)}k", file=sys.stderr, flush=True)
             return True
