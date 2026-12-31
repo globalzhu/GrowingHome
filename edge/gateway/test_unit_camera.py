@@ -584,6 +584,24 @@ class Capture(unittest.TestCase):
         self.assertFalse(policy.error(5.1))
         self.assertFalse(policy.error(5.1))
 
+    def test_persistent_failure_halves_emergency_payload_once_without_lowering_resolution(self):
+        for short, direct in ((True, True), (True, False), (False, True)):
+            policy = camera.AdaptiveVideo(dict(MAIN, short_segments=short, direct_ingest=direct))
+            self.assertTrue(policy.error(15))
+            floor = policy.current
+            self.assertEqual(camera.segment_seconds(floor), 2)
+            self.assertFalse(policy.error(11.9))
+            self.assertEqual(policy.error(12), short and direct)
+            self.assertFalse(policy.error(60))
+            self.assertEqual(policy.current, dict(floor, short_segments=short and direct))
+            if short and direct:
+                for t in range(1, 12):
+                    self.assertEqual(policy.ack(t, 1, .1, 1, 0), t == 11)
+                self.assertEqual(camera.segment_seconds(policy.current), 2)
+                self.assertGreater(policy.current["max_video_kbps"], floor["max_video_kbps"])
+                self.assertTrue(policy.error(5))
+                self.assertEqual(policy.current, floor)
+
     def test_emergency_recovers_full_resolution_with_request_overhead_and_jitter(self):
         policy = camera.AdaptiveVideo(MAIN)
         self.assertTrue(policy.error(4))

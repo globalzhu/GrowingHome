@@ -326,9 +326,10 @@ class OrderedVideo:
     """Overlap two slow direct uploads without publishing out of order."""
     recovery_segments = 4
 
-    def __init__(self, first, second, playlist):
+    def __init__(self, first, second, playlist, seconds=2):
         self.active, self.spare = first, second
         self.playlist = playlist
+        self.seconds = seconds
         self.worker = ThreadPoolExecutor(max_workers=2)
         self.pending = self.cancelled = None
         self.serial = 1  # Require one successful PUT before overlapping.
@@ -379,7 +380,7 @@ class OrderedVideo:
         # manifest. Read only its immediate successor, never a backlog.
         while not wait([job], timeout=.1).done:
             try:
-                segment = next_segment(self.playlist.read_text(), seq)
+                segment = next_segment(self.playlist.read_text(), seq, self.seconds)
                 if not segment or segment[1] != seq + 1:
                     continue
                 duration, number = segment
@@ -535,6 +536,7 @@ class AdaptiveVideo:
         kbps = int(config.get("max_video_kbps", 1600))
         self.backup_rtsp = None
         self.on_backup = False
+        self.short_emergency = False
         self.primary_wait = 20
         if config.get("fallback_stream"):
             camera = parse.urlsplit(config.get("rtsp", ""))
@@ -568,6 +570,8 @@ class AdaptiveVideo:
     @property
     def current(self):
         profile = self.profiles[self.level]
+        if self.short_emergency:
+            profile = dict(profile, short_segments=True)
         return dict(profile, rtsp=self.backup_rtsp) if self.on_backup else profile
 
     def source_interrupted(self):
@@ -606,7 +610,18 @@ class AdaptiveVideo:
         # Count time since the first failed PUT, including retry delays. A
         # short reconnect can stay at full quality. After four seconds
         # leave time to reopen RTSP before the channel expires at 18 seconds.
-        return elapsed >= 4 and self.lower("prolonged upload failure", target=len(self.profiles) - 1)
+        if elapsed >= 4 and self.lower("prolonged upload failure", target=len(self.profiles) - 1):
+            return True
+        # Even the smallest two-second body can time out on a cold link.
+        # Try smaller requests once, only on channels supporting short HLS.
+        if (elapsed >= 12 and not self.short_emergency and self.level >= self.first_reduced
+                and self.current.get("direct_ingest") is True
+                and segment_seconds(self.profiles[0]) == 1):
+            self.short_emergency = True
+            self.reset()
+            print("video upload still failing; using one-second emergency segments", file=sys.stderr, flush=True)
+            return True
+        return False
 
     def recovery_level(self):
         # The two lowest profiles have the same picture size. Avoid an extra
@@ -682,6 +697,7 @@ class AdaptiveVideo:
             self.probing = False
         if promote:
             self.level = self.recovery_level()
+            self.short_emergency = False
             self.probing = True
             self.reset()
             print(f"video stable; limit={self.current.get('max_video_kbps', 1600)}k", file=sys.stderr, flush=True)
@@ -737,9 +753,10 @@ def relay(config, fixture=None, adaptive=None, snapshots=None):
         try:
             last = -1
             playlist = Path(root, "live.m3u8")
-            if (adaptive and config.get("direct_ingest") is True and seconds == 2
+            if (adaptive and config.get("direct_ingest") is True
+                    and (seconds == 2 or adaptive.short_emergency)
                     and int(config.get("max_video_kbps", 1600)) <= 144):
-                video = OrderedVideo(video, make_uploader(config, fixture), playlist)
+                video = OrderedVideo(video, make_uploader(config, fixture), playlist, seconds)
             manifest = ""
             last_change = last_report
             retry_delay = .25
@@ -829,6 +846,7 @@ def relay(config, fixture=None, adaptive=None, snapshots=None):
                     print(f"video segments={sent} skipped={skipped} retries={retries} max_ack_gap={max_gap:.1f}s"
                           f" max_put={max_upload:.2f}s avg_ts_kbps={kbps:.0f} width_limit={config.get('max_video_width', 1280)}"
                           f" video_limit_kbps={config.get('max_video_kbps', 1600)} backup={int(bool(adaptive and adaptive.on_backup))}"
+                          f" segment_seconds={seconds}"
                           f"{mic.report() if mic else ''}",
                           file=sys.stderr, flush=True)
                     sent = skipped = retries = sent_bytes = 0
