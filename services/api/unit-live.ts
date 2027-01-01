@@ -3,7 +3,6 @@ import childProcess from "node:child_process";
 import { createHash } from "node:crypto";
 import express, { type Express, type Request, type Response } from "express";
 import {
-  day,
   deny,
   equal,
   sign,
@@ -12,13 +11,14 @@ import {
   type Runtime,
 } from "./base";
 import type { SQL, Store } from "./db";
+import { analyzeDiary } from "./diary-frames";
+import { diaryDay, illustratedDiary, saveDiary, type DiaryReel } from "./diary-reels";
 import {
-  LiveEncoder, balancedWindow, continueTransport, masterPlaylist, readyWindow, sourceSize, validTransportStream, windowStart,
+  LiveEncoder, balancedWindow, masterPlaylist, readyWindow, sourceSize, validTransportStream, windowStart,
   type Media, type Source,
 } from "./live-renditions";
 
-// Keep room audio in the ephemeral live window. Only the three daily archive
-// segments are remuxed. Copy timestamps so adjacent diary segments stay aligned.
+// Room audio stays in the live window. Preserve timestamps within each shot.
 async function silentDiarySegment(bytes: Buffer): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const ffmpeg =
@@ -103,6 +103,7 @@ const ingressKey = (env: Runtime, channel: string) =>
   sign(env.secret, "unit-ingest:" + channel);
 type Segment = Source & {
   broadcast: object;
+  diaryAudience: string;
   jpeg?: Buffer;
   mediaSequence: number;
   discontinuities: number;
@@ -124,8 +125,7 @@ function fastWindow(items: Segment[]) {
   return items.length - start >= 4 ? items.slice(start) : [];
 }
 
-// Keep the existing three silent diary files and timeline. Adjacent TS
-// fragments come from the same muxer and are remuxed together without audio.
+// Each diary shot uses three pairs of short fragments or three regular ones.
 function diaryWindow(items: Segment[], count: number) {
   const parts = items.slice(-count);
   if (parts.length !== count || parts.at(-1)!.seq - parts[0].seq !== count - 1 ||
@@ -261,10 +261,25 @@ export async function unitLiveAdmin(
       memberCount: unit.data.unit.purpose === "occupied" ? unit.data.unit.count : 0,
       cameras,
       water: await unitWater(c.sql, kit, c.now),
-      reels: await c.sql(
-        "select id,at_ms::float8 at,visible from gh_keeper_reels where kit_id=$1 order by at_ms desc limit 30",
-        [kit],
-      ),
+      reels: (await c.sql<DiaryReel & {
+        at: number; visible: boolean; pet: string; name: string; species: string;
+      }>(
+        `select r.id,r.day,r.at_ms::float8 at,r.visible,r.durations,e.scenes,
+           p.id pet,p.content->>'name' name,p.species
+         from gh_keeper_reels r left join gh_keeper_edits e on e.reel=r.id
+         left join gh_trial_pets p on p.id=r.pets[1]
+         where r.kit_id=$1 order by r.at_ms desc limit 30`, [kit],
+      )).map(r => {
+        const story = r.pet && illustratedDiary(r, { pet: r.pet, name: r.name, species: r.species }, "");
+        return {
+          id: r.id, at: r.at, visible: r.visible,
+          seconds: r.durations.reduce((a, b) => a + b, 0),
+          story: story ? {
+            title: story.title, width: story.width, height: story.height,
+            captions: story.frames.map(frame => frame.caption),
+          } : undefined,
+        };
+      }),
       online:
         !!old?.enabled &&
         cameras.some((a) => a.id === old.asset_id) &&
@@ -403,8 +418,16 @@ export async function recentUnitFrames(
         images: images.reverse() }
     : null;
 }
-export function mountUnitStream(app: Express, db: Store, env: Runtime) {
-  const collecting = new Set<string>();
+export function mountUnitStream(
+  app: Express, db: Store, env: Runtime, analyze = analyzeDiary,
+) {
+  // No queue of live buffers: a busy worker skips to the next complete window.
+  // Remember only the next sample time, never camera frames, after a job ends.
+  const nextSample = new Map<string, number>();
+  let collecting = false;
+  const audience = `array(select p.id from gh_unit_live_pages m
+    join gh_trial_pets p on p.id=m.pet_id and p.published
+    where m.kit_id=l.kit_id and (p.kit_id is null or p.kit_id=l.kit_id) order by p.id)`;
   app.put("/app/v1/camera-ingest/:channel/water", async (req, res) => {
     const channel = String(req.params.channel);
     if (
@@ -517,17 +540,17 @@ export function mountUnitStream(app: Express, db: Store, env: Runtime) {
         res.sendStatus(422);
         return;
       }
-      const today = day(env.now() + 8 * 3600000);
+      const now = env.now();
       const seconds = Number(req.query.duration);
       const diaryCount = seconds < 1.5 ? 6 : 3;
+      const due = !collecting && seq % diaryCount === 0 && now >= (nextSample.get(channel) ?? 0);
       const [r] = await db.tx((sql) =>
         sql(
-          `select kit_id, $3::boolean
-            and not exists(select 1 from gh_keeper_reels r where r.kit_id=l.kit_id and r.day=$2)
-            and exists(select 1 from gh_unit_live_pages m join gh_trial_pets p on p.id=m.pet_id
-              where m.kit_id=l.kit_id and p.published) collect
-        from (${active}) l where channel::text=$1`,
-          [channel, today, seq % diaryCount === 0],
+          `select kit_id,asset_id,${audience} pets,$3::boolean and not exists(
+            select 1 from gh_keeper_reels r where r.kit_id=l.kit_id and r.day=$2
+              and (not r.visible or r.asset<>l.asset_id)
+          ) collect from (${active}) l where channel::text=$1`,
+          [channel, diaryDay(now), due],
         ),
       );
       if (!r) {
@@ -544,6 +567,7 @@ export function mountUnitStream(app: Express, db: Store, env: Runtime) {
       const gap = !!last && last.seq !== seq - 1;
       items.push({
         broadcast: last?.broadcast ?? {},
+        diaryAudience: JSON.stringify(r.pets),
         seq,
         mediaSequence: last ? last.mediaSequence + 1 : seq,
         discontinuities: (last?.discontinuities ?? 0) + Number(gap),
@@ -558,60 +582,38 @@ export function mountUnitStream(app: Express, db: Store, env: Runtime) {
       // window is readable, without waiting for FFmpeg or the archive write.
       res.sendStatus(204);
       encoders.get(env)?.update(channel, retained, false);
-      if (!r.collect || collecting.has(r.kit_id)) return;
+      if (!r.collect || !r.pets.length || collecting) return;
+      // Publishing or withdrawing a pet doesn't always rotate the channel.
+      // Never include any fragment from outside this publication's audience.
+      const latest = items.at(-1)!;
+      if (items.slice(-diaryCount).some(part => part.diaryAudience !== latest.diaryAudience)) return;
       const parts = diaryWindow(items, diaryCount);
-      if (!parts) return;
-      collecting.add(r.kit_id);
+      if (!parts || diaryDay(parts[0].at) !== diaryDay(items.at(-1)!.at)) return;
+      collecting = true;
       try {
         const silent: Buffer[] = [];
-        // One FFmpeg process per unit at a time, even if another window arrives.
+        // Run one diary FFmpeg process at a time across all units.
         // Keep the 3 MiB limit per segment. Joining the six-second 2K movie
         // into a single buffer would exceed that limit and duplicate memory.
-        for (const part of parts) {
-          const media = await silentDiarySegment(part.body);
-          const previous = silent.at(-1);
-          if (previous && validTransportStream(previous) && validTransportStream(media))
-            continueTransport(previous, media);
-          silent.push(media);
-        }
-        await db.tx(async (sql) => {
-          const [clip] = await sql(
-            `insert into gh_keeper_reels(id,kit_id,asset,day,at_ms,pets,durations)
-            select $1,l.kit_id,l.asset_id,$2,$3,array_agg(p.id order by p.id),$4::float8[]
-            from (${active}) l join gh_unit_live_pages m using(kit_id) join gh_trial_pets p on p.id=m.pet_id and p.published
-            where channel::text=$5 group by l.kit_id,l.asset_id on conflict(kit_id,day) do nothing returning id,kit_id,asset,pets`,
-            [uuid(), today, parts[0].at, parts.map((p) => p.seconds), channel],
+        for (const part of parts) silent.push(await silentDiarySegment(part.body));
+        const sample = await analyze(silent);
+        if (sample) await db.tx(async (sql) => {
+          const [current] = await sql(
+            `select 1 from (${active}) l where channel::text=$1 and kit_id=$2 and asset_id=$3
+             and ${audience}=$4::text[]`,
+            [channel, r.kit_id, r.asset_id, r.pets],
           );
-          if (!clip) return;
-          for (const [index, media] of silent.entries())
-            await sql("insert into gh_keeper_segments values($1,$2,$3)", [
-              clip.id,
-              index,
-              media,
-            ]);
-          await sql(
-            `insert into gh_keeper_memory select p,$2,'reel',$3,$4,$5,$6::jsonb from unnest($1::text[]) p on conflict do nothing`,
-            [
-              clip.pets,
-              clip.kit_id,
-              clip.asset,
-              today,
-              parts[0].at,
-              JSON.stringify({
-                seconds: parts.reduce((sum, p) => sum + p.seconds, 0),
-              }),
-            ],
-          );
-          await sql(
-            "delete from gh_keeper_reels where id in (select id from gh_keeper_reels where kit_id=$1 order by day desc offset 30)",
-            [clip.kit_id],
-          );
+          if (current) await saveDiary(sql, {
+            kit: r.kit_id, asset: r.asset_id, pets: r.pets, parts, silent, sample,
+          });
         });
+        for (const [id, until] of nextSample) if (until <= now) nextSample.delete(id);
+        nextSample.set(channel, now + 10 * 60_000);
       } catch {
         // Remux or transaction failure: retry with the next contiguous window.
         // Never persist the original audio or send a second ingest response.
       } finally {
-        collecting.delete(r.kit_id);
+        collecting = false;
       }
     },
   );

@@ -12,7 +12,10 @@ type Publication = {
   cameras: Choice[];
   online: boolean;
   water?: { asset: string; at: number; celsius: number }[];
-  reels: { id: string; at: number; visible: boolean }[];
+  reels: {
+    id: string; at: number; visible: boolean; seconds?: number;
+    story?: { title: string; width: number; height: number; captions: string[] };
+  }[];
 };
 type Draft = Pick<Publication, "revision" | "asset" | "enabled" | "pets">;
 export function UnitLive({ desk, unit }: { desk: Desk; unit: string }) {
@@ -192,36 +195,39 @@ export function UnitLive({ desk, unit }: { desk: Desk; unit: string }) {
               </label>
             ))}
           </fieldset>
-          {data.reels.length > 0 && (
-            <section>
-              <h4>小比兜影像日记</h4>
-              {data.reels.map((film) => (
-                <p key={film.id}>
-                  {new Date(film.at).toLocaleString()} ·{" "}
-                  {film.visible ? "已展示" : "已隐藏"}　
-                  <button
-                    onClick={async () => {
-                      setBusy(true);
-                      try {
-                        await desk.api(
-                          "unitKeeperPublish",
-                          { reel: film.id, visible: !film.visible },
-                          unit,
-                        );
-                        await read();
-                      } catch {
-                        setMessage("日记设置保存失败，请刷新重试。");
-                      } finally {
-                        setBusy(false);
-                      }
-                    }}
-                  >
-                    {film.visible ? "隐藏日记" : "展示日记"}
-                  </button>
-                </p>
-              ))}
-            </section>
-          )}
+          <section>
+            <h4>小比兜 · 趣味日记</h4>
+            <p>从已发布爱宠的直播中自动选片，每天最多三段。高清日记配三格图文。仅登录后可见，保留最近 30 篇。</p>
+            {data.reels.map((film) => (
+              <div key={film.id}>
+                <strong>{film.story?.title ?? "同缸影像"}</strong>{" · "}
+                {new Date(film.at).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })} 北京时间 ·{" "}
+                {film.seconds != null && Math.round(film.seconds) + " 秒 · "}
+                {film.story && `${film.story.width} × ${film.story.height} · `}
+                {film.visible ? "已展示" : "已隐藏"}　
+                <button
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      await desk.api(
+                        "unitKeeperPublish",
+                        { reel: film.id, visible: !film.visible },
+                        unit,
+                      );
+                      await read();
+                    } catch {
+                      setMessage("日记设置保存失败，请刷新重试。");
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  {film.visible ? "隐藏日记" : "展示日记"}
+                </button>
+                {film.story && <p>{film.story.captions.join("　→　")}</p>}
+              </div>
+            ))}
+          </section>
           <label>
             <input
               type="checkbox"

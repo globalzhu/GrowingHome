@@ -7,12 +7,12 @@ import Vision
     override func setUpWithError() throws {
         continueAfterFailure = false
         let id = try XCTUnwrap(Bundle(for: Self.self).object(forInfoDictionaryKey: "AppUnderTest") as? String)
-        if name.contains("testFeederControls") {
+        if name.contains("testFeederControls") || name.contains("testKeeperDiary") {
             #if targetEnvironment(simulator)
             let env = ProcessInfo.processInfo.environment
             guard id == "org.growinghome.ios", env["GH_TRIAL_FIXTURE"] != nil,
                   let port = UInt16(env["GH_TRIAL_LOCAL_PORT"] ?? ""), port >= 1024 else {
-                throw XCTSkip("Requires the isolated Debug feeder fixture")
+                throw XCTSkip("Requires an isolated Debug camera fixture")
             }
             #else
             throw XCTSkip("Only supported on an isolated simulator")
@@ -1080,6 +1080,41 @@ import Vision
         expectRoom("栗子、同缸伙伴")
         tapInViewport(close)
         XCTAssertTrue(preview.waitForExistence(timeout: 8))
+    }
+
+    func testKeeperDiary() throws {
+        _ = try cameraFixtureBase()
+        try fixtureHome()
+        try fixtureLogin("NEUTRAL")
+        tapInViewport(app.buttons["keeper.open.razor"])
+        let film = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "keeper.film.")).firstMatch
+        XCTAssertTrue(film.waitForExistence(timeout: 10))
+        capture("diary-cover")
+        tapInViewport(film)
+        let caption = app.staticTexts["keeper.diary.caption"].firstMatch
+        XCTAssertTrue(caption.waitForExistence(timeout: 8))
+        let opening = caption.label
+        let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label != %@", opening), object: caption)
+        XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 12), .completed)
+        capture("diary-movie")
+        tapInViewport(app.buttons["keeper.diary.photos"])
+        let next = app.buttons["keeper.diary.next"]
+        XCTAssertTrue(next.waitForExistence(timeout: 6))
+        if !next.isHittable { app.swipeUp() }
+        let back = app.buttons["keeper.diary.previous"]
+        for _ in 0..<2 where back.isEnabled { back.tap() }
+        XCTAssertEqual(caption.label, opening)
+        next.tap()
+        let middle = caption.label
+        XCTAssertNotEqual(opening, middle)
+        next.tap()
+        XCTAssertFalse(next.isEnabled)
+        XCTAssertFalse([opening, middle].contains(caption.label))
+        capture("diary-punchline")
+        back.tap()
+        XCTAssertEqual(caption.label, middle)
+        tapInViewport(app.buttons["keeper.diary.movie"])
+        XCTAssertTrue(app.descendants(matching: .any)["影像日记播放"].firstMatch.waitForExistence(timeout: 8))
     }
 
     func testFeederControls() throws {

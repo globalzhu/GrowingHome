@@ -1,4 +1,3 @@
-import AVKit
 import SwiftUI
 
 enum KeeperClock {
@@ -23,51 +22,6 @@ enum KeeperClock {
   static func date(_ ms: Double) -> String {
     formatter.string(from: Date(timeIntervalSince1970: ms / 1000))
   }
-}
-
-struct KeeperFilms: View {
-  let reels: [KeeperHome.Reel]
-  @State private var player: AVPlayer?
-  @State private var selected: String?
-  @State private var expanded = false
-
-  var body: some View {
-    Section("同缸影像日记") {
-      if let latest = reels.first {
-        film(latest)
-        if reels.count > 1 {
-          DisclosureGroup("更早的影像（\(reels.count - 1)）", isExpanded: $expanded) {
-            ForEach(reels.dropFirst()) { reel in film(reel) }
-          }.onChange(of: expanded) { if !expanded && selected != latest.id { stop() } }
-        }
-      } else {
-        Text("收到连续的摄像头画面后，这里会出现第一段日记。").foregroundStyle(PetPalette.secondary)
-      }
-    }.listRowBackground(PetPalette.surface)
-      .onDisappear { stop() }
-      .onChange(of: reels.map(\.id)) { if let selected, !reels.contains(where: { $0.id == selected }) { stop() } }
-  }
-  @ViewBuilder private func film(_ reel: KeeperHome.Reel) -> some View {
-    Button {
-      guard let url = URL(string: PetService.apiBase + "/app/v1/" + reel.path) else { return }
-      stop()
-      selected = reel.id
-      player = AVPlayer(url: url)
-      player?.play()
-    } label: {
-      HStack {
-        Image(systemName: "play.circle.fill").font(.title2).foregroundStyle(PetPalette.accent)
-        Text(KeeperClock.date(reel.at)).font(.subheadline)
-        Spacer(minLength: 4)
-        Text("\(Int(reel.seconds.rounded())) 秒").font(.caption).foregroundStyle(PetPalette.secondary)
-      }.frame(minHeight: 38)
-    }.accessibilityIdentifier("keeper.film." + reel.id)
-    if selected == reel.id, let player {
-      VideoPlayer(player: player).aspectRatio(16/9, contentMode: .fit)
-        .clipShape(.rect(cornerRadius: 12)).accessibilityLabel("影像日记播放")
-    }
-  }
-  private func stop() { player?.pause(); player = nil; selected = nil }
 }
 
 struct KeeperArchiveView: View {
@@ -198,7 +152,7 @@ struct KeeperArchiveView: View {
               .font(.subheadline).foregroundStyle(PetPalette.secondary)
           }.listRowBackground(PetPalette.surface)
         }
-        KeeperFilms(reels: home.reels)
+        KeeperFilms(reels: home.reels, refresh: refresh)
       }
     }.listStyle(.insetGrouped).scrollContentBackground(.hidden).background(PetPalette.canvas)
       .foregroundStyle(PetPalette.text).navigationTitle("爱宠档案").navigationBarTitleDisplayMode(.inline)

@@ -57,7 +57,11 @@ test("authorized HLS stays available during diary work, loss and reconnect", asy
       [sid, uid, nonce(), nonce(), now + 3_600_000]);
   });
   const app = express();
-  mountUnitStream(app, db, env);
+  // This suite stubs the remux with opaque bytes. Use the matching SD
+  // analysis result here. Real H.264 decoding is covered by diary-frames.
+  mountUnitStream(app, db, env, async () => ({
+    width: 854, height: 480, score: 30, motion: 0, frames: [],
+  }));
   const listener = app.listen(0, "127.0.0.1");
   t.after(() => { listener.closeAllConnections(); listener.close(); });
   await once(listener, "listening");
@@ -253,6 +257,17 @@ test("authorized HLS stays available during diary work, loss and reconnect", asy
     assert.equal(failed.mock.callCount(), 2);
     const reels = await db.tx((sql) => sql("select id from gh_keeper_reels"));
     assert.equal(reels.length, 1);
+  });
+
+  await t.test("a new publication never collects preceding private fragments", async (t) => {
+    now += 86_400_000;
+    const { command } = mockRemux(t);
+    await db.tx(sql => sql("update gh_trial_pets set published=false where id='razor'"));
+    await putOK(1);
+    await putOK(2);
+    await db.tx(sql => sql("update gh_trial_pets set published=true where id='razor'"));
+    await putOK(3);
+    assert.equal(command.mock.callCount(), 0);
   });
 
   await t.test("one-second capture archives six contiguous seconds as three silent pairs", async (t) => {

@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { promisify } from "node:util";
 import express from "express";
+import sharp from "sharp";
 import { nonce, sha, sign, uuid } from "../../services/api/base";
 import { database } from "../../services/api/db";
 import { mountMobile } from "../../services/api/mobile";
@@ -27,7 +28,7 @@ const folder = await mkdtemp(join(tmpdir(), "local-hls-"));
 const db = await database();
 const kit = uuid(), channel = uuid(), asset = "GH-005-0001";
 const viewers = [nonce(), nonce()];
-const now = Date.now();
+let now = Date.parse("2026-12-31T08:00:00+08:00");
 const env = {
   local: false, secret: nonce(), now: () => now, staffKeys: {}, mediaBase: "", mail: async () => {},
 };
@@ -98,7 +99,7 @@ try {
       await sql("insert into users(id,nickname,guest,created_ms) values($1,'viewer',false,$2)", [uid, now]);
       await sql("insert into gh_app_accounts values($1,$2)", ["viewer" + i + "@example.invalid", uid]);
       await sql("insert into sessions(id,user_id,access_hash,refresh_hash,access_until,refresh_until) values($1,$2,$3,$4,$5,$5)",
-        [uuid(), uid, sha("gh-mobile-v1:" + token), nonce(), now + 3_600_000]);
+        [uuid(), uid, sha("gh-mobile-v1:" + token), nonce(), now + 86_400_000]);
     }
   });
   const room = async (viewer: number): Promise<Room> => {
@@ -125,8 +126,7 @@ try {
     "-c:a", "aac", "-b:a", "80k", "-f", "hls", "-hls_time", String(seconds), "-hls_list_size", "0",
     "-start_number", "1", "-hls_segment_filename", join(folder, "%d.ts"), join(folder, "input.m3u8"));
   assert.equal((await fetch(base + "live?pet=razor")).status, 401);
-  for (let seq = 1; seq <= count; seq++) {
-    if (seq > 2) await wait(seconds * 1000);
+  async function upload(seq: number) {
     const response = await fetch(base + "camera-ingest/" + channel + "/" + seq + "?duration=" + seconds, {
       method: "PUT",
       headers: {
@@ -136,6 +136,10 @@ try {
       body: new Uint8Array(await readFile(join(folder, seq + ".ts"))),
     });
     assert.equal(response.status, 204);
+  }
+  for (let seq = 1; seq <= count; seq++) {
+    if (seq > 2) await wait(seconds * 1000);
+    await upload(seq);
     if (seq === 2) {
       for (const user of await Promise.all([room(0), room(1)])) {
         assert.equal(user.state, "live");
@@ -289,6 +293,40 @@ try {
   }
   assert.equal((await fetch(new URL("smooth-6.ts", base + second.qualities.smooth), { method: "HEAD" })).status, 200);
   console.log("PASS master A/V decode, two viewer tickets, shared segments and per-request revocation");
+
+  // Simulate two later windows from a camera that restarts its TS clock.
+  // The complete signed VOD must decode across both cuts without losing frames.
+  const film = async () => {
+    const res = await fetch(base + "keeper?pet=razor", { headers: { authorization: "Bearer " + viewers[1] } });
+    assert.equal(res.status, 200);
+    const { reels } = await res.json();
+    assert.equal(reels.length, 1);
+    return reels[0];
+  };
+  const morning = await film();
+  assert.equal(morning.story.height, height);
+  for (const target of [12, 18]) {
+    now += 4 * 3_600_000;
+    for (let seq = 1; seq <= count / 2; seq++) await upload(seq);
+    for (let i = 0; i < 100 && (await film()).seconds < target; i++) await wait(120);
+    assert.equal((await film()).seconds, target);
+  }
+  const cut = await film();
+  assert.equal(cut.id, morning.id);
+  assert.equal(cut.story.frames.length, 3);
+  for (const frame of cut.story.frames) {
+    const res = await fetch(base + frame.path);
+    assert.equal(res.status, 200);
+    const jpg = await sharp(Buffer.from(await res.arrayBuffer())).metadata();
+    assert.deepEqual([jpg.format, jpg.width, jpg.height], ["jpeg", width, height]);
+  }
+  const decoded = await ffmpeg("-protocol_whitelist", "http,tcp", "-i", base + cut.path,
+    "-map", "0:v:0", "-map", "0:a:0?", "-fps_mode", "passthrough", "-f", "framecrc", "-");
+  assert.equal(/^1,/m.test(decoded), false);
+  const actual = decoded.split("\n").filter(line => line.startsWith("0,")).map(line => line.split(",").at(-1));
+  const six = await frames(source, true);
+  assert.deepEqual(actual, [...six, ...six, ...six]);
+  console.log("PASS 18s daily story, three native JPEGs,", actual.length, "video frames, no audio");
 } finally {
   server.closeAllConnections();
   server.close();

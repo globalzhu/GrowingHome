@@ -543,8 +543,22 @@ struct KeeperHome: Decodable {
     let since, waterC, waterAt: Double?
   }
   struct Reel: Decodable, Identifiable {
+    struct Story: Decodable {
+      struct Frame: Decodable {
+        let path, caption: String
+        let at, start: Double
+      }
+      let title, intro, theme: String
+      let width, height: Int
+      let frames: [Frame]
+
+      func scene(at seconds: Double) -> Int {
+        frames.lastIndex { $0.start <= seconds } ?? 0
+      }
+    }
     let id, path: String
     let at, seconds: Double
+    let story: Story?
   }
   struct Entry: Decodable, Identifiable {
     let id: String

@@ -143,7 +143,13 @@ export function trialRoutes(route: typeof import("./registry").route) {
         online: z.boolean(),
         water: z.array(z.object({ asset: z.string(), at: z.number(), celsius: z.number() })),
         reels: z.array(
-          z.object({ id: z.uuid(), at: z.number(), visible: z.boolean() }),
+          z.object({
+            id: z.uuid(), at: z.number(), visible: z.boolean(), seconds: z.number(),
+            story: z.object({
+              title: z.string(), width: z.int().positive(), height: z.int().positive(),
+              captions: z.array(z.string()).length(3),
+            }).optional(),
+          }),
         ),
       }),
     ),

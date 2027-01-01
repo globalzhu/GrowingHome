@@ -34,6 +34,11 @@ if (lowSource) {
 }
 if (powerOnly) assert.ok(process.argv.includes("--ios") && !gestures && !smart && process.env.GH_CAMERA_SIM);
 if (smart) assert.ok(process.argv.includes("--ios") && !gestures && process.env.GH_CAMERA_SIM);
+const diaryOnly = process.argv.includes("--diary");
+if (diaryOnly) {
+  assert.ok(process.argv.includes("--ios") && process.env.GH_CAMERA_SIM && !painted && !lowSource && !gestures);
+  assert.equal(process.env.GH_UI_BUNDLE ?? "org.growinghome.ios", "org.growinghome.ios");
+}
 const feederOnly = process.argv.includes("--feeder");
 if (feederOnly) {
   assert.ok(process.argv.includes("--ios") && !gestures && !smart && !powerOnly);
@@ -184,6 +189,7 @@ const backend = await app.getUrl();
 // The simulator can time out one room-status request while HLS keeps delivering.
 let pendingTimeout: (() => void) | undefined;
 let roomStep: ((step: string) => Promise<void>) | undefined;
+const diaryRequests = new Set<string>();
 const simulatorTickets = new Set<string>();
 const simulatorPlaylists = new Set<string>();
 const second = gestures ? { kit: uuid(), channel: uuid(), asset: "GH-005-0002" } : undefined;
@@ -262,6 +268,8 @@ const bridge = createServer((req, res) => {
         res.writeHead(502, { "x-trial-fixture": fixture }).end();
         return;
       }
+      if (diaryOnly && r.statusCode === 200 && req.url?.startsWith("/trial-check/" + fixture + "/app/v1/keeper-film/"))
+        diaryRequests.add(path.split("/").at(-1)!);
       if (playlist && r.statusCode === 200) {
         simulatorTickets.add(playlist[1]);
         simulatorPlaylists.add(playlist[2]);
@@ -608,6 +616,36 @@ async function checkCamera() {
     assert.deepEqual(requests, [4, 3].map(outlet => ({ outlet, desired: true, status: "confirmed" })));
     assert.deepEqual(states, [false, true, true, true]);
     console.log("PASS cancelled actions sent nothing, S4 and S3 confirmed separately", { wakes, switchWaitMs });
+  }
+  if (diaryOnly) {
+    edge = start();
+    await onAir();
+    let reel;
+    for (let i = 0; i < 45 && !reel; i++) {
+      await pause(500);
+      reel = (await (await call("keeper?pet=razor", token)).json()).reels[0];
+    }
+    assert.ok(reel?.story, "The HD fixture must produce a three-panel episode");
+    edge.kill();
+    const { title, frames } = reel.story;
+    assert.equal(frames.length, 3);
+    await page.getByRole("button", { name: "刷新状态" }).click();
+    await page.getByText(title, { exact: true }).waitFor();
+    await page.getByRole("button", { name: "隐藏日记" }).click();
+    await page.getByRole("button", { name: "展示日记" }).waitFor();
+    for (const path of [reel.path, ...frames.map((f: { path: string }) => f.path)]) {
+      assert.equal((await call(path)).status, 403);
+    }
+    await page.getByRole("button", { name: "展示日记" }).click();
+    await page.getByRole("button", { name: "隐藏日记" }).waitFor();
+    console.log("PASS PC diary title, video and photo revocation");
+    const run = await launchUI("testKeeperDiary");
+    const [result] = await once(run, "exit");
+    assert.equal(result, 0);
+    for (const file of ["index.m3u8", "0.ts", "1.ts", "2.ts", "0.jpg", "1.jpg", "2.jpg"])
+      assert.ok(diaryRequests.has(file), "missing diary request " + file);
+    console.log("PASS iOS received all original movie segments and all three diary photos");
+    return;
   }
   if (lowSource) {
     edge = start();

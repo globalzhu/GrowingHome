@@ -33001,12 +33001,48 @@
                           },
                           "visible": {
                             "type": "boolean"
+                          },
+                          "seconds": {
+                            "type": "number"
+                          },
+                          "story": {
+                            "type": "object",
+                            "properties": {
+                              "title": {
+                                "type": "string"
+                              },
+                              "width": {
+                                "type": "integer",
+                                "exclusiveMinimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "height": {
+                                "type": "integer",
+                                "exclusiveMinimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "captions": {
+                                "minItems": 3,
+                                "maxItems": 3,
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              }
+                            },
+                            "required": [
+                              "title",
+                              "width",
+                              "height",
+                              "captions"
+                            ]
                           }
                         },
                         "required": [
                           "id",
                           "at",
-                          "visible"
+                          "visible",
+                          "seconds"
                         ]
                       }
                     }

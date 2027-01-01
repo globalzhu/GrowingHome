@@ -68,7 +68,7 @@ struct PetKeeper: View {
               }
             }.accessibilityIdentifier("keeper.plan")
           }.listRowBackground(PetPalette.surface)
-          KeeperFilms(reels: home.reels)
+          KeeperFilms(reels: home.reels, refresh: read)
           if home.owner {
             chat(home)
             Section("个体观察") {
@@ -143,8 +143,12 @@ struct PetKeeper: View {
       let fresh = try await api.keeper(pet: pet, token: token)
       try Task.checkCancellation()
       homeSnapshot = fresh; entries = fresh.memory; olderAvailable = fresh.count > entries.count; notice = ""
-    }
-    catch { if !Task.isCancelled { notice = "暂时无法读取，请稍后再试。" } }
+    } catch PetService.Issue.api(let code) where ["SIGN_IN", "NOT_FOUND", "FORBIDDEN"].contains(code) {
+      guard !Task.isCancelled else { return }
+      homeSnapshot = nil
+      entries = []
+      notice = code == "SIGN_IN" ? "登录已过期，请重新登录。" : "暂时无法查看这份爱宠档案。"
+    } catch { if !Task.isCancelled { notice = "暂时无法读取，请稍后再试。" } }
   }
   private func older() async {
     guard let last = entries.last, !busy else { return }

@@ -5,6 +5,7 @@ import { deny, equal, sign, type Runtime } from "./base";
 import type { SQL, Store } from "./db";
 import { provider, requestModel } from "./unit-advice";
 import { publishedUnitCamera } from "./unit-live";
+import { illustratedDiary, type DiaryReel } from "./diary-reels";
 import { activeProfiles } from "./trial-people";
 import {
   keeperArchive,
@@ -60,7 +61,7 @@ const history = (sql: SQL, pet: string, user: string) =>
     `select id,question,answer,model,at_ms::float8 at from gh_keeper_dialogue where pet_id=$1 and user_id=$2 and answer is not null order by at_ms desc,id limit 20`,
     [pet, user],
   );
-const accessibleReels = `select r.* from gh_keeper_reels r join (${publishedUnitCamera}) l on l.kit_id=r.kit_id and l.asset_id=r.asset where r.visible and $1=any(r.pets)`;
+const accessibleReels = `select r.*,e.scenes,e.version from gh_keeper_reels r left join gh_keeper_edits e on e.reel=r.id join (${publishedUnitCamera}) l on l.kit_id=r.kit_id and l.asset_id=r.asset where r.visible and $1=any(r.pets)`;
 const signature = (
   env: Runtime,
   pet: string,
@@ -80,8 +81,8 @@ export async function keeperHome(
   const pet = petID.parse(raw),
     info = await petFor(sql, pet, user),
     exp = env.now() + 15 * 60000;
-  const reels = await sql(
-    `select id,at_ms::float8 at,durations from (${accessibleReels}) r order by at_ms desc limit 30`,
+  const reels = await sql<DiaryReel & { at: number; version: string | null }>(
+    `select id,day,at_ms::float8 at,durations,scenes,version from (${accessibleReels}) r order by at_ms desc limit 30`,
     [pet],
   );
   const archive = info.owner ? await keeperArchive(sql, pet, env.now()) : null;
@@ -94,12 +95,19 @@ export async function keeperHome(
     archive,
     memory: info.owner ? await memories(sql, pet, cursor) : [],
     dialogue: info.owner ? await history(sql, pet, user) : [],
-    reels: reels.map((r) => ({
-      id: r.id,
-      at: r.at,
-      seconds: r.durations.reduce((a: number, b: number) => a + b, 0),
-      path: `keeper-film/${pet}/${r.id}/${sid}/${exp}/${signature(env, pet, r.id, sid, exp)}/index.m3u8`,
-    })),
+    reels: reels.map((r) => {
+      // Sign a specific cut. A refresh between HLS requests must never splice
+      // old timestamps and captions into the new cut. Legacy paths still work.
+      const cut = r.version ? r.id + "~" + r.version : r.id;
+      const base = `keeper-film/${pet}/${cut}/${sid}/${exp}/${signature(env, pet, cut, sid, exp)}/`;
+      return {
+        id: r.id,
+        at: r.at,
+        seconds: r.durations.reduce((a, b) => a + b, 0),
+        path: base + "index.m3u8",
+        story: illustratedDiary(r, { pet, name: info.name, species: info.species }, base),
+      };
+    }),
   };
 }
 
@@ -326,21 +334,23 @@ export function mountKeeperFilms(app: Express, db: Store, env: Runtime) {
   app.get(
     "/app/v1/keeper-film/:pet/:reel/:sid/:exp/:mac/:file",
     async (req, res) => {
-      const { pet, reel, sid, exp, mac, file } = req.params;
+      const { pet, reel: cut, sid, exp, mac, file } = req.params;
+      const [reel, version, extra] = cut.split("~");
       res.set("Cache-Control", "private, no-store");
       if (
-        !z.uuid().safeParse(reel).success ||
+        !z.uuid().safeParse(reel).success || extra !== undefined ||
+        (version !== undefined && !z.uuid().safeParse(version).success) ||
         !/^\d{13}$/.test(exp) ||
         Number(exp) <= env.now() ||
-        !equal(mac, signature(env, pet, reel, sid, Number(exp)))
+        !equal(mac, signature(env, pet, cut, sid, Number(exp)))
       ) {
         res.sendStatus(403);
         return;
       }
       const row = await db.tx(async (sql) => {
         const [clip] = await sql(
-          `select r.durations from (${accessibleReels}) r where id=$2 and exists(select 1 from sessions s join gh_app_accounts a on a.user_id=s.user_id join users u on u.id=s.user_id where s.id=$3 and s.access_until>$4 and u.deletion_ms is null and not exists(select 1 from customer_bans where user_id=u.id))`,
-          [pet, reel, sid, env.now()],
+          `select r.durations from (${accessibleReels}) r where id=$2 and version is not distinct from $5::uuid and exists(select 1 from sessions s join gh_app_accounts a on a.user_id=s.user_id join users u on u.id=s.user_id where s.id=$3 and s.access_until>$4 and u.deletion_ms is null and not exists(select 1 from customer_bans where user_id=u.id))`,
+          [pet, reel, sid, env.now(), version ?? null],
         );
         if (!clip) return;
         if (file === "index.m3u8")
@@ -349,9 +359,10 @@ export function mountKeeperFilms(app: Express, db: Store, env: Runtime) {
               "#EXTM3U",
               "#EXT-X-VERSION:3",
               "#EXT-X-PLAYLIST-TYPE:VOD",
-              "#EXT-X-TARGETDURATION:3",
+              "#EXT-X-TARGETDURATION:" + Math.max(3, Math.ceil(Math.max(...clip.durations))),
               "#EXT-X-MEDIA-SEQUENCE:0",
               ...clip.durations.flatMap((n: number, i: number) => [
+                ...(i > 0 && i % 3 === 0 ? ["#EXT-X-DISCONTINUITY"] : []),
                 "#EXTINF:" + n.toFixed(3) + ",",
                 i + ".ts",
               ]),
@@ -359,7 +370,12 @@ export function mountKeeperFilms(app: Express, db: Store, env: Runtime) {
               "",
             ].join("\n"),
           };
-        if (!/^[012]\.ts$/.test(file)) return {};
+        if (/^[0-8]\.jpg$/.test(file)) {
+          const [photo] = await sql("select jpeg from gh_keeper_stills where reel=$1 and ordinal=$2",
+            [reel, Number(file[0])]);
+          return { jpeg: photo?.jpeg };
+        }
+        if (!/^[0-8]\.ts$/.test(file)) return {};
         const [part] = await sql(
           "select media from gh_keeper_segments where reel=$1 and ordinal=$2",
           [reel, Number(file[0])],
@@ -372,6 +388,10 @@ export function mountKeeperFilms(app: Express, db: Store, env: Runtime) {
       }
       if (row.playlist) {
         res.type("application/vnd.apple.mpegurl").send(row.playlist);
+        return;
+      }
+      if (row.jpeg) {
+        res.type("image/jpeg").send(Buffer.from(row.jpeg));
         return;
       }
       if (row.media) {
