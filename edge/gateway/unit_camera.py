@@ -14,6 +14,7 @@ import select
 import sys
 import signal
 import socket
+import ssl
 import stat
 import struct
 import subprocess
@@ -246,15 +247,86 @@ def water_label(config):
     return "水温  等待探头"
 
 
+class InterfaceHTTPSConnection(http.client.HTTPSConnection):
+    """Prefer one macOS interface for this HTTPS origin only."""
+
+    def __init__(self, host, port, interface):
+        super().__init__(host, port, timeout=5)
+        self.interface = interface
+        self.via_interface = False
+        self.retry_at = 0.0
+
+    def bound_socket(self, address, timeout, source_address):
+        index = socket.if_nametoindex(self.interface)
+        deadline = time.monotonic() + min(2, timeout / 2)
+        for family, kind, proto, _, peer in socket.getaddrinfo(*address, type=socket.SOCK_STREAM):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            # Darwin IP_BOUND_IF and IPV6_BOUND_IF are absent in CPython.
+            if family == socket.AF_INET:
+                level, option = socket.IPPROTO_IP, 25
+            elif family == socket.AF_INET6:
+                level, option = socket.IPPROTO_IPV6, 125
+            else:
+                continue
+            sock = socket.socket(family, kind, proto)
+            try:
+                sock.setsockopt(level, option, index)
+                if source_address:
+                    sock.bind(source_address)
+                sock.settimeout(remaining)
+                sock.connect(peer)
+                sock.settimeout(max(.01, deadline - time.monotonic()))
+                return sock
+            except OSError:
+                sock.close()
+        raise OSError("Preferred interface unavailable")
+
+    def connect(self):
+        self.via_interface = False
+        if time.monotonic() >= self.retry_at:
+            # Supply only the TCP socket. HTTPSConnection still verifies the
+            # configured origin with its ordinary TLS context and hostname.
+            default = self._create_connection
+            try:
+                self._create_connection = self.bound_socket
+                super().connect()
+                self.sock.settimeout(self.timeout)
+                self.via_interface = True
+                return
+            except ssl.SSLError:
+                raise
+            except OSError:
+                if self.sock is not None:
+                    self.sock.close()
+                    self.sock = None
+                self.retry_at = time.monotonic() + 60
+            finally:
+                self._create_connection = default
+        # No request bytes have been sent. Keep the existing route as backup.
+        super().connect()
+
+    def request(self, *args, **kwargs):
+        if self.sock is not None and not self.via_interface and time.monotonic() >= self.retry_at:
+            self.close()
+        super().request(*args, **kwargs)
+
+
 class SegmentUpload:
-    def __init__(self, endpoint, key, direct):
+    def __init__(self, endpoint, key, direct, *, interface=None):
         self.endpoint = endpoint
         self.key = key
         self.opener = request.build_opener(NoRedirect)
         url = parse.urlsplit(endpoint)
         self.path = url.path
         self.connection = None
-        if direct:
+        if interface is not None:
+            if (not direct or url.scheme != "https" or sys.platform != "darwin"
+                    or not isinstance(interface, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,15}", interface)):
+                raise ValueError("ingest_interface requires a macOS interface and direct HTTPS ingest")
+            self.connection = InterfaceHTTPSConnection(url.hostname, url.port, interface)
+        elif direct:
             cls = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
             self.connection = cls(url.hostname, url.port, timeout=5)
 
@@ -304,8 +376,13 @@ class SegmentUpload:
                         raise ConnectionAbortedError()
                     self.connection.send(body[-1:])
                 response = self.connection.getresponse()
-                response.read()
                 status = response.status
+                if status in (401, 403):
+                    # A stalled error body must not turn denial into a retry.
+                    response.close()
+                    self.close()
+                else:
+                    response.read()
             except (socket.timeout, TimeoutError, FutureTimeout):
                 self.close()
                 raise TimeoutError("Upload timed out") from None
@@ -324,6 +401,9 @@ class SegmentUpload:
 
 def make_uploader(config, fixture):
     endpoint = ingest_endpoint(config["endpoint"], fixture)
+    if not fixture and "ingest_interface" in config:
+        return SegmentUpload(endpoint, config["key"], config.get("direct_ingest") is True,
+                             interface=config["ingest_interface"])
     return SegmentUpload(endpoint, config["key"], bool(fixture or config.get("direct_ingest")))
 
 
@@ -377,9 +457,12 @@ class OrderedVideo:
             else:
                 self.available.append(spare)
         # A cold TLS handshake alone can exceed the 1.5 s retry budget.
-        if not self.pending and not self.active.connected and self.available and self.available[0].connected:
-            self.available.append(self.active)
-            self.active = self.available.popleft()
+        if not self.pending and not self.active.connected:
+            ready = next((u for u in self.available if u.connected), None)
+            if ready is not None:
+                self.available.remove(ready)
+                self.available.append(self.active)
+                self.active = ready
 
     def discard(self):
         while self.pending:
@@ -441,7 +524,8 @@ class OrderedVideo:
     def stage_next(self, job, seq):
         # Only read files atomically published by FFmpeg. A backlog beyond
         # the catch-up window must go through the normal live-edge selection.
-        while self.available and len(self.pending) < self.window - 1 and not wait([job], timeout=.05).done:
+        window = min(self.window, self.limit)
+        while self.available and len(self.pending) < window - 1 and not wait([job], timeout=.05).done:
             try:
                 last = seq + len(self.pending)
                 segment = next_segment(self.playlist.read_text(), last, self.seconds)
@@ -870,6 +954,7 @@ def stop_encoder(proc):
 def relay(config, fixture=None, adaptive=None, snapshots=None):
     seconds = segment_seconds(config)
     aligned = adaptive is not None and adaptive.aligned
+    track_interface = bool(config.get("ingest_interface") and not fixture)
     video = make_uploader(config, fixture)
     if fixture:
         source = ["-re", "-stream_loop", "-1", "-i", str(Path(fixture).resolve())]
@@ -902,7 +987,7 @@ def relay(config, fixture=None, adaptive=None, snapshots=None):
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         cleanup.callback(stop_encoder, proc)
         last_report = time.monotonic()
-        sent = skipped = retries = sent_bytes = 0
+        sent = skipped = retries = sent_bytes = interface_segments = 0
         max_gap = max_upload = media_seconds = 0.0
         last_ack = None
         failure_start = None
@@ -1026,17 +1111,21 @@ def relay(config, fixture=None, adaptive=None, snapshots=None):
                 last_ack = now
                 last = seq
                 sent += 1
+                if track_interface:
+                    sender = video.active if isinstance(video, OrderedVideo) else video
+                    interface_segments += int(sender.connection.via_interface)
                 if wire_seq % (6 // seconds) == 0:
                     snapshots(suffix, body)
                 if now - last_report >= 30:
                     kbps = 8 * sent_bytes / max(1, media_seconds) / 1000
+                    route = f" interface_segments={interface_segments}" if track_interface else ""
                     print(f"video segments={sent} skipped={skipped} retries={retries} max_ack_gap={max_gap:.1f}s"
                           f" max_put={max_upload:.2f}s avg_ts_kbps={kbps:.0f} width_limit={config.get('max_video_width', 1280)}"
                           f" video_limit_kbps={config.get('max_video_kbps', 1600)} backup={int(bool(adaptive and adaptive.on_backup))}"
-                          f" segment_seconds={seconds}"
+                          f" segment_seconds={seconds}{route}"
                           f"{mic.report() if mic else ''}",
                           file=sys.stderr, flush=True)
-                    sent = skipped = retries = sent_bytes = 0
+                    sent = skipped = retries = sent_bytes = interface_segments = 0
                     max_gap = max_upload = media_seconds = 0.0
                     last_report = now
         finally:

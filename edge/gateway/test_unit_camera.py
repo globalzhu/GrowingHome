@@ -1,5 +1,5 @@
 import json
-from io import StringIO
+from io import BytesIO, StringIO
 import os
 from pathlib import Path
 import re
@@ -455,7 +455,136 @@ class OrderedVideoTests(unittest.TestCase):
         self.assertEqual(self.committed[-1], ("/3?duration=2.000", b"fresh"))
 
 
+@patch("unit_camera.sys.platform", "darwin")
+class UploadInterfaceTests(unittest.TestCase):
+    def setUp(self):
+        self.config = dict(MAIN, endpoint="https://test.invalid/app/v1/camera-ingest/" + "a" * 36,
+                           direct_ingest=True, ingest_interface="en0")
+
+    def uploader(self):
+        sender = camera.make_uploader(self.config, None)
+        self.addCleanup(sender.close)
+        conn = sender.connection
+        conn._context = Mock()
+        conn._create_connection = Mock()
+        return sender
+
+    def test_interface_is_explicit_direct_https_only_and_never_used_for_fixtures(self):
+        for invalid in (dict(direct_ingest=False), dict(ingest_interface=""), dict(ingest_interface=1),
+                        dict(ingest_interface="en0\n"), dict(endpoint=CONFIG["endpoint"])):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                camera.make_uploader(dict(self.config, **invalid), None)
+        with patch("unit_camera.sys.platform", "linux"), self.assertRaises(ValueError):
+            camera.make_uploader(self.config, None)
+        fixture = camera.make_uploader(dict(self.config, endpoint=CONFIG["endpoint"]), "fixture")
+        self.assertIs(type(fixture.connection), camera.http.client.HTTPConnection)
+        default = dict(self.config)
+        del default["ingest_interface"]
+        self.assertIs(type(camera.make_uploader(default, None).connection), camera.http.client.HTTPSConnection)
+
+    def test_bind_before_connect_and_keep_original_tls_host(self):
+        sender = self.uploader()
+        conn = sender.connection
+        ipv6, ipv4 = Mock(), Mock()
+        ipv6.connect.side_effect = OSError()
+        peers = [(socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::1", 443, 0, 0)),
+                 (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))]
+        with patch("socket.if_nametoindex", return_value=7) as index, \
+                patch("socket.getaddrinfo", return_value=peers), patch("socket.socket", side_effect=[ipv6, ipv4]):
+            sender.prepare()
+        index.assert_called_once_with("en0")
+        ipv6.setsockopt.assert_called_once_with(socket.IPPROTO_IPV6, 125, 7)
+        ipv6.close.assert_called_once()
+        ipv4.setsockopt.assert_any_call(socket.IPPROTO_IP, 25, 7)
+        ipv4.connect.assert_called_once_with(peers[1][-1])
+        conn._context.wrap_socket.assert_called_once_with(ipv4, server_hostname="test.invalid")
+        conn._create_connection.assert_not_called()
+        conn.sock.settimeout.assert_called_with(5)
+        self.assertTrue(conn.via_interface)
+
+    def test_unavailable_interface_reuses_default_until_next_probe(self):
+        sender = self.uploader()
+        conn = sender.connection
+        tls = conn._context.wrap_socket.return_value
+        tls.makefile.side_effect = lambda *_: BytesIO(b"HTTP/1.1 204 No Content\r\n\r\n")
+        with patch("unit_camera.time.monotonic") as clock, patch.object(conn, "bound_socket") as bind:
+            bind.side_effect = [OSError("offline"), Mock()]
+            clock.return_value = 10
+            sender.put("/1", b"first", "video/mp2t")
+            self.assertFalse(conn.via_interface)
+            clock.return_value = 69
+            sender.put("/2", b"second", "video/mp2t")
+            bind.assert_called_once()
+            clock.return_value = 70
+            sender.put("/3", b"third", "video/mp2t")
+            self.assertTrue(conn.via_interface)
+            self.assertEqual(bind.call_count, 2)
+            conn._create_connection.assert_called_once()
+            self.assertEqual(conn._context.wrap_socket.call_count, 2)
+
+    def test_certificate_failure_does_not_try_another_route(self):
+        sender = self.uploader()
+        conn = sender.connection
+        conn._context.wrap_socket.side_effect = camera.ssl.SSLCertVerificationError()
+        with patch.object(conn, "bound_socket") as bind, self.assertRaises(OSError):
+            sender.put("/1", b"first", "video/mp2t")
+        bind.return_value.sendall.assert_not_called()
+        conn._create_connection.assert_not_called()
+        self.assertFalse(sender.connected)
+
+    @patch("unit_camera.time")
+    @patch("unit_camera.subprocess.Popen")
+    @patch("unit_camera.make_uploader")
+    def test_counts_only_confirmed_segments_on_selected_interface(self, uploader, proc, clock):
+        def publish(*args, cwd, **kwargs):
+            root = Path(cwd, "0")
+            for number in (1, 2):
+                (root / f"part-{number}.ts").write_bytes(bytes([number]))
+            (root / "live.m3u8").write_text(playlist(1, 2, seconds=1))
+            return proc.return_value
+
+        def send(suffix, body, kind, **kwargs):
+            uploader.return_value.connection.via_interface = body == bytes([1])
+            clock.monotonic.return_value += 1 if body == bytes([1]) else 29
+
+        config = dict(self.config, short_segments=True)
+        proc.side_effect = publish
+        proc.return_value.poll.side_effect = [None, None, 0]
+        clock.monotonic.return_value = 0
+        uploader.return_value.put.side_effect = send
+        with patch("unit_camera.sys.stderr", new_callable=StringIO) as log:
+            camera.relay(config, adaptive=camera.AdaptiveVideo(config), snapshots=Mock())
+        self.assertIn("video segments=2 ", log.getvalue())
+        self.assertIn(" interface_segments=1", log.getvalue())
+
+
 class Capture(unittest.TestCase):
+    def test_authorization_denial_never_waits_for_an_error_body(self):
+        for status in (401, 403):
+            sender = camera.SegmentUpload(CONFIG["endpoint"], "fixture", True)
+            sender.connection = Mock(timeout=5)
+            response = sender.connection.getresponse.return_value
+            response.status = status
+            response.read.side_effect = socket.timeout()
+            with self.assertRaises(PermissionError):
+                sender.put("/1", b"first", "video/mp2t")
+            response.read.assert_not_called()
+            response.close.assert_called_once()
+            sender.connection.close.assert_called_once()
+
+    def test_ready_slot_behind_cold_one_can_retry_and_lower_limit_applies_immediately(self):
+        active, cold, ready = [Mock(connected=c) for c in (False, False, True)]
+        video = camera.OrderedVideo(active, cold, None, 1, ready)
+        self.addCleanup(video.close)
+        video.put("/1", b"part", "video/mp2t", timeout=1.5)
+        ready.put.assert_called_once()
+        active.put.assert_not_called()
+        cold.put.assert_not_called()
+        video.limit = 1
+        with patch("unit_camera.wait") as wait:
+            video.stage_next(camera.Future(), 1)
+        wait.assert_not_called()
+
     def test_short_retry_reuses_spare_tls_without_publishing_a_duplicate(self):
         uploads = [camera.SegmentUpload("https://test.invalid/live", "fixture", True) for _ in range(4)]
         first, spare, *extra = uploads
