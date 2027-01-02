@@ -93,6 +93,52 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(self.read(timeout_s=0.01), {"1": False})
         self.assertEqual(self.reader.reuses, 0)
 
+    def test_extra_reply_time_is_bounded_and_never_applied_to_the_handshake(self):
+        for override in (4, None, 0, True, 9, "4", float("nan")):
+            with self.subTest(override=override):
+                self.reader.close()
+                sdk = reader_device()
+                self.driver.OutletDevice.return_value = sdk
+
+                def send(*, nowait):
+                    self.assertTrue(nowait)
+                    self.assertEqual(sdk.set_socketTimeout.call_args, call(2))
+                    sdk.raw_sent = frame()
+
+                def receive():
+                    self.assertEqual(sdk.set_socketTimeout.call_args, call(4 if override == 4 else 2))
+                    self.clock.return_value += 3
+                    sdk.raw_recv = [frame()]
+                    return {"dps": {"1": True}}
+
+                sdk.status.side_effect = send
+                sdk.receive.side_effect = receive
+                if override == 4:
+                    self.assertEqual(self.read(poll_reply_s=override), {"1": True})
+                else:
+                    with self.assertRaises(TuyaReadError):
+                        self.read(poll_reply_s=override)
+                sdk.status.assert_called_once()
+                sdk.set_status.assert_not_called()
+                self.probe.assert_not_called()
+
+    def test_push_does_not_restart_extended_reply_deadline(self):
+        sdk = reader_device((frame(8), {"dps": {"1": True}}), (frame(), {"dps": {"1": False}}))
+        self.driver.OutletDevice.return_value = sdk
+        receive = sdk.receive.side_effect
+
+        def slow_receive():
+            self.clock.return_value += 2.1
+            return receive()
+
+        sdk.receive.side_effect = slow_receive
+        with self.assertRaises(TuyaReadError):
+            self.read(poll_reply_s=4)
+        self.assertAlmostEqual(sdk.set_socketTimeout.call_args.args[0], 1.9)
+        sdk.status.assert_called_once()
+        sdk.close.assert_called_once()
+        self.probe.assert_not_called()
+
     def test_idle_age_identity_change_and_queued_bytes_discard_connection(self):
         for reason in ("idle", "age", "ip", "key", "queued"):
             with self.subTest(reason=reason):

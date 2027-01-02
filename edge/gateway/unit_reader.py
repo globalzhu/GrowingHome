@@ -62,7 +62,13 @@ class PollReader:
                 if not all(hasattr(self._relay, attr) for attr in ("set_sendRetryLimit", "raw_sent", "raw_recv")):
                     raise _Unsupported()
                 self._relay.set_socketPersistent(True)
-            raw = self._query(min(3.0, float(device.get("timeout_s", 5))))
+            timeout = min(3.0, float(device.get("timeout_s", 5)))
+            reply = device.get("poll_reply_s")
+            # Allow extra time only for the one outstanding query. Opening
+            # and authenticating a socket can already use multiple waits.
+            if type(reply) not in (int, float) or not timeout < reply <= 4:
+                reply = timeout
+            raw = self._query(timeout, reply)
             self._last = monotonic()
             if reuse:
                 self.reuses += 1
@@ -85,7 +91,7 @@ class PollReader:
             reason = "timeout" if isinstance(exc, TimeoutError) else "connect"
             raise TuyaReadError("设备状态读取失败", reason) from None
 
-    def _query(self, timeout):
+    def _query(self, timeout, reply_timeout):
         relay = self._relay
         relay.set_socketTimeout(timeout)
         previous = relay.raw_sent
@@ -102,7 +108,7 @@ class PollReader:
         # No implicit reconnect after the initial authenticated send. A
         # missing reply must retire this socket before the next poll.
         relay.set_socketRetryLimit(0)
-        deadline = monotonic() + timeout
+        deadline = monotonic() + reply_timeout
         for index in range(MAX_FRAMES):
             remaining = deadline - monotonic()
             if remaining <= 0:
