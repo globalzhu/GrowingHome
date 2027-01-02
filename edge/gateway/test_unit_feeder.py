@@ -631,6 +631,35 @@ class FeederControl(unittest.TestCase):
             self.assertEqual(list(path.parent.iterdir()), [path])
         self.sdk.Device.assert_not_called()
 
+    def test_feeder_close_precedes_stop_or_feed_even_after_an_invalid_poll(self):
+        for command in (FEED, dict(FEED, kind="stop", seconds=0)):
+            events = []
+
+            def report(*args, **kwargs):
+                events.append("report")
+                return command, False
+
+            def control(*args):
+                events.append("execute")
+                return "off"
+
+            with (self.subTest(kind=command["kind"]), patch("unit_feeder.PollReader") as factory,
+                  patch("unit_feeder.reporter") as reporter, patch("unit_feeder.execute") as execute,
+                  redirect_stderr(io.StringIO()), self.assertRaises(KeyboardInterrupt)):
+                reader = factory.return_value
+                reader.reuses = 0
+                reader.close.side_effect = lambda: events.append("close")
+                reader.read.side_effect = [{"1": 0}, READY]
+                reporter.return_value.side_effect = report
+                execute.side_effect = control
+                self.clock.sleep.side_effect = [None, KeyboardInterrupt]
+                feeder.run(dict(CONTROL, persistent_reads=True))
+            factory.assert_called_once_with(True)
+            self.assertEqual(events, ["close", "report", "close", "execute", "close"])
+            execute.assert_called_once()
+            self.assertEqual(execute.call_args.args[0], self.device)
+        self.sdk.Device.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import closing
 from datetime import datetime, timezone
 from decimal import Decimal
 from urllib import error, parse, request
@@ -18,6 +19,7 @@ from urllib import error, parse, request
 from growinghome.devices import tuya
 from growinghome.devices.tuya import _connection, _read_dps, probe
 from unit_reconnect import POLL_SECONDS, TuyaReconnect, report_failure
+from unit_reader import PollReader
 from unit_report import report_opener
 
 
@@ -377,6 +379,12 @@ def run(cfg, journal=None):
     device = device_settings(cfg)
     send = reporter(cfg)
     reconnect = TuyaReconnect(cfg)
+    with closing(PollReader(reconnect.enabled and cfg.get("persistent_reads") is True)) as reader:
+        _poll(cfg, journal, device, send, reconnect, reader)
+
+
+def _poll(cfg, journal, device, send, reconnect, reader):
+    logged_reuses = 0
     failures = 0
     read_failures = 0
     report_failures = 0
@@ -389,10 +397,13 @@ def run(cfg, journal=None):
         stage = "read"
         try:
             # A switch reading gives no evidence of the quantity dispensed.
-            raw = probe(reconnect.poll_config(device))
+            raw = reader.read(reconnect.poll_config(device), probe)
             on = raw.get(str(device["dp"]))
             if type(on) is not bool:
                 raise ValueError("Missing boolean feeder switch")
+            if reader.reuses > logged_reuses and (not logged_reuses or reader.reuses - logged_reuses >= 60):
+                logged_reuses = reader.reuses
+                _log(f"喂食器只读连接已复用 {logged_reuses} 次")
             reconnect.read_ok()
             read_failures = 0
             start = time.monotonic()
@@ -416,6 +427,8 @@ def run(cfg, journal=None):
                 delay = 0.25
                 stage = "command"
                 receipt = {"id": cmd["id"], "status": "unknown"}
+                # Both STOP and timed feeds must take their own connection.
+                reader.close()
                 readbacks: dict[str, tuple[int, int]] | None = {} if cmd["kind"] == "feed" else None
                 receipt["status"] = execute(device, cmd, pulse, journal, readbacks)
                 if readbacks is not None:
@@ -428,6 +441,7 @@ def run(cfg, journal=None):
                 delay = 0 if wake else max(0, POLL_SECONDS - (time.monotonic() - start))
         except Exception as exc:
             # Never include a driver or HTTP exception, pairing data or raw payload.
+            reader.close()
             delay = RETRY_SECONDS[min(failures, len(RETRY_SECONDS) - 1)]
             failures += 1
             now = time.monotonic()

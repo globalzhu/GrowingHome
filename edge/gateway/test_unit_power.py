@@ -7,17 +7,119 @@ from http.client import HTTPMessage
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 from urllib.error import HTTPError, URLError
 from urllib.response import addinfourl
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "hub"))
 from unit_power import TuyaReadError, api, execute, heat_ready, main, run, states
+from growinghome.devices.base import DeviceError
+
+
+class DirectStripControl(unittest.TestCase):
+    def setUp(self):
+        self.cfg: dict = dict(dps={"switch_1": 1, "switch_2": 2, "switch_3": 3, "switch_4": 104},
+                              device_id="fixture", ip="192.168.1.77", local_key="private-localkey",
+                              version=3.5, persistent_reads=True)
+        self.cmd = dict(outlet=3, on=False, expires=112000)
+        self.clock = self.enterContext(patch("unit_power.time.time", return_value=100))
+        sdk = self.enterContext(patch("growinghome.devices.tuya.tinytuya"))
+        self.before = {"1": True, "2": True, "3": True, "104": False}
+        self.after = {**self.before, "3": False}
+        self.strip = Mock(cmd_retcode=0)
+        self.strip.status.return_value = {"dps": self.before}
+        self.strip.set_status.return_value = {"dps": self.after}
+        self.read = Mock()
+        self.read.status.return_value = {"dps": self.after}
+        self.retry = Mock()
+        self.retry.status.return_value = {"dps": self.after}
+        self.devices = sdk.OutletDevice
+        self.devices.side_effect = [self.strip, self.read, self.retry]
+
+    def test_preflight_and_write_share_socket_but_readback_is_independent(self):
+        def independent_read():
+            self.strip.close.assert_called_once()
+            return {"dps": self.after}
+
+        self.read.status.side_effect = independent_read
+        self.assertEqual(execute(self.cfg, self.cmd), ("confirmed", [True, True, False, False]))
+        self.assertEqual(self.devices.call_count, 2)
+        self.assertEqual([c for c in self.strip.method_calls if c[0] not in ("set_version", "set_socketTimeout")], [
+            call.set_socketRetryLimit(1), call.set_sendRetryLimit(0), call.set_socketPersistent(False),
+            call.set_socketPersistent(True), call.status(), call.set_socketRetryLimit(0),
+            call.set_sendRetryLimit(0), call.set_status(False, switch=3), call.close()])
+        self.read.set_socketPersistent.assert_called_once_with(False)
+        self.read.status.assert_called_once()
+        self.read.set_status.assert_not_called()
+
+    def test_read_timeout_retries_only_the_read(self):
+        self.read.status.return_value = {"Err": "902"}
+        self.assertEqual(execute(self.cfg, self.cmd), ("confirmed", [True, True, False, False]))
+        self.assertEqual(self.devices.call_count, 3)
+        self.strip.set_status.assert_called_once_with(False, switch=3)
+        for reader in (self.read, self.retry):
+            reader.status.assert_called_once()
+            reader.set_status.assert_not_called()
+            reader.close.assert_called_once()
+
+    def test_ack_cannot_override_mismatched_readback(self):
+        self.read.status.return_value = {"dps": self.before}
+        self.assertEqual(execute(self.cfg, self.cmd), ("unknown", None))
+        self.assertEqual(self.devices.call_count, 2)
+
+    def test_device_rejection_is_never_retried_or_confirmed(self):
+        self.strip.cmd_retcode = 1
+        self.assertEqual(execute(self.cfg, self.cmd), ("unknown", None))
+        self.strip.set_status.assert_called_once_with(False, switch=3)
+        self.assertEqual(self.devices.call_count, 1)
+
+    def test_duplicate_dp_cannot_route_a_light_command_to_the_heater(self):
+        self.cfg["dps"]["switch_3"] = 1
+        self.assertEqual(execute(self.cfg, self.cmd), ("blocked", None))
+        self.devices.assert_not_called()
+
+    def test_no_new_query_after_expiry(self):
+        self.clock.side_effect = [100, 101, 112]
+        self.read.status.return_value = {"Err": "914"}
+        self.assertEqual(execute(self.cfg, self.cmd), ("unknown", None))
+        self.assertEqual(self.devices.call_count, 2)
+
+    def test_lost_write_reply_cannot_trigger_another_write(self):
+        self.strip.set_status.side_effect = TimeoutError("private")
+        with self.assertRaises(DeviceError):
+            execute(self.cfg, self.cmd)
+        self.strip.set_status.assert_called_once_with(False, switch=3)
+        self.strip.close.assert_called_once()
+        self.assertEqual(self.devices.call_count, 1)
+
+    def test_preflight_expiry_blocks_write(self):
+        self.clock.side_effect = [100, 112]
+        self.assertEqual(execute(self.cfg, self.cmd), ("blocked", None))
+        self.strip.set_status.assert_not_called()
+
+    def test_missing_s4_blocks_write(self):
+        self.strip.status.return_value = {"dps": {"1": True, "2": True, "3": False}}
+        self.assertEqual(execute(self.cfg, dict(self.cmd, outlet=4, on=True)), ("blocked", None))
+        self.strip.set_status.assert_not_called()
+
+    def test_disconnected_preflight_cannot_create_a_new_session_to_write(self):
+        self.strip.socket = None
+        self.assertEqual(execute(self.cfg, self.cmd), ("blocked", None))
+        self.assertEqual(self.devices.call_count, 1)
+        self.strip.set_status.assert_not_called()
+
+    def test_direct_session_cannot_bypass_heater_or_hub_binding(self):
+        with patch("unit_power._switch_35") as direct, patch("unit_power.states", return_value=[False] * 4):
+            for config in (dict(self.cfg, hub_token="fixture"), dict(self.cfg, version=3.3),
+                           dict(self.cfg, persistent_reads=1)):
+                self.assertEqual(execute(config, self.cmd), ("blocked", None))
+            self.assertEqual(execute(self.cfg, dict(self.cmd, outlet=1, on=True)), ("blocked", None))
+            direct.assert_not_called()
 
 
 class OutletControl(unittest.TestCase):
     def setUp(self):
-        self.cfg = {"dps": {"switch_1": 1, "switch_2": 2, "switch_3": 3}}
+        self.cfg: dict = {"dps": {"switch_1": 1, "switch_2": 2, "switch_3": 3}}
         self.cmd = {"outlet": 3, "on": True, "expires": int(time.time() * 1000) + 12000}
 
     @patch("growinghome.devices.tuya.tinytuya")
@@ -487,3 +589,61 @@ class OutletControl(unittest.TestCase):
         self.assertEqual(reports, [(t * 1000, t >= back) for t in attempts if not down <= t < back])
         self.assertLess(next(t for t in attempts if t >= back) - back, 30)
         self.assertEqual(log.getvalue().count("上报已恢复"), 1)
+
+    def test_poll_reader_releases_before_control_and_reports_only_verified_write_result(self):
+        cfg = dict(self.cfg, endpoint="https://fixture.invalid", key="private", device_id="test-id",
+                   local_key="private-localkey", version=3.5, persistent_reads=True)
+        snapshot = {"1": True, "2": False, "3": True}
+        cmd = dict(self.cmd, id="light-off", on=False)
+        events = []
+
+        def read(*_):
+            events.append("read")
+            return snapshot
+
+        def switch(*_):
+            events.append("execute")
+            return "confirmed", [True, False, False]
+
+        with (redirect_stderr(io.StringIO()), patch("unit_power.PollReader") as factory,
+              patch("unit_power.time") as clock, patch("unit_power.execute") as execute_mock,
+              patch("unit_power.api") as post, self.assertRaises(KeyboardInterrupt)):
+            reader = factory.return_value
+            reader.read.side_effect = read
+            reader.reuses = 0
+            reader.close.side_effect = lambda: events.append("close")
+            execute_mock.side_effect = switch
+            post.side_effect = [(None, True), (cmd, False), (None, False)]
+            clock.monotonic.return_value = 1
+            clock.sleep.side_effect = [None, KeyboardInterrupt]
+            run(cfg)
+        factory.assert_called_once_with(True)
+        self.assertEqual(events, ["read", "read", "close", "execute", "close"])
+        self.assertEqual(post.call_args.args[-1]["states"], [True, False, False])
+        self.assertEqual(post.call_args.args[-1]["receipt"], {"id": "light-off", "status": "confirmed"})
+
+    def test_reader_is_released_before_address_verification_and_on_incomplete_data(self):
+        cfg = dict(self.cfg, endpoint="https://fixture.invalid", key="private", device_id="test-id",
+                   local_key="private-localkey", version=3.5, persistent_reads=True, ip="192.168.99.2")
+        lan = Mock()
+        lan.rediscover_tuya.return_value = "192.168.99.17"
+        with (redirect_stderr(io.StringIO()), patch.dict(sys.modules, {"unit_lan": lan}),
+              patch("unit_power.PollReader") as factory, patch("unit_power.time") as clock,
+              patch("unit_power.probe") as verify, patch("unit_power.api") as post,
+              self.assertRaises(KeyboardInterrupt)):
+            reader = factory.return_value
+            reader.reuses = 0
+            reader.read.side_effect = [{"1": False}] + [TuyaReadError("fixture", "offline")] * 3
+            closed: list[int] = []
+
+            def validate(_):
+                closed.append(reader.close.call_count)
+                return {"1": True, "2": True, "3": True}
+
+            verify.side_effect = validate
+            clock.monotonic.return_value = 100
+            clock.sleep.side_effect = [None] * 3 + [KeyboardInterrupt]
+            run(cfg)
+        self.assertEqual(closed, [4])
+        self.assertEqual(reader.close.call_count, 5)
+        post.assert_not_called()

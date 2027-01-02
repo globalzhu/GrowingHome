@@ -2,14 +2,16 @@
 import json
 import sys
 import time
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from urllib.parse import urlsplit
 
-from growinghome.devices.tuya import TuyaReadError, TuyaSwitch, probe
+from growinghome.devices.tuya import TuyaReadError, TuyaSwitch, _check, _connection, _read_dps, probe
 from unit_reconnect import POLL_SECONDS, TuyaReconnect, report_failure
+from unit_reader import PollReader
 from unit_report import report_opener
 
 
@@ -69,8 +71,8 @@ def _outlet_states(cfg, raw):
     return values
 
 
-def states(cfg):
-    values = _outlet_states(cfg, probe(cfg))
+def states(cfg, reader=None):
+    values = _outlet_states(cfg, reader.read(cfg, probe) if reader else probe(cfg))
     if values is None:
         raise ValueError("Incomplete outlet report")
     return values
@@ -128,6 +130,44 @@ def heat_ready(cfg):
         return False
 
 
+def _switch_35(cfg, cmd, dp):
+    outlet, on = cmd["outlet"], cmd["on"]
+    if (type(dp) is not int or not 1 <= dp <= 255
+            or sum(str(v) == str(dp) for v in cfg["dps"].values()) != 1):
+        return "blocked", None
+    # The idle reader has been closed. Keep only this command's authenticated
+    # preflight socket for the write, with no reconnect or payload replay.
+    with _connection(cfg) as strip:
+        strip.set_socketPersistent(True)
+        before = _outlet_states(cfg, _read_dps(strip))
+        if (before is None or outlet > len(before) or before[outlet - 1] == on
+                or strip.socket is None or not hasattr(strip, "set_sendRetryLimit")):
+            return "blocked", None
+        strip.set_socketRetryLimit(0)
+        strip.set_sendRetryLimit(0)
+        if time.time() * 1000 >= cmd["expires"]:
+            return "blocked", None
+        ack = strip.set_status(on, switch=dp)
+        if ack is not None:
+            _check(ack)
+        if strip.cmd_retcode not in (None, 0):
+            return "unknown", None
+
+    # Discard all control echoes. Only an independent read can confirm the
+    # result. A transport failure may retry this read once, never the write.
+    try:
+        raw = probe(cfg)
+    except TuyaReadError as exc:
+        if (exc.reason not in ("connect", "offline", "timeout", "session")
+                or time.time() * 1000 >= cmd["expires"]):
+            return "unknown", None
+        raw = probe(cfg)
+    after = _outlet_states(cfg, raw)
+    if after is not None and outlet <= len(after) and after[outlet - 1] == on:
+        return "confirmed", after
+    return "unknown", None
+
+
 def execute(cfg, cmd):
     """Only a successful write and full readback can supply the next report."""
     outlet, on = cmd["outlet"], cmd["on"]
@@ -136,6 +176,9 @@ def execute(cfg, cmd):
     dp = _basking_dp(cfg["dps"]) if outlet == 4 else cfg["dps"][f"switch_{outlet}"]
     if dp is None or time.time() * 1000 >= cmd["expires"]:
         return "blocked", None
+    if (outlet != 1 and cfg.get("persistent_reads") is True and str(cfg.get("version")) == "3.5"
+            and not cfg.get("hub_token")):
+        return _switch_35(cfg, cmd, dp)
     before = states(cfg)
     if outlet > len(before) or before[outlet - 1] == on:
         return "blocked", None
@@ -168,6 +211,12 @@ def run(cfg):
         raise ValueError("HTTPS required")
     remote = report_opener(cfg, NoRedirect)
     reconnect = TuyaReconnect(cfg)
+    with closing(PollReader(reconnect.enabled and cfg.get("persistent_reads") is True)) as reader:
+        _poll(cfg, remote, reconnect, reader)
+
+
+def _poll(cfg, remote, reconnect, reader):
+    logged_reuses = 0
     receipt = None
     verified = None
     failures = 0
@@ -181,8 +230,11 @@ def run(cfg):
         delay: float = POLL_SECONDS
         stage = "read"
         try:
-            reading = verified if verified is not None else states(reconnect.poll_config(cfg))
+            reading = verified if verified is not None else states(reconnect.poll_config(cfg), reader)
             verified = None  # Even after a failed upload, retry with a fresh reading.
+            if reader.reuses > logged_reuses and (not logged_reuses or reader.reuses - logged_reuses >= 60):
+                logged_reuses = reader.reuses
+                _log(f"排插只读连接已复用 {logged_reuses} 次")
             failures = 0
             reconnect.read_ok()
             # The local heater checks also consume the age of the sample.
@@ -211,6 +263,8 @@ def run(cfg):
                 delay = RECEIPT_SECONDS
                 stage = "command"
                 receipt = {"id": cmd["id"], "status": "unknown"}
+                # Never share the poll socket or its device lock with a write.
+                reader.close()
                 # A command must refer to a socket in this exact poll, even
                 # if a later read could already see the lamp again.
                 if cmd["outlet"] == 4 and len(reading) < 4:
@@ -220,6 +274,7 @@ def run(cfg):
                     if verified is not None:
                         continue  # Send this exact readback and receipt immediately.
         except Exception as exc:
+            reader.close()
             now = time.monotonic()
             if stage == "read":
                 # Keep a pending receipt until a full read can accompany it.
