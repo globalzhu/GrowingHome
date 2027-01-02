@@ -1,5 +1,6 @@
 """Recovery for the unit collectors' independent cloud and Tuya connections."""
 import math
+from time import monotonic
 from urllib.error import HTTPError, URLError
 
 from growinghome.devices.base import DeviceError
@@ -35,28 +36,38 @@ class TuyaReconnect:
                         and bool(pairing.get("local_key")))
         self.failures = 0
         self.next_attempt = 0.0
+        self.poll_started = 0.0
+        self.recent_until = 0.0
 
     def poll_config(self, device):
         # The 3.5 handshake can wait twice for a reply. Bound individual
         # waits on routine reads only, never the control or safety paths.
         # A persistently slow device still gets its original timeout.
+        self.poll_started = monotonic()
         if not self.enabled or self.failures >= 3:
             return device
         timeout = float(device.get("timeout_s", 5))
-        if math.isfinite(timeout) and timeout > 1.5:
-            return dict(device, timeout_s=1.5)
+        if math.isfinite(timeout) and timeout > 2:
+            return dict(device, timeout_s=2)
         return device
 
     def read_delay(self, error, fallback):
-        # Try two fresh samples within the 15 s freshness window. Keep
-        # the normal backoff on persistent outages and malformed readings.
-        if (self.failures in (1, 2) and isinstance(error, TuyaReadError)
-                and error.reason in ("connect", "offline", "timeout", "session")):
+        if not self.failures or not isinstance(error, TuyaReadError) or error.reason not in (
+                "connect", "offline", "timeout", "session"):
+            return fallback
+        if self.failures <= 2:
             return 0.4 if self.failures == 1 else 2
+        # During a brief interruption keep the ordinary polling cadence.
+        # Account for time already spent waiting on the device and discovery.
+        # Only an authenticated read can renew this window.
+        now = monotonic()
+        if now < self.recent_until:
+            return max(0.4, POLL_SECONDS - (now - self.poll_started))
         return fallback
 
     def read_ok(self):
         self.failures = 0
+        self.recent_until = monotonic() + 60
 
     def read_failed(self, device, error, now, verify):
         if not self.enabled or not isinstance(error, (DeviceError, OSError)):

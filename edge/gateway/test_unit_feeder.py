@@ -101,7 +101,7 @@ class FeederReports(unittest.TestCase):
             reporter.return_value.side_effect = [TimeoutError(str(CFG)), None, None]
             feeder.run(CFG)
         self.assertEqual(read.call_count, len(readings))
-        self.assertEqual(read.call_args.args[0], dict(feeder.device_settings(CFG), timeout_s=1.5))
+        self.assertEqual(read.call_args.args[0], dict(feeder.device_settings(CFG), timeout_s=2))
         self.assertEqual(reporter.return_value.call_args_list, [call(True), call(False), call(False)])
         # Local read failures must not delay the first cloud retry.
         self.assertEqual([c.args[0] for c in clock.sleep.call_args_list], [5, 10, 20, 30, 30, 5, 5, 5, 5])
@@ -222,7 +222,7 @@ class FeederControl(unittest.TestCase):
         with redirect_stderr(io.StringIO()), self.assertRaises(KeyboardInterrupt):
             feeder.run(CONTROL, self.journal)
         self.assertEqual([c.args[0] for c in self.clock.sleep.call_args_list], [5, 0.4, 2, 5, 0.4, 5])
-        self.assertEqual(self.reader.set_socketTimeout.call_args_list, [call(1.5)] * 6)
+        self.assertEqual(self.reader.set_socketTimeout.call_args_list, [call(2)] * 6)
         self.assertEqual(reporter.return_value.call_args_list, [
             call(False, 1, None, wait=True), call(True, None, None, wait=False), call(False, 1, None, wait=True)])
         self.sdk.Device.assert_not_called()
@@ -245,7 +245,7 @@ class FeederControl(unittest.TestCase):
                          [CONTROL["ip"]] * 3 + [new] + [CONTROL["ip"]] * 4)
         # Address verification and prolonged failures get the full timeout.
         self.assertEqual(self.reader.set_socketTimeout.call_args_list,
-                         [call(1.5)] * 3 + [call(5)] * 2 + [call(1.5)] * 3)
+                         [call(2)] * 3 + [call(5)] * 2 + [call(2)] * 3)
         self.assertEqual(reporter.return_value.call_args_list,
                          [call(False, 1, None, wait=wait) for wait in (True, False, False, False)])
         self.sdk.Device.assert_not_called()

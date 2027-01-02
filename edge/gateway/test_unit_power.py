@@ -187,7 +187,7 @@ class OutletControl(unittest.TestCase):
         self.assertRegex(log, r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00 ")
 
     def test_short_poll_timeout_is_limited_to_direct_35_reads(self):
-        self.cfg.update(ip="192.168.99.2", version=3.5, local_key="private-localkey", timeout_s=2)
+        self.cfg.update(ip="192.168.99.2", version=3.5, local_key="private-localkey", timeout_s=3)
         cfg = dict(self.cfg, endpoint="https://fixture.invalid/power", device_id="test-id", key="fixture")
         failure = TuyaReadError("private", "session")
         good = {"1": True, "2": True, "3": False}
@@ -199,12 +199,31 @@ class OutletControl(unittest.TestCase):
             clock.time.return_value = clock.monotonic.return_value = 1
             clock.sleep.side_effect = [None] * 4 + [KeyboardInterrupt]
             run(cfg)
-        self.assertEqual([c.args[0]["timeout_s"] for c in read.call_args_list], [1.5, 1.5, 1.5, 2, 1.5, 1.5])
+        self.assertEqual([c.args[0]["timeout_s"] for c in read.call_args_list], [2, 2, 2, 3, 2, 2])
         self.assertEqual([c.args[0] for c in clock.sleep.call_args_list], [0.4, 2, 2, 0.4, 5])
         self.assertEqual(report.call_count, 2)
         self.assertEqual(report.call_args.args[-1]["receipt"]["status"], "blocked")
         driver.assert_not_called()
-        self.assertEqual(cfg["timeout_s"], 2)
+        self.assertEqual(cfg["timeout_s"], 3)
+
+    def test_recent_strip_counts_discovery_time_then_backs_off_after_one_minute(self):
+        from unit_reconnect import TuyaReconnect
+        cfg = dict(ip="192.168.99.2", version=3.5, local_key="private-localkey", device_id="fixture")
+        retry = TuyaReconnect(cfg)
+        offline = TuyaReadError("private", "session")
+        lan = Mock()
+        lan.rediscover_tuya.return_value = cfg["ip"]
+        with patch("unit_reconnect.monotonic") as clock, patch.dict(sys.modules, {"unit_lan": lan}):
+            clock.return_value = 100
+            retry.read_ok()
+            for start, elapsed, expected in [(105, 4, 0.4), (109.4, 4, 2), (115.4, 8, 0.4),
+                                             (123.8, 2, 3), (159, 1, 30)]:
+                clock.return_value = start
+                retry.poll_config(cfg)
+                clock.return_value = start + elapsed
+                retry.read_failed(cfg, offline, start, lambda _: self.fail("no address change"))
+                self.assertEqual(retry.read_delay(offline, 30), expected)
+            lan.rediscover_tuya.assert_called_once()
 
     def test_repeated_35_outage_still_backs_off_and_other_errors_keep_normal_delay(self):
         self.cfg.update(ip="192.168.99.2", version=3.5, local_key="private-localkey")

@@ -3,6 +3,7 @@ from http.client import HTTPSConnection
 from io import BytesIO
 import re
 import sys
+from time import monotonic
 from urllib import request
 from urllib.error import HTTPError
 from urllib.request import HTTPSHandler
@@ -30,6 +31,7 @@ class ReportHTTPSHandler(HTTPSHandler):
         self.status = status
         self.connection = None
         self.route = None
+        self.last_reply = 0.0
 
     def close(self):
         if self.connection is not None:
@@ -43,7 +45,9 @@ class ReportHTTPSHandler(HTTPSHandler):
         auth = headers.pop("Proxy-Authorization", None)
         tunnel = req._tunnel_host
         route = (req.host, tunnel, auth)
-        if self.route != route:
+        # An offline strip may outlive the server's keep-alive timeout.
+        # Retire the idle socket before sending the first recovered sample.
+        if self.route != route or monotonic() - self.last_reply >= 15:
             self.close()
         try:
             if self.connection is None:
@@ -75,6 +79,7 @@ class ReportHTTPSHandler(HTTPSHandler):
                     raise ValueError("Invalid report response length")
                 result = addinfourl(BytesIO(data), response.headers, req.full_url, response.status)
                 result.msg = response.reason  # type: ignore[attr-defined]  # Required by urllib's HTTPErrorProcessor.
+                self.last_reply = monotonic()
                 return result
         except Exception:
             # A lost reply may have contained a command. Never repeat this POST.

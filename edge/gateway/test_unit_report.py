@@ -97,6 +97,23 @@ class ReportTransport(unittest.TestCase):
         self.assertEqual(first.sendall.call_args.args[0], b"one")
         self.assertEqual(second.sendall.call_args.args[0], b"two")
 
+    @patch("unit_report.monotonic")
+    def test_long_local_outage_discards_idle_connection_before_sending_once(self, clock):
+        old, new = Mock(), Mock()
+        self.connect.side_effect = [old, new]
+        old.getresponse.side_effect = [reply(), reply()]
+        new.getresponse.return_value = reply()
+        clock.return_value = 100
+        self.send(b"initial")
+        clock.return_value = 114
+        self.send(b"recent")
+        clock.return_value = 129
+        self.send(b"recovered")
+        old.close.assert_called_once()
+        self.assertEqual([c.args[2] for c in old.request.call_args_list], [b"initial", b"recent"])
+        new.request.assert_called_once()
+        self.assertEqual(new.request.call_args.args[2], b"recovered")
+
     def test_direct_hosts_and_proxy_tunnels_are_isolated(self):
         connections = [Mock() for _ in range(4)]
         self.connect.side_effect = connections
