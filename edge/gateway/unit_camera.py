@@ -723,7 +723,9 @@ class AdaptiveVideo:
         self.backup_rtsp = None
         self.on_backup = False
         self.aligned = config.get("direct_ingest") is True and segment_seconds(config) == 1
-        self.primary_wait = 20
+        self.base_primary_wait = 45 if self.aligned else 20
+        self.primary_wait = self.base_primary_wait
+        self.probing_primary = False
         if config.get("fallback_stream"):
             camera = parse.urlsplit(config.get("rtsp", ""))
             if config["fallback_stream"] != "stream2" or camera.path != "/stream1":
@@ -765,8 +767,17 @@ class AdaptiveVideo:
         return dict(profile, rtsp=self.backup_rtsp) if self.on_backup else profile
 
     def source_interrupted(self):
-        if not self.backup_rtsp or self.on_backup:
+        if not self.backup_rtsp:
             return False
+        self.probing_primary = False
+        if self.on_backup:
+            # Reopen a working stream2 after a LAN outage. If it only
+            # produces a handful of fragments, let serve try stream1.
+            if self.source_stable < 8:
+                return False
+            self.reset()
+            print("video reopening backup source", file=sys.stderr, flush=True)
+            return True
         self.on_backup = True
         self.level = min(len(self.profiles) - 1, max(self.level, self.first_reduced))
         self.probe_from = None
@@ -779,6 +790,7 @@ class AdaptiveVideo:
         self.retried = False
         self.lag = 0.0
         self.first_ack = None
+        self.source_stable = 0.0
         self.stable = 0.0
         self.load = None
         self.previous_upload = None
@@ -845,6 +857,14 @@ class AdaptiveVideo:
         return step
 
     def ack(self, now, seconds, upload, gap, skipped):
+        self.probing_primary = False
+        # Waiting for a camera or a lost ACK is not time spent receiving
+        # smooth video. Don't abandon a working fallback during a burst of
+        # catch-up uploads, or forget failed probes after a shaky restart.
+        if self.retried or skipped or gap > max(3, 2 * seconds):
+            self.source_stable = 0.0
+        elif self.first_ack is not None:
+            self.source_stable += min(gap, seconds)
         # A slow encoder can fall behind even when every PUT is fast. Compare
         # elapsed wall time to published media time, allowing small clock skew.
         self.lag = max(0.0, self.lag + gap - seconds * (1 + skipped) * 1.03)
@@ -881,15 +901,16 @@ class AdaptiveVideo:
         # Probe the primary even if the uplink can only sustain the lowest
         # bitrate. Keep that rate until stream1 itself has been measured.
         if self.on_backup:
-            if now - self.first_ack < self.primary_wait:
+            if self.source_stable < self.primary_wait:
                 return False
             self.on_backup = False
+            self.probing_primary = True
             self.primary_wait = min(120, self.primary_wait * 2)
             self.reset()
             print("video retrying primary source", file=sys.stderr, flush=True)
             return True
-        if now - self.first_ack >= 30:
-            self.primary_wait = 20
+        if self.source_stable >= 90:
+            self.primary_wait = self.base_primary_wait
         healthy = not self.pressure and self.lag <= 1
         if self.shared_limit:
             # A past outage must not disable parallel uploads indefinitely.
@@ -942,10 +963,10 @@ class AdaptiveVideo:
         return False
 
 
-def stop_encoder(proc):
+def stop_encoder(proc, grace=3):
     proc.terminate()
     try:
-        proc.wait(timeout=3)
+        proc.wait(timeout=grace)
     except subprocess.TimeoutExpired:
         proc.kill()
         proc.wait()
@@ -956,13 +977,23 @@ def relay(config, fixture=None, adaptive=None, snapshots=None):
     aligned = adaptive is not None and adaptive.aligned
     track_interface = bool(config.get("ingest_interface") and not fixture)
     video = make_uploader(config, fixture)
+    failover = not fixture and aligned and bool(adaptive.backup_rtsp)
+    # A failed primary probe must leave enough of the server's 18 s
+    # freshness window to verify and reopen the last working stream.
+    startup_limit = 7 if failover and adaptive.probing_primary else 20
+    stall_limit = 7 if failover else 10
     if fixture:
         source = ["-re", "-stream_loop", "-1", "-i", str(Path(fixture).resolve())]
     else:
         camera = config["rtsp"]
         if parse.urlsplit(camera).scheme != "rtsp":
             raise ValueError("Expected local RTSP camera")
-        source = ["-rtsp_transport", "tcp", "-timeout", "8000000", "-i", camera]
+        source = ["-rtsp_transport", "tcp", "-timeout", "8000000"]
+        if config.get("audio") is not True or microphone_path(config):
+            # A silent or missing camera audio track can hold up probing
+            # even when the only audio we map comes from the ESP32.
+            source += ["-allowed_media_types", "video", "-analyzeduration", "500000", "-probesize", "512000"]
+        source += ["-i", camera]
     with tempfile.TemporaryDirectory(prefix="unit-camera-") as root, ExitStack() as cleanup:
         if snapshots is None:
             snapshots = cleanup.enter_context(snapshot_sender(config, fixture))
@@ -985,7 +1016,7 @@ def relay(config, fixture=None, adaptive=None, snapshots=None):
         # FFmpeg error output can contain camera credentials.
         proc = subprocess.Popen(args, cwd=root, stdin=mic.stdin if mic else None,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        cleanup.callback(stop_encoder, proc)
+        cleanup.callback(stop_encoder, proc, .5 if failover else 3)
         last_report = time.monotonic()
         sent = skipped = retries = sent_bytes = interface_segments = 0
         max_gap = max_upload = media_seconds = 0.0
@@ -1031,7 +1062,7 @@ def relay(config, fixture=None, adaptive=None, snapshots=None):
                     updated = ""
                 if updated and updated != manifest:
                     manifest, last_change = updated, now
-                elif now - last_change >= (10 if manifest else 20):
+                elif now - last_change >= (stall_limit if manifest else startup_limit):
                     # Allow a longer cold start. Once live, leave time to
                     # reopen RTSP before the server expires the channel at 18s.
                     print("video stalled; restarting capture", file=sys.stderr, flush=True)

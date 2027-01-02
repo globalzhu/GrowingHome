@@ -136,7 +136,7 @@ def _camera_ids(data, peer, request_id):
             yield endpoint.split(":")[-1]
 
 
-def _cameras(lan):
+def _cameras(lan, paired_uuid=None):
     request_id = f"uuid:{uuid.uuid4()}"
     envelope = f"""<s:Envelope xmlns:s="{SOAP}" xmlns:a="{ADDRESSING}" xmlns:d="{DISCOVERY}"
         xmlns:dn="http://www.onvif.org/ver10/network/wsdl">
@@ -149,10 +149,22 @@ def _cameras(lan):
         sender.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(str(lan.ip)))
         sender.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 1)
         sender.bind((str(lan.ip), 0))
-        sender.sendto(envelope.encode(), ("239.255.255.250", 3702))
-        for ip, data in _messages([sender], lan, 2):
-            for endpoint in _camera_ids(data, ip, request_id):
-                yield ip, endpoint
+        # Retransmit the same probe on a missed reply during reconnection.
+        # A match stops retries, but a different host may still claim this
+        # UUID, so listen for the entire original two-second window.
+        packet = envelope.encode()
+        started = time.monotonic()
+        matched = False
+        windows = (.5, 1.1, 2) if paired_uuid else (2,)
+        for until in windows:
+            deadline = started + until
+            if not matched and time.monotonic() < deadline:
+                sender.sendto(packet, ("239.255.255.250", 3702))
+            for ip, data in _messages([sender], lan, deadline - time.monotonic()):
+                for endpoint in _camera_ids(data, ip, request_id):
+                    if endpoint == paired_uuid:
+                        matched = True
+                    yield ip, endpoint
 
 
 def _hardware_address(ip):
@@ -204,7 +216,7 @@ def rediscover_camera(config):
     url, lan = _camera_lan(config)
     if not lan:
         return None
-    matches = {ip for ip, endpoint in _cameras(lan) if endpoint == identity["uuid"]}
+    matches = {ip for ip, endpoint in _cameras(lan, identity["uuid"]) if endpoint == identity["uuid"]}
     if len(matches) != 1:
         return None
     ip = matches.pop()

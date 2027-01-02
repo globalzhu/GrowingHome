@@ -132,7 +132,58 @@ class PairedCamera(unittest.TestCase):
         self.assertNotIn(b"foo", packet)
         self.assertNotIn(PIN["uuid"].encode(), packet)
         self.assertEqual(destination, ("239.255.255.250", 3702))
+        sender.sendto.assert_called_once()
         hardware.assert_called_once_with(NEW)
+
+    @patch("unit_lan._hardware_address", return_value=PIN["mac"])
+    @patch("unit_lan.socket.socket")
+    @patch("unit_lan.uuid.uuid4", return_value="request")
+    @patch("unit_lan.time.monotonic")
+    def test_retransmit_only_until_paired_reply_and_check_late_conflicts(self, clock, _, sock, hardware):
+        sender = sock.return_value.__enter__.return_value
+        other = (OLD, camera_reply(OLD, uid="00000000-0000-0000-0000-000000000000"))
+        stale = (NEW, camera_reply(token="uuid:stale"))
+        valid = (NEW, camera_reply())
+        conflict = (OLD, camera_reply(OLD))
+        moved = URL.replace("@" + OLD, "@" + NEW)
+        for replies, sends, expected in (
+            ([[], [valid], []], [0, .5], moved),
+            ([[other], [stale], [valid]], [0, .5, 1.1], moved),
+            ([[], [], []], [0, .5, 1.1], None),
+            ([[valid], [], [conflict]], [0], None),
+        ):
+            with self.subTest(sends=sends, expected=bool(expected)):
+                clock.return_value = 0
+                hardware.reset_mock()
+                sender.sendto.reset_mock()
+                times = []
+                intervals = iter(replies)
+
+                def send(*_):
+                    times.append(clock.return_value)
+                    clock.return_value += .05
+
+                def listen(listeners, interface, seconds):
+                    clock.return_value += seconds
+                    return next(intervals)
+
+                sender.sendto.side_effect = send
+                with patch("unit_lan._messages", side_effect=listen):
+                    self.assertEqual(lan.rediscover_camera(CAMERA), expected)
+                self.assertEqual(clock.return_value, 2)
+                self.assertEqual(times, sends)
+                self.assertTrue(all(call == sender.sendto.call_args for call in sender.sendto.call_args_list))
+                if expected is None:
+                    hardware.assert_not_called()
+                else:
+                    hardware.assert_called_once_with(NEW)
+
+    @patch("unit_lan.socket.socket")
+    @patch("unit_lan._messages", return_value=[])
+    def test_initial_camera_enrollment_sends_only_once(self, messages, sock):
+        self.assertIsNone(lan.camera_identity(CAMERA))
+        sock.return_value.__enter__.return_value.sendto.assert_called_once()
+        messages.assert_called_once()
 
     @patch("unit_lan._cameras")
     @patch("unit_lan._hardware_address")

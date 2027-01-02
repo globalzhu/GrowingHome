@@ -1175,6 +1175,43 @@ class Capture(unittest.TestCase):
                 self.assertEqual(policy.current["rtsp"], MAIN["rtsp"])
         self.assertFalse(camera.AdaptiveVideo(CONFIG).source_interrupted())
 
+    def test_primary_probes_require_continuous_backup_and_keep_cooldown_after_a_bad_probe(self):
+        policy = camera.AdaptiveVideo(dict(MAIN, direct_ingest=True, short_segments=True))
+        self.assertTrue(policy.source_interrupted())
+        for t in range(45):
+            self.assertFalse(policy.ack(t, 1, .03, 1, 0))
+        # An interruption, then a catch-up burst, must not buy a probe.
+        self.assertFalse(policy.ack(50, 1, .03, 6, 0))
+        for _ in range(5):
+            self.assertFalse(policy.ack(50, 1, .03, 0, 0))
+        for t in range(51, 96):
+            self.assertEqual(policy.ack(t, 1, .03, 1, 0), t == 95)
+        self.assertTrue(policy.probing_primary)
+        self.assertFalse(policy.on_backup)
+        # The primary manages 35 s with no errors. This used to completely
+        # erase the cooldown before the next interruption.
+        for t in range(100, 136):
+            policy.ack(t, 1, .03, 1, 0)
+        self.assertFalse(policy.probing_primary)
+        self.assertTrue(policy.source_interrupted())
+        for t in range(140, 231):
+            self.assertEqual(policy.ack(t, 1, .03, 1, 0), t == 230)
+        self.assertTrue(policy.probing_primary)
+        self.assertEqual(policy.primary_wait, 120)
+        for t in range(240, 400):
+            policy.ack(t, 1, .03, 1, 0)
+        self.assertEqual(policy.primary_wait, 45)
+
+    def test_reopen_productive_backup_but_do_not_get_stuck_on_a_broken_substream(self):
+        policy = camera.AdaptiveVideo(dict(MAIN, direct_ingest=True, short_segments=True))
+        self.assertTrue(policy.source_interrupted())
+        for t in range(10):
+            self.assertFalse(policy.ack(t, 1, .02, 1, 0))
+        self.assertTrue(policy.source_interrupted())
+        self.assertTrue(policy.current["rtsp"].endswith("/stream2"))
+        self.assertFalse(policy.ack(20, 1, .02, 0, 0))
+        self.assertFalse(policy.source_interrupted())
+
     def test_low_manual_ceilings_never_upscale_or_reopen_identical_profiles(self):
         limited = dict(CONFIG, max_video_width=640, max_video_kbps=480)
         policy = camera.AdaptiveVideo(limited)
@@ -1479,6 +1516,68 @@ class Capture(unittest.TestCase):
         clock.sleep.assert_called_once_with(.1)
         proc.return_value.terminate.assert_called_once()
         upload.return_value.put.assert_not_called()
+
+    @patch("unit_camera.make_uploader")
+    @patch("unit_camera.subprocess.Popen")
+    @patch("unit_camera.time")
+    def test_primary_probe_has_a_short_deadline_and_does_not_drop_requested_audio(self, clock, proc, upload):
+        for audio, mic in ((False, False), (True, False), (True, True)):
+            with self.subTest(audio=audio, mic=mic):
+                config = dict(MAIN, direct_ingest=True, short_segments=True, audio=audio)
+                if mic:
+                    config["esp32_audio_socket"] = "/fixture/mic.sock"
+                policy = camera.AdaptiveVideo(config)
+                policy.source_interrupted()
+                for t in range(46):
+                    policy.ack(t, 1, .01, 1, 0)
+                self.assertTrue(policy.probing_primary)
+                proc.reset_mock()
+                clock.reset_mock()
+                clock.monotonic.side_effect = [0, 6.9, 7]
+                proc.return_value.poll.side_effect = [None, None]
+                proc.return_value.wait.side_effect = [subprocess.TimeoutExpired("ffmpeg", .5), 0]
+                with patch("unit_camera.microphone") as microphone:
+                    microphone.return_value.__enter__.return_value = Mock() if mic else None
+                    camera.relay(policy.current, adaptive=policy, snapshots=Mock())
+                args = proc.call_args.args[0]
+                if audio and not mic:
+                    self.assertNotIn("-allowed_media_types", args)
+                    self.assertIn("0:a:0?", args)
+                else:
+                    inputs = args[:args.index("-i")]
+                    self.assertEqual(inputs[inputs.index("-allowed_media_types") + 1], "video")
+                    self.assertEqual(inputs[inputs.index("-analyzeduration") + 1], "500000")
+                clock.sleep.assert_called_once_with(.1)
+                self.assertEqual(proc.return_value.wait.call_args_list[0].kwargs, {"timeout": .5})
+                proc.return_value.kill.assert_called_once()
+                self.assertTrue(policy.source_interrupted())
+                self.assertTrue(policy.on_backup)
+                self.assertFalse(policy.probing_primary)
+        upload.return_value.put.assert_not_called()
+
+    @patch("unit_camera.make_uploader")
+    @patch("unit_camera.subprocess.Popen")
+    @patch("unit_camera.time")
+    def test_aligned_stream_with_fallback_leaves_time_to_rediscover_after_stall(self, clock, proc, upload):
+        policy = camera.AdaptiveVideo(dict(MAIN, direct_ingest=True, short_segments=True))
+
+        def publish(*args, cwd, **kwargs):
+            Path(cwd, "0/part-1.ts").write_bytes(b"fixture")
+            Path(cwd, "0/live.m3u8").write_text(playlist(1, seconds=1))
+            return proc.return_value
+
+        proc.side_effect = publish
+        clock.monotonic.return_value = 0
+        ticks = iter([4, 10.9, 11])
+
+        def poll():
+            clock.monotonic.return_value = next(ticks)
+
+        proc.return_value.poll.side_effect = poll
+        camera.relay(policy.current, adaptive=policy, snapshots=Mock())
+        clock.sleep.assert_called_once_with(.1)
+        upload.return_value.put.assert_called_once()
+        proc.return_value.terminate.assert_called_once()
 
     @patch("unit_camera.SegmentUpload")
     @patch("unit_camera.subprocess.Popen")
