@@ -20,13 +20,48 @@ class OutletControl(unittest.TestCase):
         self.cfg = {"dps": {"switch_1": 1, "switch_2": 2, "switch_3": 3}}
         self.cmd = {"outlet": 3, "on": True, "expires": int(time.time() * 1000) + 12000}
 
+    @patch("growinghome.devices.tuya.tinytuya")
+    def test_light_feedback(self, sdk):
+        cfg = dict(self.cfg, device_id="fixture", ip="192.168.1.77", local_key="private-localkey", version=3.5)
+        strip = sdk.OutletDevice.return_value
+        strip.set_status.return_value = {"dps": {"1": False, "2": False, "3": True}}
+        strip.status.side_effect = [
+            {"dps": {"1": False, "2": False, "3": False}},
+            {"dps": {"1": False, "2": True, "3": True}},
+        ]
+        self.assertEqual(execute(cfg, self.cmd), ("confirmed", [False, True, True]))
+        strip.set_status.assert_called_once_with(True, switch=3)
+        self.assertEqual(strip.status.call_count, 2)  # precondition and independent readback
+
     @patch("unit_power.TuyaSwitch")
-    @patch("unit_power.states")
-    def test_light_feedback(self, states, driver):
-        states.side_effect = [[False] * 3, [False, False, True]]
-        self.assertEqual(execute(self.cfg, self.cmd), ("confirmed", [False, False, True]))
-        driver.return_value.set.assert_called_once_with(True)
-        self.assertEqual(driver.call_args.args[1]["dp"], 3)
+    @patch("unit_power.probe")
+    def test_partial_readback_queries_again_without_repeating_write(self, probe, driver):
+        self.cfg["dps"]["switch_4"] = 104
+        before = {"1": False, "2": False, "3": False, "104": False}
+        after = {"1": True, "2": False, "3": True, "104": True}
+        for partial in ({"3": True}, {"1": False, "2": True, "3": True}, {**after, "2": 1}):
+            with self.subTest(partial=partial):
+                probe.reset_mock()
+                probe.side_effect = [before, after]
+                driver.reset_mock()
+                driver.return_value.set_and_read.return_value = partial
+                self.assertEqual(execute(self.cfg, self.cmd), ("confirmed", [True, False, True, True]))
+                self.assertEqual(probe.call_count, 2)
+                driver.return_value.set_and_read.assert_called_once_with(True)
+
+    @patch("unit_power.TuyaSwitch")
+    @patch("unit_power.probe")
+    @patch("unit_power.api", return_value={"ok": True})
+    @patch("unit_power.heater_bound", return_value=True)
+    @patch("unit_power.heat_ready", return_value=True)
+    def test_heater_hub_still_requires_independent_readback(self, ready, bound, api, probe, driver):
+        probe.side_effect = [{"1": False, "2": True, "3": False}, {"1": False, "2": True, "3": True}]
+        self.assertEqual(execute(dict(self.cfg, hub_token="fixture"), dict(self.cmd, outlet=1)), ("unknown", None))
+        ready.assert_called_once()
+        bound.assert_called_once()
+        api.assert_called_once()
+        self.assertEqual(probe.call_count, 2)
+        driver.assert_not_called()
 
     @patch("unit_power.TuyaSwitch")
     @patch("unit_power.probe")
@@ -50,12 +85,15 @@ class OutletControl(unittest.TestCase):
         on = {**off, "104": True}
         for target, before, after in ((True, off, on), (False, on, off)):
             with self.subTest(target=target):
-                probe.side_effect = [before, after]
+                probe.reset_mock()
+                probe.return_value = before
                 driver.reset_mock()
+                driver.return_value.set_and_read.return_value = after
                 self.assertEqual(execute(self.cfg, dict(self.cmd, outlet=4, on=target)),
                                  ("confirmed", [False, True, False, target]))
+                probe.assert_called_once_with(self.cfg)
                 driver.assert_called_once_with("outlet", dict(self.cfg, dp=104))
-                driver.return_value.set.assert_called_once_with(target)
+                driver.return_value.set_and_read.assert_called_once_with(target)
 
     @patch("unit_power.TuyaSwitch")
     @patch("unit_power.probe")
@@ -68,9 +106,11 @@ class OutletControl(unittest.TestCase):
             self.assertEqual(execute(self.cfg, lamp), ("blocked", None))
         driver.assert_not_called()
         probe.side_effect = [{**base, "4": False}, base]
+        driver.return_value.set_and_read.return_value = {"4": True}
         self.assertEqual(execute(self.cfg, lamp), ("unknown", None))
-        driver.return_value.set.assert_called_once_with(True)
+        driver.return_value.set_and_read.assert_called_once_with(True)
         probe.side_effect = [base, {**base, "3": True}]
+        driver.return_value.set_and_read.return_value = {"3": True}
         self.assertEqual(execute(self.cfg, self.cmd), ("confirmed", [False, True, True]))
         self.assertEqual(driver.call_args.args[1]["dp"], 3)
 
@@ -145,6 +185,40 @@ class OutletControl(unittest.TestCase):
         self.assertEqual(log.count("上报已恢复"), 2)
         self.assertIn("连续失败 9 次", log)
         self.assertRegex(log, r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00 ")
+
+    def test_short_poll_timeout_is_limited_to_direct_35_reads(self):
+        self.cfg.update(ip="192.168.99.2", version=3.5, local_key="private-localkey", timeout_s=2)
+        cfg = dict(self.cfg, endpoint="https://fixture.invalid/power", device_id="test-id", key="fixture")
+        failure = TuyaReadError("private", "session")
+        good = {"1": True, "2": True, "3": False}
+        with (redirect_stderr(io.StringIO()), patch("unit_power.probe") as read,
+              patch("unit_power.api") as report, patch("unit_power.time") as clock,
+              patch("unit_power.TuyaSwitch") as driver, self.assertRaises(KeyboardInterrupt)):
+            read.side_effect = [failure, failure, good, good, failure, good]
+            report.side_effect = [(dict(self.cmd, id="once", on=False), False), (None, False)]
+            clock.time.return_value = clock.monotonic.return_value = 1
+            clock.sleep.side_effect = [None] * 4 + [KeyboardInterrupt]
+            run(cfg)
+        self.assertEqual([c.args[0]["timeout_s"] for c in read.call_args_list], [1.5, 1.5, 1.5, 2, 1.5, 1.5])
+        self.assertEqual([c.args[0] for c in clock.sleep.call_args_list], [0.4, 2, 2, 0.4, 5])
+        self.assertEqual(report.call_count, 2)
+        self.assertEqual(report.call_args.args[-1]["receipt"]["status"], "blocked")
+        driver.assert_not_called()
+        self.assertEqual(cfg["timeout_s"], 2)
+
+    def test_repeated_35_outage_still_backs_off_and_other_errors_keep_normal_delay(self):
+        self.cfg.update(ip="192.168.99.2", version=3.5, local_key="private-localkey")
+        offline = TuyaReadError("private", "offline")
+        with patch.dict(sys.modules, {"unit_lan": Mock(rediscover_tuya=Mock(return_value=None))}):
+            delays, reports, _ = self.collect([offline] * 6, [])
+        self.assertEqual(delays, [0.4, 2, 10, 20, 30, 30])
+        self.assertEqual(reports, [])
+        for settings, error in (({}, TuyaReadError("private", "decode")),
+                                ({"hub_token": "fixture"}, offline), ({"version": 3.3}, offline)):
+            self.cfg.update(version=3.5, hub_token=None)
+            self.cfg.update(settings)
+            delays, _, _ = self.collect([error] * 2, [])
+            self.assertEqual(delays, [2, 5])
 
     def test_readdress_verifies_all_sockets_then_reports_a_fresh_read_and_old_receipt(self):
         old, new = "192.168.99.2", "192.168.99.17"
@@ -283,7 +357,7 @@ class OutletControl(unittest.TestCase):
         log = io.StringIO()
         with (redirect_stderr(log), patch("unit_power.time") as clock,
               patch("unit_power.heat_ready", side_effect=heater_check) as checks,
-              patch("unit_power.remote.open", side_effect=post) as uploads,
+              patch("urllib.request.OpenerDirector.open", side_effect=post) as uploads,
               patch("unit_power.states", return_value=[False] * 3) as reads,
               patch("unit_power.TuyaSwitch") as driver, self.assertRaises(KeyboardInterrupt)):
             clock.monotonic = clock.time = lambda: now
@@ -318,18 +392,19 @@ class OutletControl(unittest.TestCase):
         after = {**next_read, "3": True}
         # The upload of the immediate readback fails. The retry must include
         # the receipt with a *new* sample, without repeating the write.
-        with (redirect_stderr(io.StringIO()), patch("unit_power.remote.open") as post,
-              patch("unit_power.probe", side_effect=[idle, next_read, next_read, after, idle, idle]) as probe,
+        with (redirect_stderr(io.StringIO()), patch("urllib.request.OpenerDirector.open") as post,
+              patch("unit_power.probe", side_effect=[idle, next_read, next_read, idle, idle]) as probe,
               patch("unit_power.TuyaSwitch") as driver, patch("unit_power.time") as clock,
               self.assertRaises(KeyboardInterrupt)):
             post.side_effect = [reply(wake=True), reply(cmd), TimeoutError(), reply(), reply()]
+            driver.return_value.set_and_read.return_value = after
             clock.monotonic.side_effect = [0, 1, 1, 1, 1, 11, 11, 11.5, 16, 16.5]
             clock.time.return_value = 100
             clock.sleep.side_effect = [None, None, None, KeyboardInterrupt]
             run(cfg)
         self.assertEqual([c.args[0] for c in clock.sleep.call_args_list], [0, 0, 4.5, 4.5])
-        self.assertEqual(probe.call_count, 6)
-        driver.return_value.set.assert_called_once_with(True)
+        self.assertEqual(probe.call_count, 5)
+        driver.return_value.set_and_read.assert_called_once_with(True)
         self.assertEqual([c.args[0].get_header("X-gh-edge-wait") for c in post.call_args_list],
                          ["1", "1", "1", None, "1"])
         self.assertEqual([c.kwargs["timeout"] for c in post.call_args_list], [10, 10, 10, 5, 10])

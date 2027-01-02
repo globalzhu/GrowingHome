@@ -1,7 +1,9 @@
 """Recovery for the unit collectors' independent cloud and Tuya connections."""
+import math
 from urllib.error import HTTPError, URLError
 
 from growinghome.devices.base import DeviceError
+from growinghome.devices.tuya import TuyaReadError
 
 
 POLL_SECONDS = 5
@@ -33,6 +35,25 @@ class TuyaReconnect:
                         and bool(pairing.get("local_key")))
         self.failures = 0
         self.next_attempt = 0.0
+
+    def poll_config(self, device):
+        # The 3.5 handshake can wait twice for a reply. Bound individual
+        # waits on routine reads only, never the control or safety paths.
+        # A persistently slow device still gets its original timeout.
+        if not self.enabled or self.failures >= 3:
+            return device
+        timeout = float(device.get("timeout_s", 5))
+        if math.isfinite(timeout) and timeout > 1.5:
+            return dict(device, timeout_s=1.5)
+        return device
+
+    def read_delay(self, error, fallback):
+        # Try two fresh samples within the 15 s freshness window. Keep
+        # the normal backoff on persistent outages and malformed readings.
+        if (self.failures in (1, 2) and isinstance(error, TuyaReadError)
+                and error.reason in ("connect", "offline", "timeout", "session")):
+            return 0.4 if self.failures == 1 else 2
+        return fallback
 
     def read_ok(self):
         self.failures = 0

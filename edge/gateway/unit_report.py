@@ -1,16 +1,33 @@
 """One reusable HTTPS connection per serial device reporter."""
 from http.client import HTTPSConnection
 from io import BytesIO
+import re
+import sys
+from urllib import request
 from urllib.error import HTTPError
 from urllib.request import HTTPSHandler
 from urllib.response import addinfourl
 
 
-class ReportHTTPSHandler(HTTPSHandler):
-    """Keep urllib's proxy selection, but avoid a fresh tunnel and TLS handshake per poll."""
+def report_opener(config, no_redirect, *, status=200):
+    """Only an explicit report route opts this collector out of the system proxy."""
+    if "report_interface" not in config:
+        return request.build_opener(no_redirect, ReportHTTPSHandler(status=status))
+    interface = config["report_interface"]
+    if (sys.platform != "darwin" or not isinstance(interface, str)
+            or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,15}", interface)):
+        raise ValueError("report_interface requires a macOS network interface")
+    return request.build_opener(request.ProxyHandler({}), no_redirect,
+                                ReportHTTPSHandler(interface=interface, status=status))
 
-    def __init__(self):
+
+class ReportHTTPSHandler(HTTPSHandler):
+    """Avoid a fresh tunnel and TLS handshake per poll."""
+
+    def __init__(self, *, interface=None, status=200):
         super().__init__()
+        self.interface = interface
+        self.status = status
         self.connection = None
         self.route = None
 
@@ -30,7 +47,14 @@ class ReportHTTPSHandler(HTTPSHandler):
             self.close()
         try:
             if self.connection is None:
-                self.connection = HTTPSConnection(req.host, timeout=min(5, req.timeout))
+                if self.interface is not None:
+                    # Use the same pre-request failover and TLS checks as the video
+                    # uploader. Ordinary reporters need no camera installation.
+                    from unit_camera import InterfaceHTTPSConnection
+
+                    self.connection = InterfaceHTTPSConnection(req.host, None, self.interface)
+                else:
+                    self.connection = HTTPSConnection(req.host, timeout=min(5, req.timeout))
                 self.route = route
                 if tunnel:
                     self.connection.set_tunnel(tunnel, headers={"Proxy-Authorization": auth} if auth else {})
@@ -43,14 +67,14 @@ class ReportHTTPSHandler(HTTPSHandler):
             connection.sock.settimeout(req.timeout)
             connection.request(req.get_method(), req.selector, req.data, headers)
             with connection.getresponse() as response:
-                if response.status != 200:
+                if response.status != self.status:
                     raise HTTPError(req.full_url, response.status, "Report rejected", response.headers, None)
                 # Consume one complete, bounded response before reusing the socket.
                 data = response.read(1025)
                 if len(data) > 1024 or response.length:
                     raise ValueError("Invalid report response length")
-                result = addinfourl(BytesIO(data), response.headers, req.full_url, 200)
-                result.msg = "OK"
+                result = addinfourl(BytesIO(data), response.headers, req.full_url, response.status)
+                result.msg = response.reason  # type: ignore[attr-defined]  # Required by urllib's HTTPErrorProcessor.
                 return result
         except Exception:
             # A lost reply may have contained a command. Never repeat this POST.

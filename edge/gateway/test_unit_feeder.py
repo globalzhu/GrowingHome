@@ -17,6 +17,7 @@ from urllib.error import HTTPError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "hub"))
 import unit_feeder as feeder
+from unit_report import ReportHTTPSHandler
 
 
 CFG: dict[str, Any] = dict(
@@ -52,7 +53,11 @@ class FeederReports(unittest.TestCase):
         sdk.Device.assert_not_called()
         device.set_value.assert_not_called()
         device.set_status.assert_not_called()
-        opener.assert_called_once_with(feeder.NoRedirect, feeder.ReportHTTPSHandler)
+        opener.assert_called_once()
+        redirect, transport = opener.call_args.args
+        self.assertIs(redirect, feeder.NoRedirect)
+        self.assertIsInstance(transport, ReportHTTPSHandler)
+        self.assertIsNone(transport.interface)
         self.assertEqual(client.open.call_count, 2)
         for index, on in enumerate((True, False)):
             req = client.open.call_args_list[index].args[0]
@@ -96,7 +101,7 @@ class FeederReports(unittest.TestCase):
             reporter.return_value.side_effect = [TimeoutError(str(CFG)), None, None]
             feeder.run(CFG)
         self.assertEqual(read.call_count, len(readings))
-        self.assertEqual(set(read.call_args.args[0]), {"device_id", "local_key", "ip", "version", "dp"})
+        self.assertEqual(read.call_args.args[0], dict(feeder.device_settings(CFG), timeout_s=1.5))
         self.assertEqual(reporter.return_value.call_args_list, [call(True), call(False), call(False)])
         # Local read failures must not delay the first cloud retry.
         self.assertEqual([c.args[0] for c in clock.sleep.call_args_list], [5, 10, 20, 30, 30, 5, 5, 5, 5])
@@ -198,7 +203,7 @@ class FeederControl(unittest.TestCase):
             dict(ip=CONTROL["ip"], device_id=CONTROL["device_id"], version=3.5))
         self.assertEqual([c.args for c in self.sdk.OutletDevice.call_args_list],
                          [(CONTROL["device_id"], ip, CONTROL["local_key"]) for ip in [CONTROL["ip"]] * 3 + [new] * 3])
-        self.assertEqual([c.args[0] for c in self.clock.sleep.call_args_list], [5, 10, 5, 5, 5])
+        self.assertEqual([c.args[0] for c in self.clock.sleep.call_args_list], [0.4, 2, 5, 5, 5])
         self.assertEqual(send.call_args_list, [call(True, None, receipt, wait=True), call(False, 1, None, wait=True)])
         self.assertFalse(pending.exists())
         self.assertFalse(self.journal.exists())
@@ -206,6 +211,23 @@ class FeederControl(unittest.TestCase):
         self.reader.set_status.assert_not_called()
         for secret in (new, CONTROL["ip"], CONTROL["device_id"], CONTROL["local_key"], CONTROL["key"]):
             self.assertNotIn(secret, log.getvalue())
+
+    @patch("unit_feeder.reporter")
+    def test_transient_failures_resample_without_extending_a_cloud_outage_or_feeding(self, reporter):
+        self.reader.status.side_effect = [
+            {"dps": READY}, {"Err": "914"}, {"Err": "902"}, {"dps": {**READY, "1": True}},
+            {"Err": "905"}, {"dps": READY}]
+        reporter.return_value.side_effect = [TimeoutError(), (None, False), (None, False)]
+        self.clock.sleep.side_effect = [None] * 5 + [KeyboardInterrupt]
+        with redirect_stderr(io.StringIO()), self.assertRaises(KeyboardInterrupt):
+            feeder.run(CONTROL, self.journal)
+        self.assertEqual([c.args[0] for c in self.clock.sleep.call_args_list], [5, 0.4, 2, 5, 0.4, 5])
+        self.assertEqual(self.reader.set_socketTimeout.call_args_list, [call(1.5)] * 6)
+        self.assertEqual(reporter.return_value.call_args_list, [
+            call(False, 1, None, wait=True), call(True, None, None, wait=False), call(False, 1, None, wait=True)])
+        self.sdk.Device.assert_not_called()
+        self.reader.set_status.assert_not_called()
+        self.assertFalse(self.journal.exists())
 
     @patch("unit_feeder.reporter")
     def test_incomplete_candidate_keeps_old_address_and_cloud_timeouts_never_rediscover(self, reporter):
@@ -221,6 +243,9 @@ class FeederControl(unittest.TestCase):
         lan.rediscover_tuya.assert_called_once()
         self.assertEqual([c.args[1] for c in self.sdk.OutletDevice.call_args_list],
                          [CONTROL["ip"]] * 3 + [new] + [CONTROL["ip"]] * 4)
+        # Address verification and prolonged failures get the full timeout.
+        self.assertEqual(self.reader.set_socketTimeout.call_args_list,
+                         [call(1.5)] * 3 + [call(5)] * 2 + [call(1.5)] * 3)
         self.assertEqual(reporter.return_value.call_args_list,
                          [call(False, 1, None, wait=wait) for wait in (True, False, False, False)])
         self.sdk.Device.assert_not_called()

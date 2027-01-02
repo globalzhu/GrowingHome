@@ -18,7 +18,7 @@ from urllib import error, parse, request
 from growinghome.devices import tuya
 from growinghome.devices.tuya import _connection, _read_dps, probe
 from unit_reconnect import POLL_SECONDS, TuyaReconnect, report_failure
-from unit_report import ReportHTTPSHandler
+from unit_report import report_opener
 
 
 RETRY_SECONDS = (5, 10, 20, 30)
@@ -105,7 +105,7 @@ def reporter(cfg):
             or not re.fullmatch(r"[A-Za-z0-9_-]{43}", cfg["key"])
             or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", cfg["asset"])):
         raise ValueError("Invalid feeder reporting configuration")
-    client = request.build_opener(NoRedirect, ReportHTTPSHandler)
+    client = report_opener(cfg, NoRedirect)
     headers = {"Content-Type": "application/json", "Origin": "https://" + url.netloc}
     control = cfg.get("control") is True
 
@@ -378,6 +378,7 @@ def run(cfg, journal=None):
     send = reporter(cfg)
     reconnect = TuyaReconnect(cfg)
     failures = 0
+    read_failures = 0
     report_failures = 0
     last_issue = None
     next_log = 0.0
@@ -388,11 +389,12 @@ def run(cfg, journal=None):
         stage = "read"
         try:
             # A switch reading gives no evidence of the quantity dispensed.
-            raw = probe(device)
+            raw = probe(reconnect.poll_config(device))
             on = raw.get(str(device["dp"]))
             if type(on) is not bool:
                 raise ValueError("Missing boolean feeder switch")
             reconnect.read_ok()
+            read_failures = 0
             start = time.monotonic()
             stage = "report"
             if cfg.get("control"):
@@ -433,8 +435,11 @@ def run(cfg, journal=None):
                 issue = "设备读取失败"
                 candidate = reconnect.read_failed(
                     device, exc, now, lambda d: _verify_address(d, cfg.get("control")))
+                delay = reconnect.read_delay(exc, RETRY_SECONDS[min(read_failures, len(RETRY_SECONDS) - 1)])
+                read_failures += 1
                 if candidate is not None:
                     device = candidate
+                    read_failures = 0
                     delay = POLL_SECONDS
                     issue = "已核对新局域网地址"
             elif stage == "report":

@@ -126,14 +126,20 @@ class TuyaSwitch(Switch):
         self.total = cfg.get("power_scope") == "total"
 
     def set(self, on: bool) -> None:
+        self.set_and_read(on)
+
+    def set_and_read(self, on: bool) -> dict:
+        """写入一次，仅返回随后独立查询并确认目标开关的读数。"""
         if not isinstance(on, bool):
             raise DeviceError("涂鸦开关目标必须为布尔值")
         with _connection(self.cfg) as device:
             ack = device.set_status(on, switch=self.dp)
             if ack is not None:
                 _check(ack)
-            if _read_dps(device).get(str(self.dp)) is not on:
+            raw = _read_dps(device)
+            if raw.get(str(self.dp)) is not on:
                 raise DeviceError(f"涂鸦开关 DP {self.dp} 回读与目标不符")
+            return raw
 
     def get(self) -> bool | None:
         value = probe(self.cfg).get(str(self.dp))

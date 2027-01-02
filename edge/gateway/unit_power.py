@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 from growinghome.devices.tuya import TuyaReadError, TuyaSwitch, probe
 from unit_reconnect import POLL_SECONDS, TuyaReconnect, report_failure
-from unit_report import ReportHTTPSHandler
+from unit_report import report_opener
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -18,7 +18,6 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-remote = build_opener(NoRedirect(), ReportHTTPSHandler)
 local = build_opener(ProxyHandler({}), NoRedirect())
 
 RECEIPT_SECONDS = 2
@@ -59,15 +58,21 @@ def _basking_dp(dps):
     return dp
 
 
-def states(cfg):
-    raw = probe(cfg)
+def _outlet_states(cfg, raw):
     values = [raw.get(str(cfg["dps"]["switch_" + str(i)])) for i in (1, 2, 3)]
     if not all(type(v) is bool for v in values):
-        raise ValueError("Incomplete outlet report")
+        return None
     # A missing S4 reading must not take the other three outlets offline.
     dp = _basking_dp(cfg["dps"])
     if dp is not None and type(raw.get(str(dp))) is bool:
         values.append(raw[str(dp)])
+    return values
+
+
+def states(cfg):
+    values = _outlet_states(cfg, probe(cfg))
+    if values is None:
+        raise ValueError("Incomplete outlet report")
     return values
 
 
@@ -145,9 +150,14 @@ def execute(cfg, cmd):
         result = api(local, "http://127.0.0.1:8080/api/devices/heater", cfg["hub_token"], {"state": on, "minutes": 30})
         if not result.get("ok"):
             return "unknown", None
+        after = states(cfg)
     else:
-        TuyaSwitch("outlet", dict(cfg, dp=dp)).set(on)
-    after = states(cfg)
+        raw = TuyaSwitch("outlet", dict(cfg, dp=dp)).set_and_read(on)
+        after = _outlet_states(cfg, raw)
+        # Some devices report only the changed DP. Query the full strip once
+        # in that case, without repeating the write or mixing two samples.
+        if after is None or (len(after) == 3 and _basking_dp(cfg["dps"]) is not None):
+            after = states(cfg)
     if outlet <= len(after) and after[outlet - 1] == on:
         return "confirmed", after
     return "unknown", None
@@ -156,6 +166,7 @@ def execute(cfg, cmd):
 def run(cfg):
     if urlsplit(cfg["endpoint"]).scheme != "https":
         raise ValueError("HTTPS required")
+    remote = report_opener(cfg, NoRedirect)
     reconnect = TuyaReconnect(cfg)
     receipt = None
     verified = None
@@ -170,7 +181,7 @@ def run(cfg):
         delay: float = POLL_SECONDS
         stage = "read"
         try:
-            reading = verified if verified is not None else states(cfg)
+            reading = verified if verified is not None else states(reconnect.poll_config(cfg))
             verified = None  # Even after a failed upload, retry with a fresh reading.
             failures = 0
             reconnect.read_ok()
@@ -217,6 +228,7 @@ def run(cfg):
                 delay = READ_RETRY_SECONDS[min(failures, len(READ_RETRY_SECONDS)) - 1]
                 issue = _read_failure(exc)
                 candidate = reconnect.read_failed(cfg, exc, now, _verify_address)
+                delay = reconnect.read_delay(exc, delay)
                 if candidate is not None:
                     cfg = candidate
                     failures = 0

@@ -357,6 +357,29 @@ class Temperature(unittest.TestCase):
             self.assertEqual(req.data, state.read_bytes())
             self.assertFalse(port.write.called)
 
+    @patch("unit_report.sys.platform", "darwin")
+    def test_temperature_uses_own_route_accepts_204_and_preserves_auth_failure(self):
+        with (patch("socket.create_connection", side_effect=AssertionError("unexpected network")),
+              patch("unit_camera.InterfaceHTTPSConnection") as factory):
+            conn = factory.return_value
+            responses = []
+            for code in (204, 204, 403):
+                response = MagicMock(status=code, length=0, reason="fixture")
+                response.__enter__.return_value = response
+                response.read.return_value = b""
+                responses.append(response)
+            conn.getresponse.side_effect = responses
+            send = unit.temperature_api(dict(TEMP, report_interface="en0", ingest_interface="en1"))
+            send(b"first")
+            send(b"second")
+            with self.assertRaises(PermissionError):
+                send(b"denied")
+            factory.assert_called_once_with("camera.invalid", None, "en0")
+            self.assertEqual([c.args[:3] for c in conn.request.call_args_list], [
+                ("PUT", "/app/v1/camera-ingest/" + RUN + "/water", body)
+                for body in (b"first", b"second", b"denied")])
+            conn.close.assert_called_once()
+
     def test_stalled_temperature_does_not_delay_safety_or_steal_serial(self):
         started, release = threading.Event(), threading.Event()
         self.addCleanup(release.set)

@@ -31,7 +31,12 @@ def read_probe(line):
 
 def temperature_api(config):
     endpoint = ingest_endpoint(config["endpoint"]) + "/water"
-    client = request.build_opener(NoRedirect)
+    if "report_interface" in config:
+        from unit_report import report_opener
+
+        client = report_opener(config, NoRedirect, status=204)
+    else:
+        client = request.build_opener(NoRedirect)
     headers = {"Authorization": "Bearer " + config["key"], "Content-Type": "application/json"}
 
     def send(body):
@@ -127,7 +132,7 @@ class ProbeStatus:
     """Rate-limit diagnostics without logging serial data, URLs or exceptions."""
     def __init__(self, label):
         self.label = label
-        self.warn_at = 0
+        self.warn_at = 0.0
         self.failed = False
 
     def report(self, issue=None):

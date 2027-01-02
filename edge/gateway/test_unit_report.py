@@ -4,9 +4,9 @@ import unittest
 from http.client import HTTPConnection, HTTPResponse
 from unittest.mock import Mock, call, patch
 from urllib.error import HTTPError
-from urllib.request import ProxyHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
-from unit_report import ReportHTTPSHandler
+from unit_report import ReportHTTPSHandler, report_opener
 
 
 def reply(status=200, body=b'{"ok":true}', length=None):
@@ -46,6 +46,41 @@ class ReportTransport(unittest.TestCase):
         self.assertEqual([c.args[:3] for c in conn.request.call_args_list],
                          [("POST", "/app/v1/power-edge", data) for data in (b"first", b"second")])
         self.assertEqual(conn.request.call_args.args[3]["Authorization"], "Bearer fixture")
+
+    @patch("unit_report.sys.platform", "darwin")
+    def test_explicit_route_bypasses_proxy_and_never_replays_a_lost_reply(self):
+        with (patch("urllib.request.getproxies", return_value={"https": "http://proxy.invalid:8888"}),
+              patch("unit_camera.InterfaceHTTPSConnection") as factory):
+            self.opener = report_opener({"report_interface": "en0"}, HTTPRedirectHandler)
+            first, recovered = Mock(), Mock()
+            factory.side_effect = [first, recovered]
+            first.getresponse.side_effect = [reply(), TimeoutError()]
+            recovered.getresponse.return_value = reply()
+            self.send(b"first", timeout=10)
+            with self.assertRaises(TimeoutError):
+                self.send(b"lost")
+            first.close.assert_called_once()
+            recovered.request.assert_not_called()
+            self.send(b"new")
+            self.assertEqual(factory.call_args_list, [call("fixture.invalid", None, "en0")] * 2)
+            self.assertEqual([c.args[2] for c in first.request.call_args_list], [b"first", b"lost"])
+            self.assertEqual(recovered.request.call_args.args[2], b"new")
+            first.set_tunnel.assert_not_called()
+            self.connect.assert_not_called()
+
+    def test_video_preference_alone_keeps_proxy_and_bad_report_routes_fail_closed(self):
+        with (patch("urllib.request.getproxies", return_value={"https": "http://proxy.invalid:8888"}),
+              patch("urllib.request.proxy_bypass", return_value=False)):
+            self.opener = report_opener({"ingest_interface": "en0"}, HTTPRedirectHandler)
+            self.connect.return_value.getresponse.return_value = reply()
+            self.send(b"normal")
+            self.connect.assert_called_once_with("proxy.invalid:8888", timeout=5)
+            self.connect.return_value.set_tunnel.assert_called_once_with("fixture.invalid", headers={})
+        for value in (None, "", "en0\n", "a" * 16, 1):
+            with patch("unit_report.sys.platform", "darwin"), self.assertRaises(ValueError):
+                report_opener({"report_interface": value}, HTTPRedirectHandler)
+        with patch("unit_report.sys.platform", "linux"), self.assertRaises(ValueError):
+            report_opener({"report_interface": "en0"}, HTTPRedirectHandler)
 
     def test_server_close_reconnects_before_next_report(self):
         # Let http.client itself handle Connection: close on a fake socket.

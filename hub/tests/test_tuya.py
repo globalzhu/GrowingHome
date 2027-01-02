@@ -143,12 +143,25 @@ def test_poll_errors_are_redacted_and_isolated(device, reply):
     assert result["c"]["state"] is True
 
 
+def test_switch_returns_only_the_independently_queried_data_points(device):
+    device.set_status.return_value = {"dps": {"1": False, "2": True}}
+    device.status.return_value = {"dps": {1: True, "2": True, "3": False}, "other": "ignored"}
+    switch = TuyaSwitch("lamp", dict(CFG, dp=2, version=3.5))
+    assert switch.set_and_read(True) == {"1": True, "2": True, "3": False}
+    device.set_socketPersistent.assert_called_once_with(False)
+    assert [c for c in device.method_calls if c[0] in ("set_status", "status", "close")] == [
+        call.set_status(True, switch=2), call.status(), call.close(),
+    ]
+
+
+@pytest.mark.parametrize("method", ["set", "set_and_read"])
 @pytest.mark.parametrize("value", [False, 1, "true", None])
-def test_switch_does_not_trust_write_ack(device, value):
+def test_switch_does_not_trust_write_ack(device, method, value):
     device.set_status.return_value = {"dps": {"2": True}}
     device.status.return_value = {"dps": {"2": value}}
+    switch = TuyaSwitch("heater", dict(CFG, dp=2))
     with pytest.raises(DeviceError, match="回读"):
-        TuyaSwitch("heater", dict(CFG, dp=2)).set(True)
+        getattr(switch, method)(True)
     device.set_status.assert_called_once_with(True, switch=2)
     device.status.assert_called_once()
 
@@ -172,7 +185,7 @@ def test_probe_and_switch_write_readback_share_physical_lock(device):
             device.status.assert_not_called()
         finally:
             release.set()
-        future.result(timeout=2)
+        assert future.result(timeout=2) is None
     assert probe(CFG) == {"1": False}
 
 
