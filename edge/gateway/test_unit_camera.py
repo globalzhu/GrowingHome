@@ -1197,10 +1197,71 @@ class Capture(unittest.TestCase):
         for t in range(140, 231):
             self.assertEqual(policy.ack(t, 1, .03, 1, 0), t == 230)
         self.assertTrue(policy.probing_primary)
-        self.assertEqual(policy.primary_wait, 120)
+        self.assertEqual(policy.primary_wait, 180)
         for t in range(240, 400):
             policy.ack(t, 1, .03, 1, 0)
         self.assertEqual(policy.primary_wait, 45)
+
+    def test_backup_recovers_hd_without_reopening_camera_or_losing_probe_progress(self):
+        policy = camera.AdaptiveVideo(dict(MAIN, direct_ingest=True, short_segments=True))
+        self.assertTrue(policy.error(10))
+        self.assertTrue(policy.source_interrupted())
+        self.assertEqual(policy.current["max_video_width"], 854)
+        for t in range(31):
+            self.assertEqual(policy.ack(t, 1, .03, 1 if t else 0, 0), t == 30)
+        self.assertTrue(policy.on_backup)
+        self.assertEqual(policy.current["max_video_kbps"], 650)
+        self.assertEqual(policy.source_stable, 30)
+        for t in range(31, 47):
+            self.assertEqual(policy.ack(t, 1, .03, 1, 0), t == 46)
+        self.assertTrue(policy.probing_primary)
+        self.assertIsNone(policy.probe_from)
+        # Each failed attempt leaves a longer window for useful playback,
+        # even while the backup itself is perfectly smooth.
+        for wait in (90, 180, 360, 600, 600):
+            self.assertTrue(policy.source_interrupted())
+            for t in range(wait):
+                self.assertFalse(policy.ack(t, 1, .03, 1, 0))
+                self.assertTrue(policy.on_backup)
+            self.assertTrue(policy.ack(wait, 1, .03, 1, 0))
+            self.assertTrue(policy.probing_primary)
+
+    @patch("unit_camera.make_uploader")
+    @patch("unit_camera.subprocess.Popen")
+    @patch("unit_camera.time")
+    def test_only_distinct_primary_camera_waits_trigger_early_failover(self, clock, proc, upload):
+        for backup, second_ack, early in ((False, 5, True), (True, 5, False), (False, 25, False)):
+            with self.subTest(backup=backup, second_ack=second_ack):
+                policy = camera.AdaptiveVideo(dict(MAIN, direct_ingest=True, short_segments=True))
+                if backup:
+                    policy.source_interrupted()
+                clock.monotonic.return_value = 0
+                # A single pause seen twice is still one event. The second
+                # successful PUT may also have taken a long time.
+                caught_up = [(second_ack, 3)] if second_ack > 5 else []
+                ticks = iter([(1, 1), (3.5, None), (4, None), (5, 2), *caught_up,
+                              (second_ack + 2.5, None), (second_ack + 3, 3 + len(caught_up))])
+
+                def poll():
+                    event = next(ticks, None)
+                    if event is None:
+                        return 0
+                    now, seq = event
+                    clock.monotonic.return_value = now
+                    if seq:
+                        root = Path(proc.call_args.kwargs["cwd"], str(policy.level))
+                        (root / f"part-{seq}.ts").write_bytes(bytes([seq]))
+                        (root / "live.m3u8").write_text(playlist(seq, seconds=1))
+
+                def put(_suffix, body, *_args, **_kwargs):
+                    if body == bytes([2]):
+                        clock.monotonic.return_value = second_ack
+
+                proc.return_value.poll.side_effect = poll
+                upload.return_value.put.reset_mock()
+                upload.return_value.put.side_effect = put
+                camera.relay(policy.current, adaptive=policy, snapshots=Mock())
+                self.assertEqual(upload.return_value.put.call_count, 2 if early else 3 + len(caught_up))
 
     def test_reopen_productive_backup_but_do_not_get_stuck_on_a_broken_substream(self):
         policy = camera.AdaptiveVideo(dict(MAIN, direct_ingest=True, short_segments=True))

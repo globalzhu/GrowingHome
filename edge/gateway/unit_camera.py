@@ -785,12 +785,13 @@ class AdaptiveVideo:
         print("video source interrupted; using backup", file=sys.stderr, flush=True)
         return True
 
-    def reset(self):
+    def reset(self, *, keep_source=False):
         self.pressure = 0.0
         self.retried = False
         self.lag = 0.0
         self.first_ack = None
-        self.source_stable = 0.0
+        if not keep_source:
+            self.source_stable = 0.0
         self.stable = 0.0
         self.load = None
         self.previous_upload = None
@@ -900,16 +901,17 @@ class AdaptiveVideo:
             self.first_ack = now
         # Probe the primary even if the uplink can only sustain the lowest
         # bitrate. Keep that rate until stream1 itself has been measured.
-        if self.on_backup:
-            if self.source_stable < self.primary_wait:
-                return False
+        if self.on_backup and self.source_stable >= self.primary_wait:
             self.on_backup = False
             self.probing_primary = True
-            self.primary_wait = min(120, self.primary_wait * 2)
+            self.probe_from = None
+            # Each probe closes a working stream. Repeated failures need
+            # longer than a brief window of smooth low-bandwidth traffic.
+            self.primary_wait = min(600 if self.aligned else 120, self.primary_wait * 2)
             self.reset()
             print("video retrying primary source", file=sys.stderr, flush=True)
             return True
-        if self.source_stable >= 90:
+        if not self.on_backup and self.source_stable >= 90:
             self.primary_wait = self.base_primary_wait
         healthy = not self.pressure and self.lag <= 1
         if self.shared_limit:
@@ -918,7 +920,9 @@ class AdaptiveVideo:
             if self.clear_seconds >= 90:
                 self.shared_limit = False
         promote = False
-        if self.level:
+        # An aligned promotion can improve the outgoing picture from
+        # stream2 without opening another camera connection.
+        if self.level and (not self.on_backup or (self.aligned and self.level > self.first_reduced)):
             # Reserve up to 200 ms of fixed request time. Include changes
             # in the audio budget when projecting the next upload.
             target = self.profiles[self.level - 1]
@@ -956,8 +960,10 @@ class AdaptiveVideo:
         if promote:
             self.probe_from = self.level
             self.level = self.recovery_level(projected)
+            if self.on_backup:
+                self.level = max(self.first_reduced, self.level)
             self.shared_limit = False
-            self.reset()
+            self.reset(keep_source=self.on_backup)
             print(f"video stable; limit={self.current.get('max_video_kbps', 1600)}k", file=sys.stderr, flush=True)
             return True
         return False
@@ -1021,6 +1027,7 @@ def relay(config, fixture=None, adaptive=None, snapshots=None):
         sent = skipped = retries = sent_bytes = interface_segments = 0
         max_gap = max_upload = media_seconds = 0.0
         last_ack = None
+        previous_starvation = None
         failure_start = None
         try:
             last = -1
@@ -1069,6 +1076,16 @@ def relay(config, fixture=None, adaptive=None, snapshots=None):
                     return
                 segment = next_segment(manifest, last, seconds)
                 if segment is None:
+                    # Two separate waits for new camera frames, not a slow
+                    # PUT. Lowering the outgoing bitrate cannot relieve this
+                    # load on the camera LAN. Keep an isolated pause on RTSP.
+                    if (failover and not adaptive.on_backup and last_ack is not None
+                            and failure_start is None and now - last_ack >= 2.5
+                            and previous_starvation != last_ack):
+                        if previous_starvation is not None and last_ack - previous_starvation <= 20:
+                            print("video primary repeatedly stalled; reopening source", file=sys.stderr, flush=True)
+                            return
+                        previous_starvation = last_ack
                     time.sleep(.1)
                     continue
                 duration, seq = segment
